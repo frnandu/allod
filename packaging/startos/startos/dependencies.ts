@@ -12,9 +12,10 @@ export const dependencies = sdk.Dependencies.of().addDependency(
       title: 'Bitcoin',
       icon: 'https://raw.githubusercontent.com/Start9Labs/bitcoin-core-startos/feec0b1dae42961a257948fe39b40caf8672fce1/dep-icon.svg',
     },
-    // Same range LND accepts: Bitcoin Core 28–31 and Knots.
+    // Bitcoin Core 29 and later, and Knots 29.3: ldk-node refuses a backend older than
+    // v29 (it needs v29's relay policy for package and ephemeral-dust transactions).
     versionRange:
-      '(>=28.4:29 && <29) || (>=29.4:16 && <30) || (>=30.3:16 && <31) || >=31.1:16 || >=#knotsprerdts:29.3:29',
+      '(>=29.4:16 && <30) || (>=30.3:16 && <31) || >=31.1:16 || >=#knotsprerdts:29.3:29',
     kind: 'running',
     healthChecks: ['bitcoind', 'sync-progress'],
     enabled: async ({ effects }) =>
