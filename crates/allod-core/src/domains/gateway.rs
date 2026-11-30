@@ -147,8 +147,9 @@ fn gateway_secret(id: i64) -> String {
 
 /// A new WireGuard private key, base64.
 fn new_private_key() -> String {
-    let secret = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
-    base64::engine::general_purpose::STANDARD.encode(secret.to_bytes())
+    let mut secret = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
+    base64::engine::general_purpose::STANDARD.encode(secret)
 }
 
 /// The public key of a base64 private key.
@@ -669,6 +670,28 @@ echo "Allod gateway ready (dedicated): port 443 -> {home}"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Alice's keys of RFC 7748 section 6.1: private keys saved by earlier versions must keep
+    /// their public key, or existing gateways lose their tunnel.
+    #[test]
+    fn wireguard_public_key_matches_rfc7748() {
+        assert_eq!(
+            public_key("dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=").as_deref(),
+            Some("hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=")
+        );
+    }
+
+    #[test]
+    fn new_wireguard_keys_are_32_bytes_and_unique() {
+        let (a, b) = (new_private_key(), new_private_key());
+        assert_ne!(a, b);
+        for k in [a, b] {
+            let raw = base64::engine::general_purpose::STANDARD.decode(&k).unwrap();
+            assert_eq!(raw.len(), 32);
+            assert!(raw.iter().any(|x| *x != 0));
+            assert!(public_key(&k).is_some());
+        }
+    }
 
     fn gw(mode: &str) -> Gateway {
         Gateway {
