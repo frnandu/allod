@@ -512,8 +512,8 @@ function Body({ data, mutate }: { data: LightningSettings; mutate: KeyedMutator<
       )}
       {e.exposed && data.node && !data.node.alias && (
         <Alert tone="info" title="Your node has no public name">
-          Without a name (alias) your node is not listed in the network&apos;s node directory, so peers find it only
-          through the connection string above. The name is set when installing (<code className="font-mono">ALLOD_ALIAS</code>).
+          Without a name (alias) your node announces no address and is not listed in the network&apos;s node directory,
+          so peers find it only through the connection string above. The name is set when installing (<code className="font-mono">ALLOD_ALIAS</code>).
         </Alert>
       )}
       {data.clearnet === "gateway" && chosenGateway?.provider === "manual" && data.reach?.clearnet?.state === "unreachable" && (

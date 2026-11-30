@@ -7,6 +7,8 @@ set -euo pipefail
 source /usr/local/lib/allod/ldk-rpc.sh
 # shellcheck source=images/ldk-server/ldk-lsps2.sh
 source /usr/local/lib/allod/ldk-lsps2.sh
+# shellcheck source=images/ldk-server/ldk-announce.sh
+source /usr/local/lib/allod/ldk-announce.sh
 
 log() { echo "[ldk-entrypoint] $*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -130,6 +132,7 @@ if [ -s "$ANNOUNCE_REQUEST" ]; then
     *) log "ignoring $ANNOUNCE_REQUEST: unknown listen '$listen_mode'" ;;
   esac
 fi
+resolve_announce
 
 # Allod's Settings → Lightning → Liquidity writes $HANDOFF/lsps2.json (read below, with the
 # LSPS2 settings); taken here so a change made while this script waits restarts it too.
@@ -387,7 +390,7 @@ mkdir -p "$DATA"
   [ -n "$ANNOUNCE" ] && echo "announcement_addresses = $(toml_list "$ANNOUNCE")"
   echo "grpc_service_address = $(toml_str "${LDK_GRPC_ADDRESS:-0.0.0.0:3536}")"
   # Optional: without an alias the node stays private (ldk-node announces no channels).
-  [ -n "${LDK_ALIAS:-}" ] && echo "alias = $(toml_str "$LDK_ALIAS")"
+  [ -n "$ALIAS" ] && echo "alias = $(toml_str "$ALIAS")"
   echo "anchor_per_channel_reserve_sats = $ANCHOR_RESERVE"
   [ "$GOSSIP" = rgs ] && echo "rgs_server_url = $(toml_str "$RGS_URL")"
   [ -n "${LDK_PATHFINDING_SCORES_URL+x}" ] && echo "pathfinding_scores_source_url = $(toml_str "$LDK_PATHFINDING_SCORES_URL")"
