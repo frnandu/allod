@@ -72,7 +72,7 @@ export BITCOIND_RPC_USER="$rpc_user" BITCOIND_RPC_PASS="$rpc_pass"
 export LDK_DATA_DIR=/data/ldk ALLOD_GOSSIP_DATA_DIR=/data/gossip
 
 children=()
-# shellcheck disable=SC2329 # called by the trap below
+# shellcheck disable=SC2317,SC2329 # called by the trap below
 stop() {
   trap - TERM INT EXIT
   for pid in "${children[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
