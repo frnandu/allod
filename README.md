@@ -6,6 +6,7 @@ Allod is a self-custodial Lightning node you deploy yourself: Bitcoin Core (or a
 backend), [ldk-server](https://github.com/lightningdevkit/ldk-server), and the Allod wallet
 service with Nostr Wallet Connect, accounts and a web UI. It runs on a VPS with Docker
 Compose, and is being packaged for Umbrel and StartOS.
+An Archipelago package source lives in [packaging/archipelago](packaging/archipelago/README.md).
 
 **Status: early development (milestone M5).** The deployable stack, first-run setup, Nostr
 sign-in, node management (channels, peers, on-chain), the wallet (BOLT11, BOLT12, hold
@@ -164,6 +165,7 @@ complete without Allod: host Allod hands Alice her recovery phrase through the s
 | `images/` | Dockerfiles and entrypoints (allod, ldk-server, bitcoind, tor) |
 | `deploy/` | Production `compose.yaml`, regtest overlay, configs, bootstrap scripts |
 | `allod/`, `umbrel-app-store.yml` | umbrelOS app package; this repo is its community app store |
+| `packaging/archipelago/` | Archipelago app manifest and single-container image build |
 | `docs/` | Platform guides (Umbrel) |
 | `scripts/` | Release helpers |
 

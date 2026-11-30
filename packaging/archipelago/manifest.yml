@@ -1,0 +1,86 @@
+app:
+  id: allod
+  name: Allod
+  version: 0.0.0-dev
+  description: Self-custodial Lightning wallet with Nostr Wallet Connect and isolated accounts.
+  category: money
+  container:
+    # A release replaces version and image (scripts/render-archipelago.sh).
+    image: docker.io/allodme/allod-archipelago:dev
+    pull_policy: if-not-present
+    network: archy-net
+    data_uid: "1000:1000"
+    derived_env:
+      - key: BITCOIN_HOST
+        template: "{{BITCOIN_HOST}}"
+      # User identities of Archipelago's signer: they may claim first-run setup without a link.
+      - key: ALLOD_ARCHIPELAGO_SETUP_PUBKEYS
+        template: "{{NODE_IDENTITY_PUBKEYS}}"
+    secret_env:
+      - key: BITCOIN_RPC_PASS
+        secret_file: bitcoin-rpc-password
+        optional: true
+  dependencies:
+    - storage: 60Gi
+  resources:
+    cpu_limit: 4
+    memory_limit: 4Gi
+    disk_limit: 60Gi
+  security:
+    capabilities: []
+    readonly_root: true
+    no_new_privileges: true
+    network_policy: isolated
+  ports:
+    - host: 8199
+      container: 8029
+      protocol: tcp
+      bind: 127.0.0.1
+      auth: gated
+    - host: 9738
+      container: 9735
+      protocol: tcp
+      auth: none
+      auth_rationale: >-
+        Lightning peers use authenticated BOLT 8 connections.
+  volumes:
+    - type: bind
+      source: /var/lib/archipelago/allod
+      target: /data
+      options: [rw]
+    - type: tmpfs
+      target: /tmp
+      options: [rw, nosuid, nodev, size=64m, uid=1000, gid=1000]
+  hooks:
+    post_install:
+      - copy_from_host:
+          src: web-ui/nostr-provider.js
+          dest: /data/nostr-provider.js
+      - exec: ["test", "-s", "/data/nostr-provider.js"]
+  health_check:
+    type: http
+    endpoint: http://localhost:8029
+    path: /api/info
+    interval: 30s
+    timeout: 5s
+    retries: 5
+    start_period: 60s
+  interfaces:
+    main:
+      name: Web UI
+      description: Allod wallet and node management
+      type: ui
+      port: 8199
+      protocol: http
+  metadata:
+    author: Allod / Archipelago
+    icon: /assets/img/app-icons/allod.svg
+    repo: https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
+    tier: optional
+    launch:
+      open_in_new_tab: false
+    features:
+      - Self-custodial Lightning node and wallet
+      - Reuses installed Bitcoin Core or Knots when reachable
+      - Starts bundled pruned Bitcoin Core otherwise
+      - Per-app Nostr Wallet Connect budgets

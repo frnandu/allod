@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Starts an Archipelago image the way the manifest does (read-only root, no capabilities,
+# /data volume) on regtest and checks the UI, the signer changes and the bundled services.
+# Usage: scripts/archipelago-smoke.sh <image>
+set -euo pipefail
+image=${1:?usage: archipelago-smoke.sh <image>}
+name=archy-allod-smoke-$$
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$name" >/dev/null 2>&1 || true' EXIT
+fail() { echo "FAIL: $1" >&2; docker logs --tail 60 "$name" >&2 || true; exit 1; }
+
+docker volume create "$name" >/dev/null
+# Stand-in for Archipelago's provider: the two lines the image changes.
+docker run --rm -i -v "$name:/data" --user 0 --entrypoint sh "$image" -c \
+  'cat >/data/nostr-provider.js; chown -R 1000:1000 /data' <<'JS'
+(function () { 'use strict';
+  var embedded = window !== window.top;
+  window.nostr = { embedded: embedded };
+})();
+JS
+docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:uid=1000,gid=1000,size=64m -v "$name:/data" --add-host host.containers.internal:127.0.0.1 \
+  -e ALLOD_NETWORK=regtest -e LDK_NETWORK=regtest -e BITCOIN_NETWORK=regtest -e ALLOD_GOSSIP_NETWORK=regtest \
+  -e ALLOD_ARCHIPELAGO_SETUP_PUBKEYS="$(printf 'ab%.0s' {1..32})" \
+  -p 127.0.0.1::8029 "$image" >/dev/null
+url=http://$(docker port "$name" 8029/tcp | head -n1)
+for _ in $(seq 60); do info=$(curl -fsS "$url/api/info" 2>/dev/null) && break; sleep 1; done
+jq -e '.deployment.platform == "archipelago" and .deployment.archipelago_signer_setup == true' <<<"${info:-null}" >/dev/null \
+  || fail "unexpected /api/info: ${info:-no answer}"
+page=$(curl -fsS "$url/")
+grep -q 'src="/nostr-provider.js?v=[^"]*" data-app-id="allod"' <<<"$page" || fail "provider script not injected"
+curl -fsSI "$url/" | grep -qi '^content-security-policy:.*frame-src' || fail "signer frame not allowed"
+provider=$(curl -fsS "$url/nostr-provider.js")
+grep -qF 'window.allodArchipelagoSigner = {' <<<"$provider" || fail "window.nostr is not captured"
+grep -qF '!!window.ArchipelagoSigner' <<<"$provider" || fail "embedded check is not changed"
+for _ in $(seq 60); do
+  logs=$(docker logs "$name" 2>&1)
+  grep -q 'archipelago signer: provider checked' <<<"$logs" && checked=1
+  docker exec "$name" test -d /data/bitcoin/regtest 2>/dev/null && bitcoin=1
+  [ "${checked:-}${bitcoin:-}" = 11 ] && break
+  sleep 1
+done
+[ "${checked:-}" = 1 ] || fail "start.sh did not confirm the signer"
+[ "${bitcoin:-}" = 1 ] || fail "bundled bitcoind did not use /data/bitcoin"
+[ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || fail "container stopped"
+echo "archipelago image ok"

@@ -60,6 +60,8 @@ jobs:
         # -P: where to look for files pulled in with `source` (the scripts ship next to
         # each other inside the images, so the paths only exist there).
         run: shellcheck -x -P images/bitcoind -P images/ldk-server -P images/tor -P deploy/scripts -P scripts images/*/*.sh deploy/scripts/*.sh scripts/*.sh
+      - name: shellcheck (Archipelago package)
+        run: shellcheck packaging/archipelago/*.sh
       - name: shellcheck (VPS installer)
         run: shellcheck -s sh deploy/install.sh
       - name: shellcheck (Umbrel package)
@@ -70,6 +72,17 @@ jobs:
           shellcheck -s sh iso/*.sh iso/overlay/usr/local/sbin/* iso/overlay/usr/local/bin/* iso/overlay/usr/local/lib/allod/*.sh
           iso/overlay/usr/share/allod-portal/cgi-bin/net iso/overlay/usr/share/allod-setup/cgi-bin/start iso/overlay/usr/share/allod-setup/cgi-bin/apply
           iso/overlay/etc/profile.d/allod-status.sh
+
+  # The Archipelago image is published by release.yml and nightly.yml; here it only has to
+  # build from this branch and start. Nothing is pushed.
+  archipelago:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/archipelago-image.sh
+        env: { CARGO_PROFILE: fast-release }
+      - run: scripts/archipelago-smoke.sh localhost/archy-allod:dev
 
   regtest:
     # Full stack on regtest: bitcoind, three ldk-server nodes, relays, Allod.

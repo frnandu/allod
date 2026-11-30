@@ -78,6 +78,23 @@ jobs:
   # Appliance images (ISO, Raspberry Pi) are not part of a release run: start the
   # Appliance images workflow by hand with this version and release v<version>.
 
+  # The single-container Archipelago image, assembled from the images above by digest.
+  # Separate from them: if it fails, the release itself still goes out.
+  archipelago:
+    needs: [meta, images]
+    if: needs.meta.outputs.push == 'true'
+    uses: ./.github/workflows/archipelago-image.yml
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    with:
+      tags: ${{ needs.meta.outputs.tags }}
+      arm64: true
+      attest: true
+      allod: ${{ needs.images.outputs.allod }}
+      ldk: ${{ needs.images.outputs.allod-ldk-server }}
+      gossip: ${{ needs.images.outputs.allod-gossip }}
+      bitcoind: ${{ needs.images.outputs.allod-bitcoind }}
+
   bundle:
     needs: [meta, images]
     runs-on: ubuntu-24.04

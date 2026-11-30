@@ -109,6 +109,7 @@ string_enum!(
         Docker => "docker",
         Umbrel => "umbrel",
         Startos => "startos",
+        Archipelago => "archipelago",
         Other => "other",
     }
 );
@@ -190,6 +191,9 @@ pub struct DeploymentInfo {
     /// on any network. For testing only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_backup_check: bool,
+    /// First-run setup accepts a signature from an Archipelago-provided owner identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archipelago_signer_setup: bool,
 }
 
 /// Body of `GET /api/info`.

@@ -23,20 +23,21 @@ fn now() -> i64 {
 }
 
 async fn app(dir: &tempfile::TempDir) -> Router {
-    app_with_platform(dir, Platform::Docker, None).await
+    app_with_platform(dir, Platform::Docker, None, Vec::new()).await
 }
 
 async fn app_with_proxy(
     dir: &tempfile::TempDir,
     trusted_setup_proxy: Option<Arc<TrustedSetupProxy>>,
 ) -> Router {
-    app_with_platform(dir, Platform::Umbrel, trusted_setup_proxy).await
+    app_with_platform(dir, Platform::Umbrel, trusted_setup_proxy, Vec::new()).await
 }
 
 async fn app_with_platform(
     dir: &tempfile::TempDir,
     platform: Platform,
     trusted_setup_proxy: Option<Arc<TrustedSetupProxy>>,
+    archipelago_setup_pubkeys: Vec<String>,
 ) -> Router {
     let db =
         allod_db::Db::connect(&format!("sqlite://{}/t.db", dir.path().display())).await.unwrap();
@@ -66,11 +67,13 @@ async fn app_with_platform(
             chain_mode: None,
             node_explorer_url: None,
             skip_backup_check: false,
+            archipelago_signer_setup: !archipelago_setup_pubkeys.is_empty(),
         },
         auth: Arc::new(AuthState::new()),
         public_url: None,
         setup,
         trusted_setup_proxy,
+        archipelago_setup_pubkeys,
         fiat: Arc::new(allod_core::FiatService::new()),
         wallet: Default::default(),
         apps: Default::default(),
@@ -123,10 +126,44 @@ async fn any_listed_proxy_can_open_setup() {
 #[tokio::test]
 async fn startos_interface_still_requires_setup_capability() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app_with_platform(&dir, Platform::Startos, None).await;
+    let app = app_with_platform(&dir, Platform::Startos, None, Vec::new()).await;
     let response =
         app.oneshot(Request::get("/api/setup/claim").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn archipelago_signer_claims_setup_without_host_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Keys::generate();
+    let outsider = Keys::generate();
+    let app =
+        app_with_platform(&dir, Platform::Archipelago, None, vec![owner.public_key().to_hex()])
+            .await;
+    let (_, info) = call(&app, Request::get("/api/info").body(Body::empty()).unwrap()).await;
+    assert_eq!(info["deployment"]["archipelago_signer_setup"], true);
+    let body = json!({"mode": "create"}).to_string();
+    assert_eq!(
+        call(&app, post_signed(&outsider, "/api/setup", &body, None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(&app, post_signed(&owner, "/api/setup", &body, None)).await.0,
+        StatusCode::CREATED
+    );
+}
+
+#[tokio::test]
+async fn non_archipelago_cannot_use_signer_allowlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Keys::generate();
+    let app =
+        app_with_platform(&dir, Platform::Docker, None, vec![owner.public_key().to_hex()]).await;
+    let body = json!({"mode": "create"}).to_string();
+    assert_eq!(
+        call(&app, post_signed(&owner, "/api/setup", &body, None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 fn nip98(keys: &Keys, path: &str, body: &[u8]) -> String {
@@ -418,11 +455,13 @@ async fn fiat_settings_round_trip() {
             chain_mode: None,
             node_explorer_url: None,
             skip_backup_check: false,
+            archipelago_signer_setup: false,
         },
         auth: auth.clone(),
         public_url: None,
         setup: setup.clone(),
         trusted_setup_proxy: None,
+        archipelago_setup_pubkeys: Vec::new(),
         fiat,
         wallet: Default::default(),
         apps: Default::default(),

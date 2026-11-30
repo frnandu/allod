@@ -1,11 +1,13 @@
-import { Browser, DeviceMobile, Plugs, PuzzlePiece, Spinner } from "@phosphor-icons/react";
+import { Browser, DeviceMobile, Key, Plugs, PuzzlePiece, Spinner } from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   bunkerSigner,
+  chooseArchipelago,
   chooseExtension,
   chooseLocalKey,
   deleteLocalKey,
+  hasArchipelagoSigner,
   hasExtension,
   newSecretKey,
   MIN_PASSWORD_LENGTH,
@@ -122,6 +124,17 @@ export function SignerConnect({ onConnected }: { onConnected: (signer: Signer, p
   return (
     <div className="space-y-5">
       <div className="space-y-3">
+        {hasArchipelagoSigner() && (
+          <SignerOption
+            icon={<Key size={28} weight="duotone" className="shrink-0 text-accent" />}
+            title="Archipelago identity"
+            action="Use identity"
+            disabled={busy}
+            onClick={() => void run(async () => finish(chooseArchipelago()))}
+          >
+            An identity you created in Archipelago
+          </SignerOption>
+        )}
         <SignerOption
           icon={<PuzzlePiece size={28} weight="duotone" className="shrink-0 text-accent" />}
           title="Browser extension"

@@ -32,12 +32,14 @@ export interface InfoResponse {
   network?: string;
   deployment: {
     mode: "managed" | "standalone";
-    platform: "docker" | "umbrel" | "startos" | "other";
+    platform: "docker" | "umbrel" | "startos" | "archipelago" | "other";
     chain_mode?: string;
     /** Explorer link template with `{pubkey}`; absent: no links. */
     node_explorer_url?: string;
     /** Testing only: setup may skip the recovery phrase check (`ALLOD_SKIP_BACKUP_CHECK`). */
     skip_backup_check?: boolean;
+    /** Archipelago signer may claim first-run setup without a host link. */
+    archipelago_signer_setup?: boolean;
   };
 }
 

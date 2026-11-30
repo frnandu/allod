@@ -30,6 +30,8 @@ pub struct AppState {
     pub setup: Arc<SetupService>,
     /// Reverse proxy allowed to mint a setup claim for its authenticated app launcher.
     pub trusted_setup_proxy: Option<Arc<TrustedSetupProxy>>,
+    /// Public keys injected by Archipelago's manifest host-facts renderer.
+    pub archipelago_setup_pubkeys: Vec<String>,
     /// Fiat exchange rates (server-side, cached).
     pub fiat: Arc<allod_core::FiatService>,
     /// The wallet, set once the Lightning node is reachable.

@@ -314,6 +314,7 @@ async fn serve(config: Config) -> Result<()> {
             chain_mode: config.chain,
             node_explorer_url: config.node_explorer_url.clone(),
             skip_backup_check: config.skip_backup_check,
+            archipelago_signer_setup: !config.archipelago_setup_pubkeys.is_empty(),
         },
         auth: std::sync::Arc::new(AuthState::new()),
         public_url: config.public_url.clone(),
@@ -322,6 +323,7 @@ async fn serve(config: Config) -> Result<()> {
             .trusted_setup_proxy
             .clone()
             .map(|host| std::sync::Arc::new(allod_api::TrustedSetupProxy::new(host))),
+        archipelago_setup_pubkeys: config.archipelago_setup_pubkeys.clone(),
         fiat: std::sync::Arc::new(allod_core::FiatService::new()),
         wallet: Default::default(),
         apps: Default::default(),

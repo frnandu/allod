@@ -10,6 +10,10 @@ import { Nip46Client, waitForNostrConnect, type RemoteSession } from "./nip46";
 
 declare global {
   interface Window {
+    /** Archipelago's own signer, out of reach of extensions that replace `nostr` (packaging/archipelago/nginx.conf). */
+    allodArchipelagoSigner?: Window["nostr"];
+    /** Archipelago's companion to NIP-07: reopens its identity picker. */
+    archipelagoNostr?: { selectIdentity(): Promise<unknown> };
     nostr?: {
       getPublicKey(): Promise<string>;
       signEvent(event: EventTemplate): Promise<NostrEvent>;
@@ -17,7 +21,7 @@ declare global {
   }
 }
 
-export type SignerKind = "extension" | "bunker" | "local";
+export type SignerKind = "extension" | "archipelago" | "bunker" | "local";
 
 export interface Signer {
   kind: SignerKind;
@@ -36,7 +40,7 @@ const LOCAL_KEY = "allod.localkey";
  */
 export const DEFAULT_CONNECT_RELAYS = ["wss://relay.damus.io", "wss://relay.primal.net"];
 
-type Saved = { kind: "extension" } | { kind: "local" } | ({ kind: "bunker"; sk: string } & RemoteSession);
+type Saved = { kind: "extension" } | { kind: "archipelago" } | { kind: "local" } | ({ kind: "bunker"; sk: string } & RemoteSession);
 
 export function hasExtension(): boolean {
   return typeof window !== "undefined" && !!window.nostr;
@@ -50,6 +54,22 @@ export function extensionSigner(): Signer {
     label: "Browser extension",
     getPublicKey: () => ext.getPublicKey(),
     signEvent: (t) => ext.signEvent(t),
+  };
+}
+
+export function hasArchipelagoSigner(): boolean {
+  return typeof window !== "undefined" && !!window.allodArchipelagoSigner;
+}
+
+/** Archipelago's signer, never `window.nostr`: an extension may have replaced that. */
+function archipelagoSigner(): Signer {
+  const provider = window.allodArchipelagoSigner;
+  if (!provider) throw new Error("Archipelago's signer is not available on this page");
+  return {
+    kind: "archipelago",
+    label: "Archipelago identity",
+    getPublicKey: () => provider.getPublicKey(),
+    signEvent: (t) => provider.signEvent(t),
   };
 }
 
@@ -125,6 +145,12 @@ export function startNostrConnect(relays = DEFAULT_CONNECT_RELAYS): {
 export function chooseExtension(): Signer {
   const s = extensionSigner();
   remember({ kind: "extension" });
+  return s;
+}
+
+export function chooseArchipelago(): Signer {
+  const s = archipelagoSigner();
+  remember({ kind: "archipelago" });
   return s;
 }
 
@@ -266,6 +292,7 @@ export function restoreSigner(): Signer | null {
   try {
     const saved = JSON.parse(raw) as Saved;
     if (saved.kind === "extension") return hasExtension() ? extensionSigner() : null;
+    if (saved.kind === "archipelago") return hasArchipelagoSigner() ? archipelagoSigner() : null;
     // Locked (after a reload or reboot): the user enters the password again.
     if (saved.kind === "local") return unlocked ? localSigner(unlocked) : null;
     if (saved.kind === "bunker" && saved.remote) {

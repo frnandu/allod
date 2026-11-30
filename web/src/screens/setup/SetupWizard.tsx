@@ -13,7 +13,7 @@ import {
   Sparkle,
 } from "@phosphor-icons/react";
 import { nip19 } from "nostr-tools";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import { Brand } from "../../components/Brand";
 import { feeEstimateSummary, useFeeEstimates } from "../../components/FeeEstimates";
@@ -35,7 +35,7 @@ import {
 import { api } from "../../lib/api";
 import { useNow } from "../../lib/useNow";
 import { etaSeconds, formatAgo, formatEta, recordProgress, useProgressSamples } from "../../lib/eta";
-import type { Signer } from "../../lib/signer";
+import { chooseArchipelago, hasArchipelagoSigner, type Signer } from "../../lib/signer";
 import { cn, shorten } from "../../lib/utils";
 
 type Step = "welcome" | "signer" | "phrase" | "backup" | "confirm" | "sync" | "done";
@@ -78,11 +78,15 @@ function Heading({ icon, title, children }: { icon: ReactNode; title: string; ch
 }
 
 export function SetupWizard({ info }: { info: InfoResponse }) {
-  const [step, setStep] = useState<Step>("welcome");
+  // Archipelago opens on the signer: no welcome screen between its dashboard and setup.
+  const archipelago = info.deployment.platform === "archipelago";
+  const [step, setStep] = useState<Step>(archipelago ? "signer" : "welcome");
   const [signer, setSigner] = useState<Signer | null>(null);
   const [pubkey, setPubkey] = useState("");
   const [phrase, setPhrase] = useState<string | null>(null);
   const managed = info.deployment.mode === "managed";
+  // Archipelago provides the signer: use it unless it fails and the owner picks another.
+  const [platformSigner, setPlatformSigner] = useState(() => archipelago && hasArchipelagoSigner());
   // The recovery phrase is hidden either way; the initial-sync question must not depend
   // on whether the owner checked the backup or skipped the check.
   const afterBackup = () => {
@@ -109,6 +113,19 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
       );
 
     case "signer":
+      if (platformSigner)
+        return (
+          <Shell step={step}>
+            <ArchipelagoSignerStep
+              onConnected={(s, pk) => {
+                setSigner(s);
+                setPubkey(pk);
+                setStep("phrase");
+              }}
+              onOther={() => setPlatformSigner(false)}
+            />
+          </Shell>
+        );
       return (
         <Shell step={step}>
           <Heading icon={<Key size={22} weight="duotone" />} title="Connect your Nostr signer">
@@ -153,7 +170,8 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
         <Shell step={step}>
           <PhraseStep
             managed={managed}
-            onBack={() => setStep("signer")}
+            archipelagoSigner={signer?.kind === "archipelago"}
+            onBack={platformSigner ? undefined : () => setStep("signer")}
             onSubmit={async (body) => {
               const res = await runSetup(signer!, body);
               if (res.recovery_phrase) {
@@ -202,13 +220,63 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
   }
 }
 
+function ArchipelagoSignerStep({
+  onConnected,
+  onOther,
+}: {
+  onConnected: (signer: Signer, pubkey: string) => void;
+  onOther: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const started = useRef(false);
+
+  async function connect() {
+    setError(null);
+    try {
+      const signer = chooseArchipelago();
+      onConnected(signer, await signer.getPublicKey());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void connect();
+  });
+
+  return (
+    <div className="space-y-6">
+      <Heading icon={<Key size={22} weight="duotone" />} title="Connecting to Archipelago">
+        Approve the request from Archipelago if asked. If it offers identities, pick one you created, not the node default.
+      </Heading>
+      {error ? (
+        <>
+          <Alert tone="danger" title="Could not use the Archipelago signer">{error}</Alert>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void connect()}>Try again</Button>
+            <Button variant="ghost" onClick={onOther}>Use another signer</Button>
+          </div>
+        </>
+      ) : (
+        <p className="flex items-center justify-center gap-2 text-sm text-muted">
+          <Spinner size={18} className="animate-spin" /> Waiting for Archipelago…
+        </p>
+      )}
+    </div>
+  );
+}
+
 function PhraseStep({
   managed,
+  archipelagoSigner,
   onBack,
   onSubmit,
 }: {
   managed: boolean;
-  onBack: () => void;
+  archipelagoSigner: boolean;
+  onBack?: () => void;
   onSubmit: (body: SetupBody) => Promise<void>;
 }) {
   const [choice, setChoice] = useState<"create" | "restore">("create");
@@ -326,11 +394,31 @@ function PhraseStep({
       )}
 
       {error && <Alert tone="danger" title="Setup failed">{error}</Alert>}
+      {error && archipelagoSigner && window.archipelagoNostr && (
+        <div className="space-y-2">
+          <p className="text-sm text-muted">
+            Wrong Archipelago identity? Pick one you created before Allod was installed, not the node default.
+          </p>
+          <Button
+            variant="secondary"
+            onClick={() =>
+              void window.archipelagoNostr!.selectIdentity().then(
+                () => setError(null),
+                (e) => setError(e instanceof Error ? e.message : String(e)),
+              )
+            }
+          >
+            Choose another identity
+          </Button>
+        </div>
+      )}
 
       <div className="flex gap-3">
-        <Button variant="secondary" onClick={onBack}>
-          <ArrowLeft size={16} /> Back
-        </Button>
+        {onBack && (
+          <Button variant="secondary" onClick={onBack}>
+            <ArrowLeft size={16} /> Back
+          </Button>
+        )}
         <Button className="flex-1" size="lg" disabled={busy || !restoreValid || !ldkValid} onClick={() => void submit()}>
           {busy ? <Spinner size={18} className="animate-spin" /> : null}
           {choice === "create" ? "Create my node" : "Restore my node"}

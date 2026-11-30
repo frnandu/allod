@@ -61,6 +61,8 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   delete window.nostr;
+  delete window.allodArchipelagoSigner;
+  delete window.archipelagoNostr;
 });
 
 describe("gate", () => {
@@ -97,6 +99,89 @@ describe("gate", () => {
     expect(await screen.findByText("Set up your node")).toBeTruthy();
     expect(JSON.parse(claimed)).toEqual({ token: "ab".repeat(32) });
     expect(window.location.hash).toBe("");
+  });
+
+  it("shows the Archipelago container setup command", async () => {
+    mockApi({
+      "/api/info": () => ({ ...info(false), deployment: { mode: "managed", platform: "archipelago" } }),
+      "/api/setup/claim": () =>
+        new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "setup link required" } }), {
+          status: 401,
+        }),
+    });
+    renderAt("/");
+    expect(await screen.findByText(/podman exec allod allod setup-link --base-url/)).toBeTruthy();
+  });
+
+  it("opens Archipelago signer setup without a host link when allowed", async () => {
+    // Without Archipelago's signer an extension is offered, never used on its own.
+    mockApi({
+      "/api/info": () => ({
+        ...info(false),
+        deployment: { mode: "managed", platform: "archipelago", archipelago_signer_setup: true },
+      }),
+      "/api/setup/claim": () =>
+        new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "setup link required" } }), {
+          status: 401,
+        }),
+    });
+    renderAt("/");
+    expect(await screen.findByRole("heading", { name: "Connect your Nostr signer" })).toBeTruthy();
+    expect(screen.queryByText(/podman exec allod allod setup-link/)).toBeNull();
+  });
+
+  it("uses the Archipelago signer without asking which one", async () => {
+    const extension = vi.fn(async () => "f".repeat(64));
+    window.nostr = { getPublicKey: extension, signEvent: async () => Promise.reject(new Error("unused")) };
+    window.allodArchipelagoSigner = { getPublicKey: async () => pk, signEvent: async (t) => finalizeEvent(t, sk) };
+    mockApi({
+      "/api/info": () => ({
+        ...info(false),
+        deployment: { mode: "managed", platform: "archipelago", archipelago_signer_setup: true },
+      }),
+      "/api/setup/claim": () => new Response(null, { status: 204 }),
+    });
+    renderAt("/");
+    expect(await screen.findByRole("heading", { name: "Recovery phrase" })).toBeTruthy();
+    expect(screen.queryByText("Allod trusts the machine it runs on")).toBeNull();
+    expect(extension).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem("allod.signer")!)).toEqual({ kind: "archipelago" });
+  });
+
+  it("lets the owner change a refused Archipelago identity", async () => {
+    const selectIdentity = vi.fn(async () => {});
+    window.archipelagoNostr = { selectIdentity };
+    window.allodArchipelagoSigner = window.nostr;
+    mockApi({
+      "/api/info": () => ({
+        ...info(false),
+        deployment: { mode: "managed", platform: "archipelago", archipelago_signer_setup: true },
+      }),
+      "/api/setup/claim": () => new Response(null, { status: 204 }),
+      "/api/setup": () =>
+        new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "not authorized" } }), { status: 401 }),
+    });
+    renderAt("/");
+    fireEvent.click(await screen.findByRole("button", { name: /Create my node/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose another identity" }));
+    expect(selectIdentity).toHaveBeenCalled();
+    delete window.archipelagoNostr;
+  });
+
+  it("signs in with the Archipelago identity even when an extension holds window.nostr", async () => {
+    const extension = vi.fn(async () => Promise.reject(new Error("extension asked")));
+    window.nostr = { getPublicKey: extension, signEvent: extension };
+    window.allodArchipelagoSigner = { getPublicKey: async () => pk, signEvent: async (t) => finalizeEvent(t, sk) };
+    const login = vi.fn(() => new Response(JSON.stringify({ error: { code: "FORBIDDEN", message: "no" } }), { status: 403 }));
+    mockApi({
+      "/api/info": () => ({ ...info(true), deployment: { mode: "managed", platform: "archipelago" } }),
+      "/api/auth/challenge": () => ({ challenge: "c" }),
+      "/api/auth/login": login,
+    });
+    renderAt("/");
+    expect(await screen.findByText("This Nostr key is not an owner of this node.")).toBeTruthy();
+    expect(login).toHaveBeenCalledTimes(1);
+    expect(extension).not.toHaveBeenCalled();
   });
 
   it("asks to sign in once set up", async () => {

@@ -266,6 +266,10 @@ e2e-matrix:
     for chain in {{chains}}; do printf '%-14s %s\n' "$chain" "${result[$chain]}"; [ "${result[$chain]}" = pass ] || fail=1; done
     exit $fail
 
+# Build the Archipelago image from this checkout (nothing is pushed)
+archipelago-image tag="localhost/archy-allod:dev":
+    scripts/archipelago-image.sh "{{tag}}"
+
 # Validate the Compose files (production, all profiles, regtest overlay)
 compose-check:
     #!/usr/bin/env bash
