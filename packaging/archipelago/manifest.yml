@@ -36,10 +36,7 @@ app:
       container: 8029
       protocol: tcp
       bind: 127.0.0.1
-      auth: open
-      auth_rationale: >-
-        Allod authenticates owners with Nostr and API requests with NIP-98.
-        NWC and external clients cannot use an Archipelago browser session.
+      auth: gated
     - host: 9738
       container: 9735
       protocol: tcp

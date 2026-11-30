@@ -56,9 +56,11 @@ to have it picked.
 
 ## Ports
 
-- 8199: the UI, `auth: open`. NIP-98 API clients and Lightning addresses cannot pass
-  Archipelago's login; Allod authenticates sensitive routes itself. Archipelago's gate removes
-  Allod's `X-Frame-Options` and `frame-ancestors`, and an `open` port has no login in front.
+- 8199: the UI, `auth: gated`: Archipelago's login comes first, then Allod's own sign-in. The
+  gate passes Allod's `Authorization` header on. It removes `X-Frame-Options` and
+  `frame-ancestors`, so do not turn the gate off for a wallet. REST API clients need an
+  Archipelago app token; NWC is not affected. The image has no tunnel or Tor service, so
+  Lightning addresses on an own domain are not served from here.
 - 9738: Lightning.
 
 ## Test on a node
