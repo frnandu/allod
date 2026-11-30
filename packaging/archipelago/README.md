@@ -26,6 +26,12 @@ restore old channel state while the original node still runs: that can lose fund
 - `release.yml` (tag `v*`) publishes `:<version>` and `:latest`, amd64 and arm64.
 - Pull requests build the image and run `scripts/archipelago-smoke.sh`, without pushing.
 
+`scripts/publish-nostr.sh` also copies the image to Blossom, served as
+`ncontainer.io/allod.me/allod-archipelago` by the same digest, and attaches
+`allod-archipelago-manifest.yml` to the Nostr release. The manifest pulls from docker.io:
+Archipelago refuses registries outside its own list (`TRUSTED_REGISTRIES` in its
+`image_policy.rs`: `docker.io`, `ghcr.io`, `localhost` and its own).
+
 Both publishing runs sign the image with cosign and attach `archipelago-manifest`: the
 manifest with the version and the image's digest, plus the icon. That is what an Archipelago
 catalog submission needs. Their catalog must pin the digest and is signed by them.
