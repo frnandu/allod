@@ -1,0 +1,70 @@
+# Publishes docker.io/allodme/allod-archipelago, the single-container image that
+# packaging/archipelago/manifest.yml installs. Called by release.yml and nightly.yml with
+# the images they just published. The manifest with version and digest filled in is the
+# run's `archipelago-manifest` artifact.
+name: Archipelago image
+
+on:
+  workflow_call:
+    inputs:
+      tags: { description: "Space-separated image tags, the version first", type: string, required: true }
+      arm64: { description: Also build linux/arm64, type: boolean, required: true }
+      attest: { description: Attach SBOM and provenance attestations, type: boolean, required: true }
+      allod: { description: allod image by digest, type: string, required: true }
+      ldk: { description: allod-ldk-server image by digest, type: string, required: true }
+      gossip: { description: allod-gossip image by digest, type: string, required: true }
+      bitcoind: { description: allod-bitcoind image by digest, type: string, required: true }
+    secrets:
+      DOCKERHUB_TOKEN: { required: true }
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  IMAGE: docker.io/allodme/allod-archipelago
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # arm64 only runs the apt-get layer under emulation: the binaries are copied.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with: { username: allodme, password: "${{ secrets.DOCKERHUB_TOKEN }}" }
+      - id: meta
+        env:
+          TAGS: ${{ inputs.tags }}
+        run: |
+          read -r -a names <<<"$TAGS"
+          echo "version=${names[0]:?no tags given}" >> "$GITHUB_OUTPUT"
+          { echo 'tags<<EOF'; printf "$IMAGE:%s\n" "${names[@]}"; echo EOF; } >> "$GITHUB_OUTPUT"
+          debian=$(sed -n 's/^ARG DEBIAN_IMAGE=//p' packaging/archipelago/Dockerfile)
+          echo "debian=mirror.gcr.io/library/${debian:?}" >> "$GITHUB_OUTPUT"
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: packaging/archipelago
+          platforms: ${{ inputs.arm64 && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          provenance: ${{ inputs.attest && 'mode=max' || 'false' }}
+          sbom: ${{ inputs.attest }}
+          build-args: |
+            DEBIAN_IMAGE=${{ steps.meta.outputs.debian }}
+            ALLOD_IMAGE=${{ inputs.allod }}
+            LDK_IMAGE=${{ inputs.ldk }}
+            GOSSIP_IMAGE=${{ inputs.gossip }}
+            BITCOIN_IMAGE=${{ inputs.bitcoind }}
+            ALLOD_BUILD_VERSION=${{ steps.meta.outputs.version }}
+      - uses: sigstore/cosign-installer@v3
+      - run: cosign sign --yes "$IMAGE@${{ steps.build.outputs.digest }}"
+      - name: Render the manifest
+        run: |
+          ref="$IMAGE@${{ steps.build.outputs.digest }}"
+          scripts/render-archipelago.sh "${{ steps.meta.outputs.version }}" "$ref" dist/archipelago
+          { echo "### Archipelago image"; echo; echo "\`$ref\`"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with: { name: archipelago-manifest, path: dist/archipelago/, if-no-files-found: error }

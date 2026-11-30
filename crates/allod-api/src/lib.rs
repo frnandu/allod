@@ -390,6 +390,7 @@ mod tests {
             ldk: LdkSource::new(None, Some(setup.clone()), None),
             setup,
             trusted_setup_proxy: None,
+            archipelago_setup_pubkeys: Vec::new(),
             fiat: std::sync::Arc::new(allod_core::FiatService::new()),
             wallet: Default::default(),
             apps: Default::default(),
@@ -409,6 +410,7 @@ mod tests {
                 chain_mode: None,
                 node_explorer_url: None,
                 skip_backup_check: false,
+                archipelago_signer_setup: false,
             },
         };
         (state, dir)

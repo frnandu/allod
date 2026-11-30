@@ -269,6 +269,10 @@ Settings that matter most in a deployment:
 
 - `ALLOD_MODE=managed` (bundle with ldk-server) or `standalone` (an ldk-server you run
   yourself, with `ALLOD_LDK_SERVER_ADDRESS`/`CERT_FILE`/`MACAROON_FILE`).
+- `ALLOD_ARCHIPELAGO_SETUP_PUBKEYS` lets Archipelago signer identities claim
+  first-run setup with NIP-98 instead of a host link; requires
+  `ALLOD_PLATFORM=archipelago`. The Archipelago image and manifest set both
+  (`packaging/archipelago`); CI publishes the image as `allodme/allod-archipelago`.
 - Secrets never enter the database: third-party tokens, the recovery phrase and the node
   credentials are files under `{data_dir}/secrets/`.
 - `ALLOD_SKIP_BACKUP_CHECK` and the hidden `ALLOD_*_URL` stand-ins are testing-only.

@@ -6,11 +6,14 @@ import { Alert } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent } from "../components/ui/card";
 import { ApiError, login } from "../lib/api";
-import { forgetSigner, restoreSigner, type Signer } from "../lib/signer";
+import { chooseArchipelago, forgetSigner, hasArchipelagoSigner, restoreSigner, type Signer } from "../lib/signer";
 
 /** Signs in with the chosen signer as soon as it is known; access decides the rest. */
-export function SignIn() {
-  const [signer, setSigner] = useState<Signer | null>(() => restoreSigner());
+export function SignIn({ platform }: { platform?: string }) {
+  // Archipelago provides the signer, so there is nothing to choose there.
+  const [signer, setSigner] = useState<Signer | null>(
+    () => restoreSigner() ?? (platform === "archipelago" && hasArchipelagoSigner() ? chooseArchipelago() : null),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tried = useRef<Signer | null>(null);

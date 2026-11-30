@@ -161,11 +161,18 @@ pub async fn run(
         &nip98::Expect { urls: &urls, method: "POST", body: &body, now },
     )
     .map_err(|e| ApiError::unauthorized(e.to_string()))?;
-    let claim = cookie(&headers, SETUP_COOKIE)
-        .ok_or_else(|| ApiError::unauthorized("open setup using host-generated setup link"))?;
-    let fingerprint = state.setup.bootstrap_fingerprint().map_err(map_error)?;
-    if !state.auth.authorize_setup_claim(&claim, &pubkey, &fingerprint, now) {
-        return Err(ApiError::unauthorized("setup link expired; generate a new one on host"));
+    let claim = cookie(&headers, SETUP_COOKIE);
+    let linked_claim = claim.as_deref().is_some_and(|token| {
+        state.setup.bootstrap_fingerprint().is_ok_and(|fingerprint| {
+            state.auth.authorize_setup_claim(token, &pubkey, &fingerprint, now)
+        })
+    });
+    let archipelago_claim = state.deployment.platform == Platform::Archipelago
+        && state.archipelago_setup_pubkeys.iter().any(|key| key == &pubkey);
+    if !linked_claim && !archipelago_claim {
+        return Err(ApiError::unauthorized(
+            "setup requires a valid host link or an authorized Archipelago signer",
+        ));
     }
     let parsed: SetupBody = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("invalid setup request: {e}")))?;
@@ -188,7 +195,9 @@ pub async fn run(
     };
     let outcome = state.setup.run(req, &pubkey, now).await.map_err(map_error)?;
     if outcome.generated_phrase.is_none() {
-        state.auth.consume_setup_claim(&claim);
+        if let Some(claim) = claim.as_deref() {
+            state.auth.consume_setup_claim(claim);
+        }
     }
     let (token, expires_at) = state.auth.issue_session(&pubkey, now)?;
     let mut response_headers = HeaderMap::new();

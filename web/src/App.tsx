@@ -52,7 +52,7 @@ function SetupClaimGate({ info }: { info: InfoResponse }) {
       try {
         if (raw) await claimSetup(raw);
         const valid = raw ? true : await hasSetupClaim();
-        if (live) setState(valid ? "ready" : "missing");
+        if (live) setState(valid || info.deployment.archipelago_signer_setup ? "ready" : "missing");
       } catch (e) {
         if (live) {
           setError(e instanceof Error ? e.message : String(e));
@@ -63,7 +63,7 @@ function SetupClaimGate({ info }: { info: InfoResponse }) {
     return () => {
       live = false;
     };
-  }, []);
+  }, [info.deployment.archipelago_signer_setup]);
 
   if (state === "checking") {
     return (
@@ -86,7 +86,9 @@ function SetupClaimGate({ info }: { info: InfoResponse }) {
     }
     const command = info.deployment.platform === "docker"
       ? `docker compose exec allod allod setup-link --base-url ${window.location.origin}`
-      : `allod setup-link --base-url ${window.location.origin}`;
+      : info.deployment.platform === "archipelago"
+        ? `podman exec allod allod setup-link --base-url ${window.location.origin}`
+        : `allod setup-link --base-url ${window.location.origin}`;
     return (
       <div className="mx-auto max-w-xl space-y-5 p-6 pt-20">
         <Alert tone="warn" title="Open your private setup link">
@@ -124,7 +126,7 @@ function Gate() {
   // Stay in the wizard until setup is marked complete, so the session it creates does not
   // skip the backup steps; the wizard reloads the page at the end.
   if (!info.data.setup_completed) return <SetupClaimGate info={info.data} />;
-  if (!session) return <SignIn />;
+  if (!session) return <SignIn platform={info.data.deployment.platform} />;
   return <AppShell session={session} />;
 }
 

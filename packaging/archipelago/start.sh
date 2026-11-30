@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+mkdir -p /data/{allod,ldk,gossip,bitcoin,handoff,control} /data/allod/secrets
+mkdir -p /tmp/nginx
+chmod 700 /data/allod/secrets
+
+secret_file() {
+  local file=$1
+  if [ ! -s "$file" ]; then
+    local tmp
+    tmp=$(mktemp "${file}.XXXXXX")
+    openssl rand -hex 32 >"$tmp"
+    chmod 600 "$tmp"
+    mv -n "$tmp" "$file"
+    rm -f "$tmp"
+  fi
+  cat "$file"
+}
+
+bundled_pass=$(secret_file /data/allod/secrets/archy-bitcoin-rpc)
+bundled_ro_pass=$(secret_file /data/allod/secrets/archy-bitcoin-rpc-ro)
+chain_file=/data/allod/archipelago-chain-source
+
+# First selection is durable. Never silently replace Lightning's chain source.
+if [ ! -s "$chain_file" ]; then
+  selected=bundled
+  if [ -n "${BITCOIN_RPC_PASS:-}" ] && [ -n "${BITCOIN_HOST:-}" ]; then
+    if curl -fsS --connect-timeout 2 --max-time 8 \
+      -u "archipelago:$BITCOIN_RPC_PASS" \
+      -H 'Content-Type: application/json' \
+      --data-binary '{"jsonrpc":"1.0","id":"allod-probe","method":"getblockchaininfo","params":[]}' \
+      "http://${BITCOIN_HOST}:8332/" | jq -e '.result.chain == "main"' >/dev/null; then
+      selected="external:${BITCOIN_HOST}"
+    fi
+  fi
+  printf '%s\n' "$selected" >"$chain_file"
+fi
+
+case "$(cat "$chain_file")" in
+  bundled)
+    export ALLOD_CHAIN=bundled LDK_CHAIN=bundled
+    rpc_address=127.0.0.1:8332
+    rpc_user=ldk
+    rpc_pass=$bundled_pass
+    export ALLOD_BITCOIND_RPC_USER=allod-ro ALLOD_BITCOIND_RPC_PASS="$bundled_ro_pass"
+    export BITCOIN_RPC_USER=ldk BITCOIN_RPC_PASS="$bundled_pass"
+    export BITCOIN_RO_RPC_USER=allod-ro BITCOIN_RO_RPC_PASS="$bundled_ro_pass"
+    ;;
+  external:bitcoin-core|external:bitcoin-knots)
+    export ALLOD_CHAIN=external-bitcoind LDK_CHAIN=external-bitcoind
+    rpc_address="$(cat "$chain_file")"
+    rpc_address="${rpc_address#external:}:8332"
+    rpc_user=archipelago
+    rpc_pass=${BITCOIN_RPC_PASS:-}
+    if [ -z "$rpc_pass" ]; then
+      echo 'Selected external Bitcoin RPC secret is missing; refusing to switch chain source' >&2
+      exit 1
+    fi
+    export ALLOD_BITCOIND_RPC_USER="$rpc_user" ALLOD_BITCOIND_RPC_PASS="$rpc_pass"
+    export ALLOD_STANDBY_BITCOIND_RPC_ADDRESS=127.0.0.1:8332
+    export ALLOD_STANDBY_BITCOIND_RPC_USER=ldk ALLOD_STANDBY_BITCOIND_RPC_PASS="$bundled_pass"
+    ;;
+  *) echo 'Invalid saved chain source' >&2; exit 1 ;;
+esac
+
+export LDK_BITCOIND_RPC_ADDRESS="$rpc_address" LDK_BITCOIND_RPC_USER="$rpc_user" LDK_BITCOIND_RPC_PASS="$rpc_pass"
+export ALLOD_BITCOIND_RPC_URL="http://$rpc_address"
+export ALLOD_GOSSIP_BITCOIND_URL="http://$rpc_address"
+export BITCOIND_RPC_USER="$rpc_user" BITCOIND_RPC_PASS="$rpc_pass"
+export LDK_DATA_DIR=/data/ldk ALLOD_GOSSIP_DATA_DIR=/data/gossip
+
+children=()
+# shellcheck disable=SC2329 # called by the trap below
+stop() {
+  trap - TERM INT EXIT
+  for pid in "${children[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  wait || true
+}
+trap stop TERM INT EXIT
+
+bitcoin_loop() {
+  if [ "$ALLOD_CHAIN" = external-bitcoind ]; then
+    while [ ! -e /control/bitcoind-enabled ]; do sleep 5; done
+  fi
+  while true; do
+    BITCOIN_RPC_USER=ldk BITCOIN_RPC_PASS="$bundled_pass" \
+      BITCOIN_RO_RPC_USER=allod-ro BITCOIN_RO_RPC_PASS="$bundled_ro_pass" \
+      /usr/local/bin/bitcoind-entrypoint.sh &
+    local child=$!
+    trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
+    wait "$child" || true
+    sleep 5
+  done
+}
+
+ldk_loop() {
+  while true; do
+    /usr/local/bin/ldk-entrypoint.sh &
+    local child=$!
+    trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
+    wait "$child" || true
+    sleep 5
+  done
+}
+
+# Archipelago's signer works through nginx's changes to its script (signer-rewrite.conf). An
+# Archipelago update that changes the script would undo them silently: say so in the log.
+# Never stops the wallet, other signers keep working.
+check_signer() {
+  local body try
+  for try in $(seq 60); do
+    body=$(curl -fsS --max-time 5 http://127.0.0.1:8029/nostr-provider.js 2>/dev/null) && [ -n "$body" ] && break
+    sleep 5
+  done
+  if [ -z "${body:-}" ]; then
+    echo "ERROR archipelago signer: nostr-provider.js is not available after $try tries" >&2
+    return
+  fi
+  case "$body" in *'window.allodArchipelagoSigner = {'*) ;; *)
+    echo 'ERROR archipelago signer: provider changed, window.nostr is no longer captured (signer-rewrite.conf)' >&2 ;;
+  esac
+  case "$body" in *'window !== window.top && !!window.ArchipelagoSigner'*) echo 'archipelago signer: provider checked' ;; *)
+    echo 'ERROR archipelago signer: provider changed, sign-in inside the dashboard may use the node key (signer-rewrite.conf)' >&2 ;;
+  esac
+}
+
+bitcoin_loop & children+=("$!")
+/usr/local/bin/allod-gossip & children+=("$!")
+ldk_loop & children+=("$!")
+nginx -g 'daemon off;' & children+=("$!")
+check_signer &
+allod serve & children+=("$!")
+
+# A core service exiting unexpectedly stops the package; Archipelago restarts it.
+wait -n "${children[@]}"
+exit 1

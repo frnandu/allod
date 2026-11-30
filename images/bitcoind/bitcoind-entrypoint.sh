@@ -5,7 +5,7 @@ set -euo pipefail
 log() { echo "[bitcoind-entrypoint] $*" >&2; }
 die() { log "error: $*"; exit 1; }
 
-DATA=/data
+DATA=${BITCOIN_DATA_DIR:-/data}
 NETWORK=${BITCOIN_NETWORK:-bitcoin}
 case "$NETWORK" in
   bitcoin) chain=main ;;

@@ -34,6 +34,9 @@ pub struct ConfigArgs {
     /// comma-separated hostnames, IPs or `gateway` (the container's default gateway).
     #[arg(long, env = "ALLOD_TRUSTED_SETUP_PROXY", global = true)]
     pub trusted_setup_proxy: Option<String>,
+    /// Archipelago signer identities allowed to claim first-run setup without a host link.
+    #[arg(long, env = "ALLOD_ARCHIPELAGO_SETUP_PUBKEYS", global = true)]
+    pub archipelago_setup_pubkeys: Option<String>,
     /// Expected Bitcoin network; startup fails if ldk-server reports another.
     #[arg(long, env = "ALLOD_NETWORK", global = true)]
     pub network: Option<Network>,
@@ -185,6 +188,7 @@ struct FileConfig {
     listen: Option<SocketAddr>,
     public_url: Option<String>,
     trusted_setup_proxy: Option<String>,
+    archipelago_setup_pubkeys: Option<String>,
     network: Option<Network>,
     relays: Option<Vec<String>>,
     client_relays: Option<Vec<String>>,
@@ -241,6 +245,7 @@ pub struct Config {
     pub listen: SocketAddr,
     pub public_url: Option<String>,
     pub trusted_setup_proxy: Option<String>,
+    pub archipelago_setup_pubkeys: Vec<String>,
     pub network: Option<Network>,
     pub relays: Vec<String>,
     /// Relays as clients see them, same order as `relays` (connection links).
@@ -342,6 +347,15 @@ impl Config {
                 .or(file.trusted_setup_proxy)
                 .map(|host| host.trim().to_string())
                 .filter(|host| !host.is_empty()),
+            archipelago_setup_pubkeys: args
+                .archipelago_setup_pubkeys
+                .or(file.archipelago_setup_pubkeys)
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned)
+                .collect(),
             network: args.network.or(file.network),
             relays: args
                 .relays
@@ -434,6 +448,18 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        if !self.archipelago_setup_pubkeys.is_empty() {
+            if self.platform != Platform::Archipelago {
+                bail!("ALLOD_ARCHIPELAGO_SETUP_PUBKEYS requires ALLOD_PLATFORM=archipelago");
+            }
+            for key in &self.archipelago_setup_pubkeys {
+                if key.len() != 64
+                    || !key.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                {
+                    bail!("ALLOD_ARCHIPELAGO_SETUP_PUBKEYS must contain lowercase 64-character hex public keys");
+                }
+            }
+        }
         for relay in self.relays.iter().chain(&self.client_relays).chain(&self.profile_relays) {
             if !(relay.starts_with("wss://") || relay.starts_with("ws://")) {
                 bail!("relay url must start with ws:// or wss://: {relay}");
@@ -502,6 +528,25 @@ mod tests {
                 .map(|r| r.to_string())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn archipelago_setup_keys_require_platform_and_valid_hex() {
+        let key = "ab".repeat(32);
+        let args = |platform, keys: String| ConfigArgs {
+            platform: Some(platform),
+            archipelago_setup_pubkeys: Some(keys),
+            ..Default::default()
+        };
+        assert_eq!(
+            Config::load(args(Platform::Archipelago, key.clone()))
+                .unwrap()
+                .archipelago_setup_pubkeys,
+            vec![key.clone()]
+        );
+        assert!(Config::load(args(Platform::Docker, key.clone())).is_err());
+        assert!(Config::load(args(Platform::Archipelago, "ab".into())).is_err());
+        assert!(Config::load(args(Platform::Archipelago, key.to_ascii_uppercase())).is_err());
     }
 
     #[test]
