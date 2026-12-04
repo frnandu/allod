@@ -221,7 +221,7 @@ if [ "$server" = 1 ]; then
 step "Publishing release allod@$version"
 tag_args=(); [ "$channel" = main ] && tag_args=(--tag "v$version")
 ngit --signer "$SIGNER" release publish "$version" --app allod --channel "$channel" "${tag_args[@]}" \
-  --notes "$notes" \
+  --notes="$notes" \
   --platform-agnostic-file "$work/dist/allod-stack-$version.tar.gz" \
   --platform-agnostic-file "$work/dist/install.sh" \
   --platform-agnostic-file "$work/dist/SHA256SUMS" \
@@ -258,7 +258,7 @@ if [ "$android" = 1 ]; then
   fi
   step "Publishing release $ANDROID_APP@$version (Android)"
   ngit --signer "$SIGNER" release publish "$version" --app "$ANDROID_APP" --channel main --tag "$release_tag" \
-    --notes "$android_notes" \
+    --notes="$android_notes" \
     --file "$apk" "${android_platform_args[@]}" \
     --add-application-platforms --zapstore-relay \
     "${relay_args[@]}" </dev/null
