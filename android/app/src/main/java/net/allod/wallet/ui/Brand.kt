@@ -125,7 +125,7 @@ private fun blurredA(density: Float, color: Color): Ghost {
 /**
  * A soft orange glow behind the content (the balance), from the logo's ball, with the logo's A
  * out of focus below it. It breathes
- * slowly (one cycle about every 6 s) and brightens for a moment when a payment for `walletId`
+ * (one cycle about every 4 s) and brightens for a moment when a payment for `walletId`
  * arrives. Still when Android's animations are turned off.
  */
 @Composable
@@ -138,7 +138,7 @@ fun Modifier.sunrise(walletId: String): Modifier {
     // Read only while drawing: the glow redraws each frame, the screen does not recompose.
     val breathState = if (animate) {
         val t = rememberInfiniteTransition(label = "sunrise")
-        t.animateFloat(0f, 1f, infiniteRepeatable(tween(3000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breath")
+        t.animateFloat(0f, 1f, infiniteRepeatable(tween(2000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breath")
     } else {
         remember { androidx.compose.runtime.mutableFloatStateOf(0.5f) }
     }
@@ -163,8 +163,8 @@ fun Modifier.sunrise(walletId: String): Modifier {
             topLeft = Offset(ball.x - (512f - 178f) * ghost.unit - ghost.pad, ball.y + (348f - 237f) * ghost.unit - ghost.pad),
         )
         val breath = breathState.value
-        val strength = (base * (0.85f + 0.15f * breath) + 0.18f * flash.value).coerceAtMost(0.6f)
-        val radius = 170.dp.toPx() * (0.94f + 0.08f * breath + 0.12f * flash.value)
+        val strength = (base * (0.72f + 0.33f * breath) + 0.18f * flash.value).coerceAtMost(0.6f)
+        val radius = 170.dp.toPx() * (0.88f + 0.18f * breath + 0.12f * flash.value)
         val center = Offset(size.width / 2, size.height / 2)
         drawCircle(
             Brush.radialGradient(

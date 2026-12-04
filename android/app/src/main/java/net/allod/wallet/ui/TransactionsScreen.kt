@@ -65,7 +65,8 @@ fun TransactionsScreen(nav: Nav) {
     val scope = rememberCoroutineScope()
     val activeId by Wallets.activeId.collectAsState()
     val wallet = Wallets.active ?: return
-    val txs = remember(activeId) { mutableStateListOf<Tx>() }
+    // Starts from the transactions fetched last time, replaced once the wallet answers.
+    val txs = remember(activeId) { mutableStateListOf<Tx>().apply { addAll(Wallets.recentTxs.value[wallet.id].orEmpty().map(::Tx)) } }
     var total by remember(activeId) { mutableStateOf<Int?>(null) }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -77,10 +78,13 @@ fun TransactionsScreen(nav: Nav) {
         loading = true
         error = null
         try {
-            val page = Wallets.client(wallet.id)!!.listTransactions(PAGE, if (reset) 0 else txs.size)
+            val page = Wallets.tracked(wallet.id) { Wallets.client(wallet.id)!!.listTransactions(PAGE, if (reset) 0 else txs.size) }
             val arr = page.optJSONArray("transactions")
             val rows = (0 until (arr?.length() ?: 0)).map { Tx(arr!!.getJSONObject(it)) }
-            if (reset) txs.clear()
+            if (reset) {
+                txs.clear()
+                Wallets.cacheTxs(wallet.id, rows.map { it.json })
+            }
             txs.addAll(rows)
             total = if (page.has("total_count")) page.optInt("total_count") else if (rows.size < PAGE) txs.size else null
         } catch (e: Exception) {
@@ -89,7 +93,8 @@ fun TransactionsScreen(nav: Nav) {
         loading = false
     }
 
-    LaunchedEffect(wallet.id) {
+    val online = rememberOnline()
+    LaunchedEffect(wallet.id, online) {
         load(true)
         Wallets.paymentEvents.collect { if (it == wallet.id) load(true) }
     }
@@ -100,7 +105,7 @@ fun TransactionsScreen(nav: Nav) {
         if (nearEnd && txs.isNotEmpty() && (total == null || txs.size < total!!)) load(false)
     }
 
-    AppScreen("Transactions", onBack = nav::back) { padding ->
+    AppScreen("Transactions", onBack = nav::back, actions = { OfflineIndicator(wallet.id) }) { padding ->
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = { scope.launch { refreshing = true; load(true); refreshing = false } },
@@ -114,7 +119,8 @@ fun TransactionsScreen(nav: Nav) {
                 return@PullToRefreshBox
             }
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                error?.let { item { Box(Modifier.padding(16.dp)) { ErrorText(it) } } }
+                // With transactions on screen the top bar warning is enough.
+                error?.takeIf { txs.isEmpty() }?.let { item { Box(Modifier.padding(16.dp)) { ErrorText(it) } } }
                 if (txs.isEmpty() && !loading && error == null) {
                     item {
                         Text(

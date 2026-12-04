@@ -87,7 +87,9 @@ fun HomeScreen(nav: Nav) {
     }
 
     LaunchedEffect(showBudget) { if (showBudget) runCatching { Wallets.refreshBudget(active.id) } }
-    LaunchedEffect(active.id) {
+    // Also runs again when the network comes back.
+    val online = rememberOnline()
+    LaunchedEffect(active.id, online) {
         refresh()
         Wallets.paymentEvents.collect { id -> if (id == active.id) refresh() }
     }
@@ -122,6 +124,7 @@ fun HomeScreen(nav: Nav) {
             }
         },
         actions = {
+            OfflineIndicator(active.id)
             IconButton(onClick = { nav.go(Route.Transactions) }) { Icon(AppIcons.History, "Transactions") }
             IconButton(onClick = { nav.go(Route.Settings) }) { Icon(Icons.Default.Settings, "Settings") }
         },
@@ -164,7 +167,7 @@ fun HomeScreen(nav: Nav) {
                             Spacer(Modifier.height(28.dp))
                             BudgetCard(budget)
                         }
-                        if (error != null) {
+                        if (error != null && balance == null) {
                             Spacer(Modifier.height(16.dp))
                             ErrorText(error)
                         }

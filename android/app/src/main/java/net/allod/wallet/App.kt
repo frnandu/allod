@@ -14,11 +14,14 @@ import java.util.Locale
 import java.util.UUID
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -175,8 +178,32 @@ object Wallets {
     val list = MutableStateFlow<List<WalletEntry>>(emptyList())
     val activeId = MutableStateFlow<String?>(null)
 
-    /** Last known balance (sats) per wallet id. */
+    /** Last known balance (sats) per wallet id; kept across starts, see [readCache]. */
     val balances = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    /**
+     * Newest transactions per wallet id (the first page of `list_transactions`, raw NIP-47
+     * objects) as last fetched, so Transactions has something to show while relays are slow.
+     */
+    val recentTxs = MutableStateFlow<Map<String, List<JSONObject>>>(emptyMap())
+
+    /** Why the last request to a wallet failed, per wallet id; no entry while it answers. */
+    val unreachable = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Runs a request to a wallet, noting in [unreachable] whether it got an answer. */
+    suspend fun <T> tracked(id: String, request: suspend () -> T): T {
+        try {
+            val result = request()
+            unreachable.update { it - id }
+            return result
+        } catch (e: Exception) {
+            // Leaving the screen cancels the request: that says nothing about the wallet.
+            if (e !is CancellationException || e is TimeoutCancellationException) {
+                unreachable.update { it + (id to (e.message ?: "Could not reach the wallet")) }
+            }
+            throw e
+        }
+    }
 
     /** Budget per wallet id (null: the connection has none), for connections that offer `get_budget`. */
     val budgets = MutableStateFlow<Map<String, Budget?>>(emptyMap())
@@ -219,7 +246,60 @@ object Wallets {
         activeId.value = prefs().getString("active", null)
         showBudget.value = settings().getBoolean("show_budget", false)
         migrateSingleWallet()
+        scope.launch(writer) { readCache() }
     }
+
+    /**
+     * Balances and recent transactions from the last run, encrypted like the wallet list:
+     * they are the owner's money and payment history. Read off the main thread (StrongBox is
+     * slow); a value fetched meanwhile is newer and wins.
+     */
+    private fun readCache() {
+        val enc = prefs().getString(CACHE, null) ?: return
+        val o = runCatching { JSONObject(SecureStore.decrypt(enc)) }.getOrElse {
+            log("Saved balances cannot be read (${it.message}); fetching them again")
+            prefs().edit().remove(CACHE).apply()
+            return
+        }
+        val ids = list.value.map { it.id }.toSet()
+        val bal = mutableMapOf<String, Long>()
+        val txs = mutableMapOf<String, List<JSONObject>>()
+        for (id in o.keys()) {
+            if (id !in ids) continue
+            val w = o.optJSONObject(id) ?: continue
+            if (w.has("balance")) bal[id] = w.optLong("balance")
+            w.optJSONArray("txs")?.let { a -> txs[id] = (0 until a.length()).mapNotNull(a::optJSONObject) }
+        }
+        synchronized(this) {
+            balances.value = bal + balances.value
+            recentTxs.value = txs + recentTxs.value
+        }
+    }
+
+    private fun saveCache() {
+        val bal = balances.value
+        val txs = recentTxs.value
+        scope.launch(writer) {
+            val o = JSONObject()
+            for (id in bal.keys + txs.keys) {
+                val w = JSONObject()
+                bal[id]?.let { w.put("balance", it) }
+                txs[id]?.let { w.put("txs", JSONArray(it)) }
+                o.put(id, w)
+            }
+            runCatching { prefs().edit().putString(CACHE, SecureStore.encrypt(o.toString())).apply() }
+                .onFailure { log("Could not save the balances: ${it.message}") }
+        }
+    }
+
+    /** Keeps the newest transactions of a wallet for the next start. */
+    fun cacheTxs(id: String, txs: List<JSONObject>) {
+        if (recentTxs.value[id]?.map { it.toString() } == txs.map { it.toString() }) return
+        synchronized(this) { recentTxs.value = recentTxs.value + (id to txs) }
+        saveCache()
+    }
+
+    private const val CACHE = "cache_enc"
 
     /** Earlier versions kept one wallet in the "wallet" preferences. */
     private fun migrateSingleWallet() {
@@ -387,8 +467,10 @@ object Wallets {
 
     suspend fun refreshBalance(id: String? = active?.id): Long? {
         id ?: return null
-        val sats = client(id)?.getBalanceSats() ?: return null
-        balances.value = balances.value + (id to sats)
+        val sats = tracked(id) { client(id)?.getBalanceSats() } ?: return null
+        val changed = balances.value[id] != sats
+        synchronized(this) { balances.value = balances.value + (id to sats) }
+        if (changed) saveCache()
         return sats
     }
 
@@ -405,8 +487,13 @@ object Wallets {
         runCatching { Push.unregisterWallet(id) }
         lock.withLock { clients.remove(id)?.close() }
         synchronized(this) { save(list.value.filterNot { it.id == id }) }
-        balances.value = balances.value - id
+        synchronized(this) {
+            balances.value = balances.value - id
+            recentTxs.value = recentTxs.value - id
+        }
+        saveCache()
         budgets.value = budgets.value - id
+        unreachable.update { it - id }
         if (activeId.value == id) list.value.firstOrNull()?.let { setActive(it.id) } ?: run {
             activeId.value = null
             prefs().edit().remove("active").apply()
