@@ -182,7 +182,13 @@ private fun DonateButtons(nav: Nav) {
  * one that does not answer can still be saved on purpose. Empty removes it.
  */
 @Composable
-private fun AddressDialog(current: String?, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
+private fun AddressDialog(
+    current: String?,
+    walletNames: List<net.allod.wallet.WalletAddress>,
+    onDismiss: () -> Unit,
+    onFollow: (() -> Unit)?,
+    onSave: (String?) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf(current.orEmpty()) }
     var checking by remember { mutableStateOf(false) }
@@ -205,6 +211,23 @@ private fun AddressDialog(current: String?, onDismiss: () -> Unit, onSave: (Stri
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Email),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // The wallet's own Lightning addresses: one tap, no check needed (the wallet says so).
+                val choices = walletNames.filter { it.lnurl && it.address != value }
+                if (choices.isNotEmpty()) {
+                    Text("From the wallet", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    for (c in choices) {
+                        Text(
+                            c.address,
+                            color = Teal,
+                            modifier = Modifier.fillMaxWidth().clickable { onSave(c.address) }.padding(vertical = 6.dp),
+                        )
+                    }
+                }
+                if (onFollow != null) {
+                    TextButton(onClick = onFollow, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                        Text("Follow the wallet's address again")
+                    }
+                }
                 Text(
                     problem ?: "Shown on Receive and Home. Leave empty for none.",
                     style = MaterialTheme.typography.bodySmall,
@@ -538,7 +561,14 @@ fun WalletDetailScreen(nav: Nav, id: String) {
         }
     }
 
-    if (editAddress) AddressDialog(w.lud16, onDismiss = { editAddress = false }) { Wallets.setAddress(w.id, it); editAddress = false }
+    if (editAddress) {
+        AddressDialog(
+            w.lud16,
+            w.addresses,
+            onDismiss = { editAddress = false },
+            onFollow = if (w.addressEdited && w.addresses.any { it.lnurl }) ({ Wallets.followWalletAddress(w.id); editAddress = false }) else null,
+        ) { Wallets.setAddress(w.id, it); editAddress = false }
+    }
     if (rename) {
         var name by remember { mutableStateOf(w.name) }
         AlertDialog(

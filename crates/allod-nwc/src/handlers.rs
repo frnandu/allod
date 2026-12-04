@@ -97,11 +97,14 @@ fn metadata(params: &Value) -> Result<Option<String>, NwcError> {
 }
 
 /// `push_vapid_key` is the Web Push key, when device notifications run (SPEC §8.9).
+/// `addresses` are the wallet's live Lightning addresses (Allod's `lightning_addresses`),
+/// `None` for a connection that cannot receive.
 pub async fn get_info(
     app: &App,
     node: &dyn LightningBackend,
     bolt12: bool,
     push_vapid_key: Option<String>,
+    addresses: Option<Vec<allod_core::domains::LiveAddress>>,
 ) -> HandlerResult {
     let methods = app.effective_methods(bolt12);
     let types = app.effective_notification_types();
@@ -126,6 +129,11 @@ pub async fn get_info(
         {
             m.entry(k.clone()).or_insert_with(|| v.clone());
         }
+    }
+    // Allod: every name the wallet is paid at, with what it answers (LNURL, BIP-353). Kept
+    // current, unlike the link's `lud16`, which is fixed when the link is made.
+    if let Some(list) = addresses {
+        out["metadata"]["lightning_addresses"] = json!(list);
     }
     if app.has_scope("get_info") {
         let info = node.node_info().await.map_err(|e| nwc_error_from(e.into()))?;

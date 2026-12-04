@@ -214,6 +214,41 @@ pub(crate) fn now() -> i64 {
 }
 
 /// `main` or the account id.
+/// A Lightning address an account (or Main) can be paid at, as connections are told about it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LiveAddress {
+    /// `username@domain`.
+    pub address: String,
+    /// Answers LNURL-pay (a Lightning address in the usual sense).
+    pub lnurl: bool,
+    /// Has a BIP-353 record (`₿username@domain`, paid to its BOLT12 offer).
+    pub bip353: bool,
+}
+
+/// The addresses paying into `target` (`None`: Main) that DNS checks confirmed, oldest first.
+/// Unverified ones are left out: a public name is not called live on a local guess.
+pub async fn live_addresses(pool: &AnyPool, target: Option<i64>) -> Vec<LiveAddress> {
+    let (Ok(all), Ok(domains)) =
+        (store::addresses(pool, None).await, store::list_domains(pool).await)
+    else {
+        return Vec::new();
+    };
+    let names: HashMap<i64, String> = domains.into_iter().map(|d| (d.id, d.name)).collect();
+    let mut live: Vec<_> = all
+        .into_iter()
+        .filter(|a| a.app_id == target && a.verified && (a.lnurl || a.bip353))
+        .filter_map(|a| {
+            names
+                .get(&a.domain_id)
+                .map(|n| (a.created_at, a.id, format!("{}@{n}", a.username), a.lnurl, a.bip353))
+        })
+        .collect();
+    live.sort();
+    live.into_iter()
+        .map(|(_, _, address, lnurl, bip353)| LiveAddress { address, lnurl, bip353 })
+        .collect()
+}
+
 fn target_of(app_id: Option<i64>) -> String {
     app_id.map(|i| i.to_string()).unwrap_or_else(|| "main".into())
 }
@@ -796,14 +831,7 @@ impl DomainService {
     /// The Lightning address to name in a connection link (`lud16`) for an account (or
     /// Main): the oldest one that DNS checks confirmed and that answers LNURL.
     pub async fn lud16_of(&self, target: Option<i64>) -> Option<String> {
-        let mut live: Vec<_> = self
-            .addresses_of(target)
-            .await
-            .into_iter()
-            .filter(|(a, _)| a.verified && a.lnurl)
-            .collect();
-        live.sort_by_key(|(a, _)| (a.created_at, a.id));
-        live.into_iter().next().map(|(a, domain)| format!("{}@{domain}", a.username))
+        live_addresses(&self.pool, target).await.into_iter().find(|a| a.lnurl).map(|a| a.address)
     }
 
     fn apps(&self) -> Result<&Arc<AppService>, DomainError> {

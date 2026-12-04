@@ -12,3 +12,4 @@
 *.db-wal
 .DS_Store
 /web/vite.log
+/.env
