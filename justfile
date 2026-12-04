@@ -285,6 +285,11 @@ compose-check:
 bundle version digests_file="":
     scripts/render-bundle.sh {{version}} {{digests_file}}
 
+# Android app: unit tests, debug build, release settings (as CI)
+android-check:
+    scripts/android-release-check.sh consistency
+    cd android && ./gradlew -q testDebugUnitTest assembleDebug
+
 # Publish a GitHub + Docker Hub release on Nostr, e.g. just publish-nostr 0.3.1
 publish-nostr version *args:
     scripts/publish-nostr.sh {{version}} {{args}}

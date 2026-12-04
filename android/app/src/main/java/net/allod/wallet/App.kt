@@ -10,6 +10,7 @@ import android.util.Log
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import net.allod.wallet.pay.Bip353Resolver
+import net.allod.wallet.pay.cleanText
+import net.allod.wallet.pay.PaymentResolver
+import org.json.JSONArray
 import org.json.JSONObject
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
@@ -31,54 +36,242 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Notifier.createChannel(this)
+        Wallets.load(this)
+        Fiat.load(this)
+        Units.load(this)
+        AppLock.load(this)
+        BalanceView.load(this)
+        Donate.load(this)
+        Push.load(this)
+        net.allod.wallet.ui.Appearance.load(this)
+        net.allod.wallet.update.Updater.load(this)
     }
 }
 
-/** The one wallet connection of this proof of concept, shared by the UI and the push service. */
-object Wallet {
-    private const val PREFS = "wallet"
+/** One saved Nostr Wallet Connect connection. */
+data class WalletEntry(
+    val id: String,
+    val name: String,
+    val uri: String,
+    /** NIP-47 methods from `get_info`. */
+    val methods: List<String> = emptyList(),
+    val alias: String? = null,
+    val network: String? = null,
+    /** The wallet's VAPID key when it offers `register_push`. */
+    val vapid: String? = null,
+    /** The push endpoint registered with this wallet, if any. */
+    val pushEndpoint: String? = null,
+    /** A reusable BOLT12 offer made for the Receive screen (`make_offer`), kept for reuse. */
+    val offer: String? = null,
+    /**
+     * The wallet's Lightning address: the link's `lud16` when it was added, then whatever the
+     * owner sets in the wallet's settings (null: none).
+     */
+    val lud16: String? = runCatching { NwcUri.parse(uri).lud16 }.getOrNull(),
+) {
+    fun can(method: String) = method in methods
+
+    /** Pays offers with NIP-47 `pay` (Allod) or `pay_offer` (others), or not at all. */
+    val offerMethod: String? get() = listOf("pay", "pay_offer").firstOrNull(::can)
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("name", name).put("uri", uri)
+        .put("methods", JSONArray(methods))
+        .put("alias", alias).put("network", network).put("vapid", vapid).put("push_endpoint", pushEndpoint).put("offer", offer)
+        // Saved even when empty: "" means the owner removed it, not "take the link's".
+        .put("lightning_address", lud16.orEmpty())
+
+    companion object {
+        fun fromJson(o: JSONObject) = WalletEntry(
+            id = o.getString("id"),
+            name = o.getString("name"),
+            uri = o.getString("uri"),
+            methods = o.optJSONArray("methods")?.let { a -> (0 until a.length()).map(a::getString) } ?: emptyList(),
+            alias = o.optString("alias").ifEmpty { null },
+            network = o.optString("network").ifEmpty { null },
+            vapid = o.optString("vapid").ifEmpty { null },
+            pushEndpoint = o.optString("push_endpoint").ifEmpty { null },
+            offer = o.optString("offer").ifEmpty { null },
+            // Wallets saved before the address was editable: the link's, as before.
+            lud16 = if (o.has("lightning_address")) {
+                o.optString("lightning_address").ifEmpty { null }
+            } else {
+                runCatching { NwcUri.parse(o.getString("uri")).lud16 }.getOrNull()
+            },
+        )
+    }
+}
+
+/** The saved wallets, the active one, their connections and push registrations. */
+object Wallets {
+    private const val PREFS = "wallets"
+    lateinit var app: Context
+        private set
     private val lock = Mutex()
-    private var client: NwcClient? = null
+    private val clients = java.util.concurrent.ConcurrentHashMap<String, NwcClient>()
+
+    /** Clients still connecting, so their relay states can be shown meanwhile. */
+    private val connecting = java.util.concurrent.ConcurrentHashMap<String, NwcClient>()
+
+    /** The wallet's client if one exists (connected or connecting), without connecting. */
+    fun existingClient(id: String): NwcClient? = clients[id] ?: connecting[id]
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** Human-readable push state, shown in the UI. */
-    val pushStatus = MutableStateFlow("")
+    val list = MutableStateFlow<List<WalletEntry>>(emptyList())
+    val activeId = MutableStateFlow<String?>(null)
 
-    /** Recent steps and errors, newest first, shown in the app and written to logcat. */
+    /** Last known balance (sats) per wallet id. */
+    val balances = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    /** Budget per wallet id (null: the connection has none), for connections that offer `get_budget`. */
+    val budgets = MutableStateFlow<Map<String, Budget?>>(emptyMap())
+
+    /** Settings → Display: show the connection's budget on Home. */
+    val showBudget = MutableStateFlow(false)
+
+    fun setShowBudget(on: Boolean) {
+        showBudget.value = on
+        settings().edit().putBoolean("show_budget", on).apply()
+    }
+
+    /** Emits a wallet id when a payment arrives or leaves, so screens refresh. */
+    val paymentEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** Push state per wallet id, shown in Settings → Notifications. */
+    val pushStatus = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Recent steps and errors, newest first (Settings → Activity log, and logcat). */
     val log = MutableStateFlow<List<String>>(emptyList())
 
     fun log(msg: String) {
-        Log.i("AllodPoC", msg)
+        Log.i("Allod", msg)
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        log.value = (listOf("$time  $msg") + log.value).take(60)
+        log.value = (listOf("$time  $msg") + log.value).take(100)
     }
 
-    /** Emits when a payment notification arrives, so the UI refreshes the balance. */
-    val paymentEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val active: WalletEntry? get() = list.value.firstOrNull { it.id == activeId.value } ?: list.value.firstOrNull()
 
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    fun byId(id: String) = list.value.firstOrNull { it.id == id }
 
-    fun savedUri(ctx: Context): String? = prefs(ctx).getString("uri", null)
+    private fun prefs() = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun pushEndpoint(ctx: Context): String? = prefs(ctx).getString("push_endpoint", null)
+    /** App settings: push, distributor, DNS resolver. */
+    fun settings(ctx: Context = app) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    fun setPushEndpoint(ctx: Context, endpoint: String?) =
-        prefs(ctx).edit().putString("push_endpoint", endpoint).apply()
+    fun load(ctx: Context) {
+        app = ctx.applicationContext
+        list.value = readList()
+        activeId.value = prefs().getString("active", null)
+        showBudget.value = settings().getBoolean("show_budget", false)
+        migrateSingleWallet()
+    }
 
-    /** The connected client, connecting from the saved link when needed. */
-    suspend fun client(ctx: Context): NwcClient? = lock.withLock {
-        client ?: savedUri(ctx)?.let { raw ->
-            NwcClient(NwcUri.parse(raw)).also {
-                it.connect()
-                client = it
+    /** Earlier versions kept one wallet in the "wallet" preferences. */
+    private fun migrateSingleWallet() {
+        val old = app.getSharedPreferences("wallet", Context.MODE_PRIVATE)
+        val uri = old.getString("uri", null) ?: return
+        val endpoint = old.getString("push_endpoint", null)
+        val entry = WalletEntry(id = newId(), name = "Allod", uri = uri, vapid = old.getString("vapid", null))
+        save(list.value + entry)
+        setActive(entry.id)
+        old.edit().clear().apply()
+        log("Moved the saved wallet into the wallet list")
+        // Push used the default UnifiedPush instance; each wallet now has its own.
+        runCatching { UnifiedPush.unregister(app) }
+        scope.launch {
+            runCatching { endpoint?.let { client(entry.id)?.unregisterPush(it) } }
+            refreshInfo(entry.id)
+            Push.registerWallet(entry.id)
+        }
+    }
+
+    private fun newId() = UUID.randomUUID().toString().take(8)
+
+    private fun parseList(s: String) = JSONArray(s).let { a -> (0 until a.length()).map { WalletEntry.fromJson(a.getJSONObject(it)) } }
+
+    /**
+     * The saved wallets, encrypted with a Keystore key ([SecureStore]). Lists saved in plain
+     * text by earlier versions are encrypted on first start.
+     */
+    private fun readList(): List<WalletEntry> {
+        prefs().getString("list_enc", null)?.let { enc ->
+            val wallets = runCatching { parseList(SecureStore.decrypt(enc)) }.getOrElse {
+                log("Saved wallets cannot be decrypted (${it.message}); connect them again")
+                return emptyList()
+            }
+            // Encrypted by an earlier build: move to the new (StrongBox) key, then drop the old one.
+            if (SecureStore.isOld(enc)) {
+                runCatching { writeList(wallets) }
+                    .onSuccess { SecureStore.deleteOldKey() }
+                    .onFailure { log("Could not move the wallets to the new key: ${it.message}") }
+            }
+            return wallets
+        }
+        val plain = prefs().getString("list", null) ?: return emptyList()
+        val wallets = runCatching { parseList(plain) }.getOrDefault(emptyList())
+        runCatching { writeList(wallets) }
+            .onSuccess { prefs().edit().remove("list").apply() }
+            .onFailure { log("Could not encrypt the saved wallets: ${it.message}") }
+        return wallets
+    }
+
+    private fun writeList(wallets: List<WalletEntry>) {
+        val json = JSONArray(wallets.map { it.toJson() }).toString()
+        // commit(): the old plain copy is removed only once the encrypted one is on disk.
+        prefs().edit().putString("list_enc", SecureStore.encrypt(json)).commit()
+    }
+
+    /** Encrypted writes, one at a time and in order, off the main thread (StrongBox is slow). */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val writer = Dispatchers.IO.limitedParallelism(1)
+
+    private fun save(wallets: List<WalletEntry>) {
+        list.value = wallets
+        scope.launch(writer) {
+            runCatching { writeList(wallets) }.onFailure { log("Could not save the wallets: ${it.message}") }
+        }
+    }
+
+    fun update(id: String, change: (WalletEntry) -> WalletEntry) {
+        synchronized(this) { save(list.value.map { if (it.id == id) change(it) else it }) }
+    }
+
+    fun setActive(id: String) {
+        activeId.value = id
+        prefs().edit().putString("active", id).apply()
+    }
+
+    fun rename(id: String, name: String) = update(id) { it.copy(name = cleanText(name, NAME_MAX) ?: it.name) }
+
+    /** Sets (or with null removes) a wallet's Lightning address, lowercased. */
+    fun setAddress(id: String, address: String?) = update(id) { it.copy(lud16 = address?.trim()?.lowercase()?.ifEmpty { null }) }
+
+    /** The connected client of a wallet (the active one by default), connecting when needed. */
+    suspend fun client(id: String? = active?.id): NwcClient? {
+        val entry = id?.let(::byId) ?: return null
+        return lock.withLock {
+            clients[entry.id] ?: NwcClient(NwcUri.parse(entry.uri)).also {
+                connecting[entry.id] = it
+                try {
+                    it.connect()
+                } finally {
+                    connecting.remove(entry.id)
+                }
+                clients[entry.id] = it
             }
         }
     }
 
-    /** Connects to a new link, checks it with `get_info`, and saves it. */
-    suspend fun connect(ctx: Context, raw: String): JSONObject {
-        val fresh = NwcClient(NwcUri.parse(raw))
+    /** Connects to a new link, checks it with `get_info`, saves it and makes it active. */
+    suspend fun add(raw: String, name: String?): WalletEntry {
+        val uri = NwcUri.parse(raw)
+        val existing = list.value.firstOrNull { runCatching { NwcUri.parse(it.uri).secret }.getOrNull() == uri.secret }
+        if (existing != null) {
+            setActive(existing.id)
+            return existing
+        }
+        val fresh = NwcClient(uri)
         fresh.connect()
         val info = try {
             fresh.getInfo()
@@ -86,184 +279,254 @@ object Wallet {
             fresh.close()
             throw e
         }
-        lock.withLock {
-            client?.close()
-            client = fresh
+        val entry = withInfo(
+            WalletEntry(id = newId(), name = "", uri = raw.trim()),
+            info,
+        ).let { e ->
+            e.copy(name = cleanText(name, NAME_MAX) ?: defaultName(info, e))
         }
-        prefs(ctx).edit().putString("uri", raw.trim()).remove("push_endpoint").apply()
-        return info
+        lock.withLock { clients[entry.id] = fresh }
+        synchronized(this) { save(list.value + entry) }
+        setActive(entry.id)
+        log("Added wallet ${entry.name}")
+        Push.registerWallet(entry.id)
+        return entry
     }
 
-    suspend fun disconnect(ctx: Context) {
-        runCatching { turnOffPush(ctx) }
-        lock.withLock {
-            client?.close()
-            client = null
-        }
-        prefs(ctx).edit().clear().apply()
+    /**
+     * A name for a new wallet. The connection's own name (`get_info` metadata) comes last: it
+     * is chosen by whoever made the link, often names the app rather than the wallet ("Alby
+     * Go"), and a link someone hands you could copy the name of your real wallet.
+     */
+    private fun defaultName(info: JSONObject, e: WalletEntry): String =
+        cleanText(e.lud16, NAME_MAX)
+            ?: e.alias
+            ?: cleanText(info.optJSONObject("metadata")?.optString("name"), NAME_MAX)
+            ?: "Wallet ${list.value.size + 1}"
+
+    const val NAME_MAX = 40
+
+    private fun withInfo(e: WalletEntry, info: JSONObject) = e.copy(
+        methods = info.optJSONArray("methods")?.let { a -> (0 until a.length()).map(a::getString) } ?: e.methods,
+        alias = cleanText(info.optString("alias"), NAME_MAX) ?: e.alias,
+        network = cleanText(info.optString("network"), 20) ?: e.network,
+        vapid = info.optString("push_vapid_key").ifEmpty { null }
+            ?.takeIf { info.optJSONArray("methods")?.toString()?.contains("\"register_push\"") == true },
+    )
+
+    /** Asks `get_info` again (methods and push key can change). */
+    suspend fun refreshInfo(id: String) {
+        val info = runCatching { client(id)?.getInfo() }.getOrNull() ?: return
+        update(id) { withInfo(it, info) }
     }
 
-    // ------------------------------------------------------------------ push
+    suspend fun refreshBalance(id: String? = active?.id): Long? {
+        id ?: return null
+        val sats = client(id)?.getBalanceSats() ?: return null
+        balances.value = balances.value + (id to sats)
+        return sats
+    }
 
-    /** Installed UnifiedPush distributors (package names): ntfy, Sunup, gCompat-UP, ... */
-    fun distributors(ctx: Context): List<String> = UnifiedPush.getDistributors(ctx)
+    suspend fun refreshBudget(id: String? = active?.id): Budget? {
+        val w = id?.let(::byId) ?: return null
+        if (!w.can("get_budget")) return null
+        val b = client(w.id)?.getBudget()
+        budgets.value = budgets.value + (w.id to b)
+        return b
+    }
 
-    fun distributorLabel(ctx: Context, pkg: String): String = runCatching {
-        val pm = ctx.packageManager
+    /** Forgets a wallet: unregisters its push endpoint, closes the connection. */
+    suspend fun remove(id: String) {
+        runCatching { Push.unregisterWallet(id) }
+        lock.withLock { clients.remove(id)?.close() }
+        synchronized(this) { save(list.value.filterNot { it.id == id }) }
+        balances.value = balances.value - id
+        budgets.value = budgets.value - id
+        if (activeId.value == id) list.value.firstOrNull()?.let { setActive(it.id) } ?: run {
+            activeId.value = null
+            prefs().edit().remove("active").apply()
+        }
+        log("Removed a wallet")
+    }
+
+    fun resolver() = PaymentResolver(Bip353Resolver(settings().getString("dns_server", null) ?: Bip353Resolver.DEFAULT_SERVER))
+}
+
+/**
+ * Push notifications through UnifiedPush (ntfy, Sunup, ...). One distributor for the app;
+ * each wallet registers its own UnifiedPush instance (its id) with its own VAPID key, and
+ * the endpoint is handed to that wallet with `register_push`. The app-wide switch turns all
+ * of it off; each wallet can also be turned off on its own.
+ */
+object Push {
+    private val ctx get() = Wallets.app
+    private const val WALLETS_OFF = "push_off_wallets"
+
+    fun enabled(c: Context) = !Wallets.settings(c).getBoolean("push_off", false)
+
+    /** Wallets whose notifications are turned off (all others are on). */
+    val walletsOff = MutableStateFlow<Set<String>>(emptySet())
+
+    fun load(c: Context) {
+        walletsOff.value = Wallets.settings(c).getStringSet(WALLETS_OFF, emptySet()).orEmpty().toSet()
+    }
+
+    fun walletEnabled(id: String) = id !in walletsOff.value
+
+    /** Turns one wallet's notifications on (registers it) or off (leaves the distributor and the wallet). */
+    suspend fun setWalletEnabled(id: String, on: Boolean) {
+        val next = if (on) walletsOff.value - id else walletsOff.value + id
+        walletsOff.value = next
+        Wallets.settings(ctx).edit().putStringSet(WALLETS_OFF, next).apply()
+        if (on) registerWallet(id) else unregisterWallet(id)
+        Wallets.log("${Wallets.byId(id)?.name ?: id}: notifications ${if (on) "on" else "off"}")
+    }
+
+    /** Installed UnifiedPush distributors (package names). */
+    fun distributors(c: Context): List<String> = UnifiedPush.getDistributors(c)
+
+    fun distributorLabel(c: Context, pkg: String): String = runCatching {
+        val pm = c.packageManager
         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
     }.getOrDefault(pkg)
 
-    /** The user turned push off: do not turn it on again by itself. */
-    fun pushOff(ctx: Context) = prefs(ctx).getBoolean("push_off", false)
-
-    /** The saved distributor if still installed, else the first installed one. */
-    /**
-     * App settings that outlive a wallet connection (the wallet prefs are cleared on
-     * disconnect).
-     */
-    private fun settings(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-
-    /**
-     * The distributor for push: the one picked in the dropdown (kept across connections),
-     * else the one the UnifiedPush library saved, else the first installed one.
-     */
-    fun preferredDistributor(ctx: Context): String? {
-        val all = distributors(ctx)
-        return settings(ctx).getString("default_distributor", null)?.takeIf { it in all }
-            ?: UnifiedPush.getSavedDistributor(ctx)?.takeIf { it in all }
+    /** The picked distributor if still installed, else the library's saved one, else the first installed. */
+    fun preferredDistributor(c: Context): String? {
+        val all = distributors(c)
+        return Wallets.settings(c).getString("default_distributor", null)?.takeIf { it in all }
+            ?: UnifiedPush.getSavedDistributor(c)?.takeIf { it in all }
             ?: all.firstOrNull()
     }
 
-    /**
-     * After connecting: turns push on with the preferred distributor when the wallet
-     * offers `register_push`. Returns what happened, for the status line.
-     */
-    fun setupPush(ctx: Context, info: JSONObject): String {
-        val methods = info.optJSONArray("methods")?.toString().orEmpty()
-        val vapid = info.optString("push_vapid_key")
-        if (!methods.contains("\"register_push\"") || vapid.isEmpty()) {
-            log("Wallet does not offer register_push; push stays off")
-            prefs(ctx).edit().remove("vapid").apply()
-            return "push not offered by this wallet"
-        }
-        prefs(ctx).edit().putString("vapid", vapid).apply()
-        if (pushOff(ctx)) return "push off (your choice)"
-        val pkg = preferredDistributor(ctx) ?: run {
-            log("No UnifiedPush distributor installed")
-            return "install a UnifiedPush distributor for push"
-        }
-        useDistributor(ctx, pkg)
-        return "turning on push with ${distributorLabel(ctx, pkg)}"
+    private fun status(id: String, s: String) {
+        Wallets.pushStatus.value = Wallets.pushStatus.value + (id to s)
     }
 
-    /** Stores the wallet's VAPID key from `get_info`, if it offers `register_push`. */
-    fun setupPushKey(ctx: Context, info: JSONObject) {
-        val vapid = info.optString("push_vapid_key")
-        if (vapid.isNotEmpty()) prefs(ctx).edit().putString("vapid", vapid).apply()
-    }
-
-    fun hasPushKey(ctx: Context) = prefs(ctx).getString("vapid", null) != null
-
-    /** Asks the saved distributor again (on app start): picks up a rotated endpoint. */
-    fun refreshPush(ctx: Context) {
-        val vapid = prefs(ctx).getString("vapid", null) ?: return
-        if (pushOff(ctx)) return
-        val pkg = preferredDistributor(ctx) ?: return
-        UnifiedPush.saveDistributor(ctx, pkg)
-        UnifiedPush.register(ctx, vapid = vapid)
-    }
-
-    /**
-     * Uses `pkg` for push: unregisters the old endpoint (wallet and distributor) when
-     * switching, then asks `pkg` for an endpoint. [PushReceiverService.onNewEndpoint]
-     * registers it with the wallet.
-     */
-    fun useDistributor(ctx: Context, pkg: String) {
-        val vapid = prefs(ctx).getString("vapid", null)
-        if (vapid == null) {
-            log("This wallet does not offer register_push")
+    /** Asks the distributor for an endpoint for this wallet, when push is on and the wallet offers it. */
+    fun registerWallet(id: String) {
+        val c = ctx
+        val w = Wallets.byId(id) ?: return
+        if (w.vapid == null) {
+            status(id, "Not offered by this wallet")
             return
         }
-        val previous = UnifiedPush.getSavedDistributor(ctx)
+        if (!enabled(c)) return
+        if (!walletEnabled(id)) {
+            status(id, "Off for this wallet")
+            return
+        }
+        val pkg = preferredDistributor(c) ?: run {
+            status(id, "Install a UnifiedPush distributor")
+            return
+        }
+        UnifiedPush.saveDistributor(c, pkg)
+        UnifiedPush.register(c, id, null, w.vapid)
+        if (w.pushEndpoint == null) status(id, "Waiting for ${distributorLabel(c, pkg)}…")
+    }
+
+    /** Refreshes every wallet's registration (on app start: endpoints can rotate). */
+    fun registerAll() = Wallets.list.value.forEach { registerWallet(it.id) }
+
+    suspend fun unregisterWallet(id: String) {
+        val w = Wallets.byId(id) ?: return
+        w.pushEndpoint?.let { ep -> runCatching { Wallets.client(id)?.unregisterPush(ep) } }
+        Wallets.update(id) { it.copy(pushEndpoint = null) }
+        runCatching { UnifiedPush.unregister(ctx, id) }
+        status(id, "Off")
+    }
+
+    /** Uses `pkg` for every wallet; leaves the previous distributor first. */
+    suspend fun useDistributor(pkg: String) {
+        val c = ctx
+        val previous = UnifiedPush.getSavedDistributor(c)
         if (previous != null && previous != pkg) {
-            pushEndpoint(ctx)?.let { old -> scope.launch { runCatching { client(ctx)?.unregisterPush(old) } } }
-            setPushEndpoint(ctx, null)
-            UnifiedPush.unregister(ctx)
-            log("Left ${distributorLabel(ctx, previous)}")
+            Wallets.list.value.forEach { unregisterWallet(it.id) }
+            Wallets.log("Left ${distributorLabel(c, previous)}")
         }
-        prefs(ctx).edit().putBoolean("push_off", false).apply()
-        // The default for this and every later connection.
-        settings(ctx).edit().putString("default_distributor", pkg).apply()
-        UnifiedPush.saveDistributor(ctx, pkg)
-        UnifiedPush.register(ctx, vapid = vapid)
-        pushStatus.value = "Waiting for ${distributorLabel(ctx, pkg)}…"
-        log("Asked ${distributorLabel(ctx, pkg)} for an endpoint")
+        Wallets.settings(c).edit().putBoolean("push_off", false).putString("default_distributor", pkg).apply()
+        UnifiedPush.saveDistributor(c, pkg)
+        Wallets.log("Asked ${distributorLabel(c, pkg)} for endpoints")
+        registerAll()
     }
 
-    /** Turns push off: the wallet forgets the endpoint, the distributor the app. */
-    suspend fun turnOffPush(ctx: Context) {
-        pushEndpoint(ctx)?.let { client(ctx)?.unregisterPush(it) }
-        setPushEndpoint(ctx, null)
-        UnifiedPush.unregister(ctx)
-        prefs(ctx).edit().putBoolean("push_off", true).apply()
-        pushStatus.value = "Push off"
+    suspend fun turnOff() {
+        Wallets.list.value.forEach { unregisterWallet(it.id) }
+        Wallets.settings(ctx).edit().putBoolean("push_off", true).apply()
     }
-}
 
-/** Receives UnifiedPush events from the distributor app (for example ntfy). */
-class PushReceiverService : PushService() {
-    override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
-        Wallet.log("Distributor gave an endpoint on ${hostOf(endpoint.url)} (temporary=${endpoint.temporary})")
-        val keys = endpoint.pubKeySet
-        if (keys == null) {
-            Wallet.pushStatus.value = "The distributor gave no encryption keys"
-            Wallet.log("No encryption keys from the distributor")
+    internal fun onEndpoint(c: Context, instance: String, endpoint: PushEndpoint) {
+        val w = Wallets.byId(instance) ?: run {
+            Wallets.log("Endpoint for an unknown wallet; dropping it")
+            UnifiedPush.unregister(c, instance)
             return
         }
-        val ctx = applicationContext
-        Wallet.scope.launch {
+        if (!walletEnabled(instance)) {
+            // Turned off while the distributor was answering.
+            UnifiedPush.unregister(c, instance)
+            return
+        }
+        val keys = endpoint.pubKeySet ?: run {
+            status(instance, "The distributor gave no encryption keys")
+            return
+        }
+        if (w.pushEndpoint == endpoint.url) {
+            status(instance, "On via ${hostOf(endpoint.url)}")
+            return
+        }
+        Wallets.scope.launch {
             try {
-                val client = Wallet.client(ctx) ?: return@launch
-                Wallet.log("Sending register_push to the wallet")
-                // Shown in Allod on the connection's page, e.g. "Pixel 9 · Sunup".
-                val distributor = UnifiedPush.getAckDistributor(ctx)?.let { Wallet.distributorLabel(ctx, it) }
+                val client = Wallets.client(instance) ?: return@launch
+                val distributor = UnifiedPush.getAckDistributor(c)?.let { distributorLabel(c, it) }
+                // Shown in Allod on the connection's page, e.g. "Pixel 9 · ntfy".
                 val name = listOfNotNull(android.os.Build.MODEL, distributor).joinToString(" · ")
                 val result = client.registerPush(endpoint.url, keys.pubKey, keys.auth, name)
-                Wallet.setPushEndpoint(ctx, endpoint.url)
+                Wallets.update(instance) { it.copy(pushEndpoint = endpoint.url) }
                 val types = result.optJSONArray("notification_types")?.join(", ")?.replace("\"", "") ?: ""
-                Wallet.pushStatus.value = "Push on via ${hostOf(endpoint.url)} ($types)"
-                Wallet.log("register_push accepted: $types")
+                status(instance, "On via ${hostOf(endpoint.url)}" + if (types.isNotEmpty()) " ($types)" else "")
+                Wallets.log("${w.name}: register_push accepted: $types")
             } catch (e: Exception) {
-                Wallet.pushStatus.value = "register_push failed: ${e.message}"
-                Wallet.log("register_push failed: ${e.message}")
+                status(instance, "register_push failed: ${e.message}")
+                Wallets.log("${w.name}: register_push failed: ${e.message}")
             }
         }
     }
 
-    override fun onMessage(message: PushMessage, instance: String) {
-        Wallet.log("Push received (${message.content.size} bytes, decrypted=${message.decrypted})")
-        if (!message.decrypted) return
-        runCatching { JSONObject(String(message.content)) }.onSuccess {
-            Notifier.showPayment(applicationContext, it)
-            Wallet.paymentEvents.tryEmit(Unit)
-        }
+    internal fun onUnregistered(instance: String) {
+        Wallets.update(instance) { it.copy(pushEndpoint = null) }
+        status(instance, "Off")
     }
 
-    override fun onRegistrationFailed(reason: FailedReason, instance: String) {
-        Wallet.pushStatus.value = "UnifiedPush registration failed: $reason"
-        Wallet.log("Distributor refused the registration: $reason")
-    }
-
-    override fun onUnregistered(instance: String) {
-        Wallet.pushStatus.value = "Push off"
-        Wallet.log("Distributor unregistered this app")
+    internal fun onFailed(instance: String, reason: FailedReason) {
+        status(instance, "Distributor refused: $reason")
+        Wallets.log("Distributor refused the registration: $reason")
     }
 
     private fun hostOf(url: String) = url.substringAfter("://").substringBefore('/')
 }
 
+/** Receives UnifiedPush events from the distributor app (for example ntfy). */
+class PushReceiverService : PushService() {
+    override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) =
+        Push.onEndpoint(applicationContext, instance, endpoint)
+
+    override fun onMessage(message: PushMessage, instance: String) {
+        Wallets.log("Push received (${message.content.size} bytes, decrypted=${message.decrypted})")
+        if (!message.decrypted) return
+        if (!Push.walletEnabled(instance)) return
+        runCatching { JSONObject(String(message.content)) }.onSuccess {
+            Notifier.showPayment(applicationContext, instance, it)
+            Wallets.paymentEvents.tryEmit(instance)
+        }
+    }
+
+    override fun onRegistrationFailed(reason: FailedReason, instance: String) = Push.onFailed(instance, reason)
+
+    override fun onUnregistered(instance: String) = Push.onUnregistered(instance)
+}
+
 object Notifier {
     private const val CHANNEL = "payments"
+    const val EXTRA_WALLET = "wallet_id"
 
     fun createChannel(ctx: Context) {
         val channel = NotificationChannel(CHANNEL, "Payments", NotificationManager.IMPORTANCE_HIGH)
@@ -271,22 +534,25 @@ object Notifier {
     }
 
     /** Shows a NWC push payload: `{event_id, notification_type, notification}`. */
-    fun showPayment(ctx: Context, payload: JSONObject) {
+    fun showPayment(ctx: Context, walletId: String, payload: JSONObject) {
         val n = payload.optJSONObject("notification") ?: JSONObject()
         val sats = n.optLong("amount") / 1000
+        val amount = formatSats(sats)
         val title = when (payload.optString("notification_type").ifEmpty { payload.optString("type") }) {
             "test" -> "Allod test notification"
-            "payment_received" -> "Received $sats sats"
-            "payment_sent" -> "Sent $sats sats"
-            "hold_invoice_accepted" -> "Hold invoice accepted: $sats sats"
+            "payment_received" -> "Received $amount"
+            "payment_sent" -> "Sent $amount"
+            "hold_invoice_accepted" -> "Hold invoice accepted: $amount"
             else -> "Wallet activity"
         }
-        val body = n.optString("description").ifEmpty { "Tap to open the wallet" }
+        val wallet = Wallets.byId(walletId)?.name?.takeIf { Wallets.list.value.size > 1 }
+        val body = listOfNotNull(wallet, cleanText(n.optString("description"), 120))
+            .joinToString(" · ").ifEmpty { "Tap to open the wallet" }
         val open = PendingIntent.getActivity(
             ctx,
-            0,
-            Intent(ctx, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE,
+            walletId.hashCode(),
+            Intent(ctx, MainActivity::class.java).putExtra(EXTRA_WALLET, walletId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -299,11 +565,11 @@ object Notifier {
         val id = payload.optString("event_id").hashCode()
         val manager = NotificationManagerCompat.from(ctx)
         if (!manager.areNotificationsEnabled()) {
-            Wallet.log("Notification not shown: notifications are disabled for this app")
+            Wallets.log("Notification not shown: notifications are disabled for this app")
             return
         }
         runCatching { manager.notify(id, notification) }
-            .onSuccess { Wallet.log("Notification shown: $title") }
-            .onFailure { Wallet.log("Notification not shown: ${it.message}") }
+            .onSuccess { Wallets.log("Notification shown: $title") }
+            .onFailure { Wallets.log("Notification not shown: ${it.message}") }
     }
 }

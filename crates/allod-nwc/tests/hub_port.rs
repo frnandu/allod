@@ -37,7 +37,8 @@ async fn get_info_permissions_and_metadata() {
             NewApp {
                 name: "meta".into(),
                 scopes: vec!["get_info".into(), "notifications".into()],
-                metadata: Some(json!({"a": 123})),
+                // Owner-created (as for Lightning address services): reserved keys allowed.
+                metadata: Some(json!({"a": 123, "allod_kind": "alby", "account": 5})),
                 ..Default::default()
             },
             None,
@@ -49,6 +50,9 @@ async fn get_info_permissions_and_metadata() {
     let c = client_for(&h, &uri.unwrap(), &app).await;
     let r = c.call("get_info", json!({})).await;
     assert_eq!(r["result"]["metadata"]["a"], 123);
+    // Allod's internal keys stay internal.
+    assert!(r["result"]["metadata"].get("allod_kind").is_none());
+    assert!(r["result"]["metadata"].get("account").is_none());
     assert_eq!(r["result"]["metadata"]["id"], app.id);
     assert_eq!(r["result"]["metadata"]["name"], "meta");
     assert!(r["result"]["pubkey"].is_string() && r["result"]["block_height"].is_number());

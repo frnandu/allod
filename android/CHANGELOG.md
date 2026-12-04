@@ -1,0 +1,21 @@
+# Allod for Android: changes
+
+Each release has a `## <version>` section (the Allod release version, e.g. `## 0.4.2`).
+`scripts/publish-nostr.sh` publishes that section as the NIP-82 release notes: Zapstore shows
+them, and the app shows them in "What's new" after updating. Write for users, newest first.
+The app shows the notes as plain text: short one-line bullets, no headings.
+
+## 0.4.1
+
+First release: a Lightning wallet for your Allod node, or any Nostr Wallet Connect wallet.
+
+- Several wallets, switched from the home screen
+- Pay invoices, BOLT12 offers, Lightning addresses, LNURL, bitcoin: links and ₿names (DNSSEC-checked)
+- Scan, import from a picture, type or paste what to pay
+- Receive with a reusable offer, an invoice or your Lightning address
+- Transaction history, budget card, tap the balance to hide it
+- Sats or ₿, optional fiat in 47 currencies
+- Push notifications via UnifiedPush, no Google needed
+- Fingerprint or screen lock, optionally only above an amount
+- Light and dark theme
+- Self-updates from signed Nostr releases, also on Zapstore

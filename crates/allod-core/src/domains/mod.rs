@@ -793,6 +793,19 @@ impl DomainService {
             .collect()
     }
 
+    /// The Lightning address to name in a connection link (`lud16`) for an account (or
+    /// Main): the oldest one that DNS checks confirmed and that answers LNURL.
+    pub async fn lud16_of(&self, target: Option<i64>) -> Option<String> {
+        let mut live: Vec<_> = self
+            .addresses_of(target)
+            .await
+            .into_iter()
+            .filter(|(a, _)| a.verified && a.lnurl)
+            .collect();
+        live.sort_by_key(|(a, _)| (a.created_at, a.id));
+        live.into_iter().next().map(|(a, domain)| format!("{}@{domain}", a.username))
+    }
+
     fn apps(&self) -> Result<&Arc<AppService>, DomainError> {
         self.apps.get().ok_or_else(|| DomainError::Conflict("the wallet is not running yet".into()))
     }

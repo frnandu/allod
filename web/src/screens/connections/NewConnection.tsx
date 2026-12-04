@@ -13,6 +13,7 @@ import { cn } from "../../lib/utils";
 import { ScopeForm, type ScopeFormValue } from "./ScopeForm";
 import { SUPERUSER_SCOPE, SuperuserToggle, SuperuserWarning } from "./Superuser";
 import { EXPIRIES, PRESETS, type Preset } from "./scopes";
+import { linkLud16 } from "../../lib/pairing";
 
 export function NewConnection() {
   const [name, setName] = useState("");
@@ -42,6 +43,9 @@ export function NewConnection() {
         <Card>
           <CardContent className="space-y-4 pt-6">
             <QrBlock value={created.pairing_uri} caption="Scan with a Nostr Wallet Connect app" />
+            {linkLud16(created.pairing_uri) && (
+                  <p className="text-sm text-muted">Includes the Lightning address {linkLud16(created.pairing_uri)}: the wallet app can show it and receive to it.</p>
+                )}
           </CardContent>
         </Card>
         <Link to={`/connections/${created.app.id}`} className="text-sm text-accent">

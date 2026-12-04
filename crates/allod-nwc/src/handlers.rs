@@ -119,7 +119,11 @@ pub async fn get_info(
     // App metadata (NWC-06) plus id and name (SPEC §8.4 #1).
     if let Value::Object(meta) = &app.metadata {
         let m = out["metadata"].as_object_mut().expect("object");
-        for (k, v) in meta {
+        // Allod's own keys (account, connection kind) are internal: the app is not told.
+        for (k, v) in meta
+            .iter()
+            .filter(|(k, _)| !allod_core::apps::RESERVED_METADATA_KEYS.contains(&k.as_str()))
+        {
             m.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }

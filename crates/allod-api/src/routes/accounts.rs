@@ -173,6 +173,11 @@ pub async fn create(
             Err(e) => tracing::info!(error = %e, "no address for the new account"),
         }
     }
+    // After the address above, so a new account's link already names it once verified.
+    let uri = match uri {
+        Some(u) => Some(crate::routes::apps::link_with_lud16(&state, &app, u).await),
+        None => None,
+    };
     let app = view(&state, app).await?;
     Ok((StatusCode::CREATED, Json(json!({"account": app, "pairing_uri": uri, "bip353": bip353}))))
 }

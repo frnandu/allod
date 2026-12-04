@@ -7,6 +7,10 @@
 #      Allod's Blossom servers; install.sh finds it with `allod release fetch`
 #   4. copies the images from Docker Hub with their digests and publishes them as Nostr
 #      container repositories (blobs on Blossom, served by ncontainer.io/allod.me)
+#   5. (main releases) builds the Android app from the same ref, signs it with the release key,
+#      checks it (scripts/android-release-check.sh) and publishes it as its own NIP-82 app,
+#      me.allod@<version>, also on the Zapstore relay: Zapstore lists it and the app updates
+#      itself from it. Release notes: the "## <version>" section of android/CHANGELOG.md.
 # Refs with packaging/archipelago also get the allod-archipelago image and, in the release,
 # allod-archipelago-manifest.yml: Archipelago's app manifest, which pulls the same digest from
 # the registry: Archipelago's fixed list of registries does not have ncontainer.io.
@@ -20,10 +24,25 @@
 #   --registry REG   where the images are (default docker.io/allodme)
 #   --notes TEXT     release notes
 #   --skip-images    do not publish the container images (step 4) and the Archipelago manifest
+#   --skip-android   server only: steps 1-4, no Android app (nightlies always skip it)
+#   --android-only   Android only: step 5 from git tag android-v<version> (or --ref TAG),
+#                    for an app version with no server release of its own (the two are
+#                    separate NIP-82 apps, so their versions need not move together)
+#   --android-notes TEXT  Android release notes instead of android/CHANGELOG.md
 #   --yes            do not ask before publishing
 #
 # Needs: git, docker, jq, curl, ngit with the Allod account (ngit account login), and
 # a git remote named "nostr" for the Allod repository.
+# The Android step also needs JDK 17, an Android SDK with build-tools (ANDROID_HOME or
+# android/local.properties), unzip, and the release signing key:
+#   ALLOD_ANDROID_KEYSTORE           path to the keystore (keep it out of the repository)
+#   ALLOD_ANDROID_KEYSTORE_PASSWORD  its password
+#   ALLOD_ANDROID_KEY_ALIAS          key alias (default allod)
+#   ALLOD_ANDROID_KEY_PASSWORD       key password (default: the keystore password)
+# android/release-cert.sha256 at the released ref pins that key's certificate; every
+# release must be signed with it, or installed apps refuse the update. Once, before the
+# first Android release the script also creates the NIP-82 app me.allod (name, icon, and
+# android/app-description.md), after the same confirmation.
 set -euo pipefail
 
 SIGNER=${ALLOD_NOSTR_SIGNER:-allod}
@@ -32,7 +51,9 @@ IMAGES=(allod allod-bitcoind allod-gossip allod-ldk-server allod-tunnel allod-to
 NCONTAINER=ncontainer.io/allod.me
 SKOPEO=quay.io/skopeo/stable:v1.18.0
 
-version='' channel=main ref='' registry=docker.io/allodme notes='' images=1 yes=0
+version='' channel=main ref='' registry=docker.io/allodme notes='' images=1 yes=0 android=1 android_notes='' server=1
+ANDROID_APP=me.allod
+ANDROID_ICON=https://allod.me/icon-512.png
 die() { echo "error: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*" >&2; }
 
@@ -43,6 +64,9 @@ while [ $# -gt 0 ]; do
     --registry) registry=${2:?--registry needs a value}; shift 2 ;;
     --notes) notes=${2:?--notes needs a value}; shift 2 ;;
     --skip-images) images=0; shift ;;
+    --skip-android) android=0; shift ;;
+    --android-only) server=0; images=0; shift ;;
+    --android-notes) android_notes=${2:?--android-notes needs a value}; shift 2 ;;
     --yes) yes=1; shift ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1 (see --help)" ;;
@@ -50,18 +74,53 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$version" ] || die "usage: $0 <version> [options] (see --help)"
+if [ "$server" = 0 ]; then
+  [ "$android" = 1 ] || die "--android-only and --skip-android leave nothing to publish"
+  [ "$channel" = main ] || die "--android-only publishes main releases only"
+  ref=${ref:-android-v$version}
+fi
 case $channel in
   main) ref=${ref:-v$version}
         notes=${notes:-"Allod $version: Compose bundle for VPS installs. Images on ncontainer.io/allod.me and $registry, pinned by digest."} ;;
-  nightly) ref=${ref:-HEAD}
+  nightly) ref=${ref:-HEAD}; android=0
         notes=${notes:-"Nightly build $version: untested, for signet/testnet4, not for real funds. Images on $registry, pinned by digest."} ;;
 esac
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-for t in git docker jq curl ngit; do command -v "$t" >/dev/null || die "missing $t"; done
+tools=(git ngit); [ "$server" = 1 ] && tools+=(docker jq curl)
+for t in "${tools[@]}"; do command -v "$t" >/dev/null || die "missing $t"; done
 git remote get-url nostr >/dev/null 2>&1 || die "no git remote named nostr"
 commit=$(git rev-parse --verify -q "$ref^{commit}") || die "unknown git ref $ref"
+# The git tag the release names: v<version>, or for --android-only the tag given as ref.
+release_tag=''
+if [ "$channel" = main ]; then
+  release_tag=v$version
+  [ "$server" = 0 ] && release_tag=$ref
+  git show-ref --verify -q "refs/tags/$release_tag" || die "no git tag $release_tag (create it on the commit to release)"
+fi
+if [ "$android" = 1 ]; then
+  # Fail before anything is built or published.
+  command -v unzip >/dev/null || die "missing unzip (Android step; --skip-android to leave it out)"
+  scripts/android-release-check.sh code "$version" >/dev/null
+  [ -n "${ALLOD_ANDROID_KEYSTORE:-}" ] && [ -f "$ALLOD_ANDROID_KEYSTORE" ] \
+    || die "ALLOD_ANDROID_KEYSTORE must name the Android release keystore (or --skip-android)"
+  [ -n "${ALLOD_ANDROID_KEYSTORE_PASSWORD:-}" ] || die "ALLOD_ANDROID_KEYSTORE_PASSWORD is not set"
+  git cat-file -e "$commit:android/release-cert.sha256" 2>/dev/null \
+    || die "android/release-cert.sha256 is missing at $ref: commit the release certificate's SHA-256 first"
+  if [ -z "$android_notes" ]; then
+    android_notes=$(git show "$commit:android/CHANGELOG.md" 2>/dev/null \
+      | awk -v v="## $version" '$0 == v {on=1; next} on && /^## / {exit} on {print}' \
+      | sed -e '/./,$!d' | tac | sed -e '/./,$!d' | tac)
+    [ -n "$android_notes" ] || die "no \"## $version\" section in android/CHANGELOG.md at $ref (or pass --android-notes)"
+  fi
+  android_app_new=0
+  ngit release app view "$ANDROID_APP" >/dev/null 2>&1 </dev/null || android_app_new=1
+  if [ "$android_app_new" = 1 ]; then
+    git cat-file -e "$commit:android/app-description.md" 2>/dev/null \
+      || die "android/app-description.md is missing at $ref (needed to create the NIP-82 app)"
+  fi
+fi
 
 work=$(mktemp -d)
 trap 'git worktree remove --force "$work/src" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
@@ -74,20 +133,24 @@ hub_digest() {
   echo "$d"
 }
 
-step "Image digests for $version on $registry"
-for i in "${IMAGES[@]}"; do
-  d=$(hub_digest "$i")
-  echo "$i=$registry/$i@$d"
-done >"$work/digests.env"
-sed 's/@sha256:\(.\{12\}\).*/@sha256:\1…/' "$work/digests.env" >&2
-
-step "Rendering the bundle from $ref (${commit:0:12})"
 git worktree add -q --detach "$work/src" "$commit"
-(cd "$work/src" && bash scripts/render-bundle.sh "$version" "$work/digests.env" >&2)
-mv "$work/src/dist" "$work/dist"
-(cd "$work/dist" && sha256sum -c SHA256SUMS >&2)
-grep -q '^RELEASE_HELPER=.*@sha256:[0-9a-f]\{64\}}$' "$work/dist/install.sh" \
-  || die "the rendered install.sh pins no release image"
+mkdir -p "$work/dist"
+
+if [ "$server" = 1 ]; then
+  step "Image digests for $version on $registry"
+  for i in "${IMAGES[@]}"; do
+    d=$(hub_digest "$i")
+    echo "$i=$registry/$i@$d"
+  done >"$work/digests.env"
+  sed 's/@sha256:\(.\{12\}\).*/@sha256:\1…/' "$work/digests.env" >&2
+
+  step "Rendering the bundle from $ref (${commit:0:12})"
+  (cd "$work/src" && bash scripts/render-bundle.sh "$version" "$work/digests.env" >&2)
+  mv "$work/src/dist"/* "$work/dist/"
+  (cd "$work/dist" && sha256sum -c SHA256SUMS >&2)
+  grep -q '^RELEASE_HELPER=.*@sha256:[0-9a-f]\{64\}}$' "$work/dist/install.sh" \
+    || die "the rendered install.sh pins no release image"
+fi
 
 # The Archipelago image is not part of the Compose bundle, so it stays out of digests.env.
 archipelago_args=()
@@ -100,14 +163,32 @@ if [ "$images" = 1 ] && [ -f "$work/src/packaging/archipelago/manifest.yml" ]; t
   IMAGES+=(allod-archipelago)
 fi
 
+android_platform_args=()
+if [ "$android" = 1 ]; then
+  step "Building the Android app $ANDROID_APP $version from $ref"
+  [ -f android/local.properties ] && cp android/local.properties "$work/src/android/local.properties"
+  (cd "$work/src/android" && ./gradlew --no-daemon -q clean assembleRelease -Pallod.version="$version" >&2)
+  apk="$work/dist/allod-android-$version.apk"
+  cp "$work/src/android/app/build/outputs/apk/release/app-release.apk" "$apk"
+  step "Checking the APK"
+  platforms=$(bash "$work/src/scripts/android-release-check.sh" apk "$apk" "$version")
+  for p in $platforms; do android_platform_args+=(--platform "$p"); done
+fi
+
 cat >&2 <<EOF
 
 About to publish on Nostr, signed by the "$SIGNER" account (public, hard to retract):
-  release   allod@$version  channel $channel  commit ${commit:0:12}
+  release   $([ "$server" = 1 ] && echo "allod@$version  channel $channel" || echo "allod: skipped (--android-only)")  commit ${commit:0:12}
   files     $(cd "$work/dist" && echo *)
   images    $([ "$images" = 1 ] && echo "${IMAGES[*]} ($version)" || echo "skipped")
-  git tag   $([ "$channel" = main ] && echo "push v$version to nostr" || echo "none")
+  git tag   $([ -n "$release_tag" ] && echo "push $release_tag to nostr" || echo "none")
+  android   $([ "$android" = 1 ] && echo "$ANDROID_APP@$version (${android_platform_args[*]//--platform /}), also on relay.zapstore.dev" || echo "skipped")
+  app       $([ "$android" = 1 ] && [ "${android_app_new:-0}" = 1 ] && echo "create NIP-82 app $ANDROID_APP (first Android release)" || echo "-")
 EOF
+if [ "$android" = 1 ]; then
+  echo "  android notes:" >&2
+  while IFS= read -r line; do echo "    $line"; done <<<"$android_notes" >&2
+fi
 if [ "$yes" != 1 ]; then
   read -r -p "Publish? [y/N] " a </dev/tty
   case $a in y|Y|yes) ;; *) die "nothing published" ;; esac
@@ -116,11 +197,12 @@ fi
 relay_args=()
 for r in "${RELAYS[@]}"; do relay_args+=(--relay "$r"); done
 
-if [ "$channel" = main ]; then
-  step "Pushing tag v$version to the nostr remote"
-  git push nostr "refs/tags/v$version:refs/tags/v$version" </dev/null
+if [ -n "$release_tag" ]; then
+  step "Pushing tag $release_tag to the nostr remote"
+  git push nostr "refs/tags/$release_tag:refs/tags/$release_tag" </dev/null
 fi
 
+if [ "$server" = 1 ]; then
 step "Publishing release allod@$version"
 tag_args=(); [ "$channel" = main ] && tag_args=(--tag "v$version")
 ngit --signer "$SIGNER" release publish "$version" --app allod --channel "$channel" "${tag_args[@]}" \
@@ -130,6 +212,7 @@ ngit --signer "$SIGNER" release publish "$version" --app allod --channel "$chann
   --platform-agnostic-file "$work/dist/SHA256SUMS" \
   "${archipelago_args[@]}" \
   "${relay_args[@]}" </dev/null
+fi
 
 if [ "$images" = 1 ]; then
   # Container root is the calling user under rootless Docker.
@@ -148,7 +231,25 @@ if [ "$images" = 1 ]; then
   done
 fi
 
-step "Done: allod@$version on channel $channel"
-echo "  release:  https://gitworkshop.dev/allod.me/relay.ngit.dev/allod/releases" >&2
+if [ "$android" = 1 ]; then
+  if [ "$android_app_new" = 1 ]; then
+    step "Creating the NIP-82 app $ANDROID_APP"
+    ngit --signer "$SIGNER" release app init --id "$ANDROID_APP" --name Allod \
+      --summary "Lightning wallet for your Allod node, over Nostr Wallet Connect" \
+      --description-file "$work/src/android/app-description.md" \
+      --icon "$ANDROID_ICON" --website https://allod.me --license MIT \
+      "${android_platform_args[@]}" --zapstore-relay "${relay_args[@]}" </dev/null
+  fi
+  step "Publishing release $ANDROID_APP@$version (Android)"
+  ngit --signer "$SIGNER" release publish "$version" --app "$ANDROID_APP" --channel main --tag "$release_tag" \
+    --notes "$android_notes" \
+    --file "$apk" "${android_platform_args[@]}" \
+    --add-application-platforms --zapstore-relay \
+    "${relay_args[@]}" </dev/null
+fi
+
+step "Done: $([ "$server" = 1 ] && echo "allod@$version" || echo "$ANDROID_APP@$version") on channel $channel"
+[ "$server" = 1 ] && echo "  release:  https://gitworkshop.dev/allod.me/relay.ngit.dev/allod/releases" >&2
 [ "$images" = 1 ] && echo "  images:   $NCONTAINER/<image>:$version" >&2
+[ "$android" = 1 ] && echo "  android:  https://zapstore.dev/apps/$ANDROID_APP" >&2
 exit 0

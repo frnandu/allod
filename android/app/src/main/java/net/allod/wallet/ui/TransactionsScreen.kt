@@ -1,0 +1,232 @@
+package net.allod.wallet.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import net.allod.wallet.Fiat
+import net.allod.wallet.Wallets
+import net.allod.wallet.pay.cleanText
+import org.json.JSONObject
+
+private const val PAGE = 25
+
+/** One NIP-47 transaction, as `list_transactions` returns it. */
+class Tx(val json: JSONObject) {
+    val incoming get() = json.optString("type") == "incoming"
+    val amountSats get() = json.optLong("amount") / 1000
+    val feesMsat get() = json.optLong("fees_paid")
+    val state get() = json.optString("state").ifEmpty { if (json.optLong("settled_at") > 0) "settled" else "pending" }
+    val description get() = cleanText(json.optString("description").ifEmpty { json.optJSONObject("details")?.optString("description").orEmpty() }, 640).orEmpty()
+    val time get() = json.optLong("settled_at").takeIf { it > 0 } ?: json.optLong("created_at")
+    val title get() = description.ifEmpty { if (incoming) "Received" else "Sent" }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TransactionsScreen(nav: Nav) {
+    val scope = rememberCoroutineScope()
+    val activeId by Wallets.activeId.collectAsState()
+    val wallet = Wallets.active ?: return
+    val txs = remember(activeId) { mutableStateListOf<Tx>() }
+    var total by remember(activeId) { mutableStateOf<Int?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    suspend fun load(reset: Boolean) {
+        if (loading) return
+        loading = true
+        error = null
+        try {
+            val page = Wallets.client(wallet.id)!!.listTransactions(PAGE, if (reset) 0 else txs.size)
+            val arr = page.optJSONArray("transactions")
+            val rows = (0 until (arr?.length() ?: 0)).map { Tx(arr!!.getJSONObject(it)) }
+            if (reset) txs.clear()
+            txs.addAll(rows)
+            total = if (page.has("total_count")) page.optInt("total_count") else if (rows.size < PAGE) txs.size else null
+        } catch (e: Exception) {
+            error = e.message
+        }
+        loading = false
+    }
+
+    LaunchedEffect(wallet.id) {
+        load(true)
+        Wallets.paymentEvents.collect { if (it == wallet.id) load(true) }
+    }
+    val nearEnd by remember {
+        derivedStateOf { (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= txs.size - 5 }
+    }
+    LaunchedEffect(nearEnd, txs.size) {
+        if (nearEnd && txs.isNotEmpty() && (total == null || txs.size < total!!)) load(false)
+    }
+
+    AppScreen("Transactions", onBack = nav::back) { padding ->
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { scope.launch { refreshing = true; load(true); refreshing = false } },
+            // Swipe right: back to Home (the way it came, see AppNav).
+            modifier = Modifier.fillMaxSize().padding(padding).swipe(onRight = nav::back),
+        ) {
+            if (!wallet.can("list_transactions")) {
+                CenteredColumn(androidx.compose.foundation.layout.PaddingValues()) {
+                    Text("This connection is not allowed to list transactions.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                return@PullToRefreshBox
+            }
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                error?.let { item { Box(Modifier.padding(16.dp)) { ErrorText(it) } } }
+                if (txs.isEmpty() && !loading && error == null) {
+                    item {
+                        Text(
+                            "No transactions yet.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(32.dp),
+                        )
+                    }
+                }
+                items(txs, key = { it.json.optString("transaction_id").ifEmpty { it.json.optString("payment_hash") + it.time } }) { tx ->
+                    TxRow(tx) { nav.go(Route.TxDetail(tx.json.toString())) }
+                }
+                if (loading) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TxRow(tx: Tx, onClick: () -> Unit) {
+    val bip177 by net.allod.wallet.Units.bip177.collectAsState()
+    val currency by Fiat.currency.collectAsState()
+    val rates by Fiat.rates.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val failed = tx.state == "failed"
+        Box(
+            Modifier.size(42.dp).background(
+                when {
+                    failed -> Tint.dangerBg
+                    tx.incoming -> Tint.positiveBg
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                },
+                CircleShape,
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (tx.incoming) AppIcons.ArrowDown else AppIcons.ArrowUp,
+                null,
+                Modifier.size(20.dp),
+                tint = when {
+                    failed -> Danger
+                    tx.incoming -> Positive
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(tx.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val sub = buildString {
+                append(relativeTime(tx.time))
+                if (tx.state != "settled") append(" · ").append(tx.state.replaceFirstChar { it.uppercase() })
+            }
+            Text(sub, style = MaterialTheme.typography.bodyMedium, color = if (failed) Danger else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                if (bip177) net.allod.wallet.formatSats(tx.amountSats, if (tx.incoming) "+" else "−", bip177 = true)
+                else (if (tx.incoming) "+" else "−") + net.allod.wallet.Num.integer(tx.amountSats),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = when {
+                    failed -> MaterialTheme.colorScheme.onSurfaceVariant
+                    tx.incoming -> Positive
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+            )
+            val fiat = remember(tx.amountSats, currency, rates) { Fiat.formatSats(tx.amountSats) }
+            if (fiat != null) Text(fiat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+fun TxDetailScreen(nav: Nav, raw: String) {
+    val tx = remember(raw) { Tx(JSONObject(raw)) }
+    val d = tx.json.optJSONObject("details") ?: JSONObject()
+    fun field(k: String) = tx.json.optString(k).ifEmpty { d.optString(k) }.ifEmpty { null }
+    AppScreen(if (tx.incoming) "Received" else "Sent", onBack = nav::back) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            AmountDisplay(tx.amountSats, prefix = if (tx.incoming) "+" else "−")
+            Section {
+                DetailRow("Status", tx.state.replaceFirstChar { it.uppercase() } + (tx.json.optString("failure_reason").takeIf { it.isNotEmpty() }?.let { ": $it" } ?: ""))
+                DetailRow("Date", fullTime(tx.time))
+                if (tx.description.isNotEmpty()) DetailRow("Description", tx.description)
+                cleanText(field("payer_note"), 640)?.let { DetailRow("Payer note", it) }
+                if (!tx.incoming && tx.feesMsat > 0) {
+                    DetailRow("Fee", if (tx.feesMsat < 1000) "${tx.feesMsat} msat" else net.allod.wallet.formatSats(tx.feesMsat / 1000))
+                }
+                field("payment_type")?.let { DetailRow("Type", if (it == "bolt12") "BOLT12" else if (it == "bolt11") "BOLT11" else it) }
+            }
+            Section {
+                field("payment_hash")?.let { DetailRow("Payment hash", it, copy = true, mono = true) }
+                field("preimage")?.let { DetailRow("Preimage", it, copy = true, mono = true) }
+                field("invoice")?.let { DetailRow("Invoice", it, copy = true, mono = true) }
+                d.optString("offer").ifEmpty { null }?.let { DetailRow("Offer", it, copy = true, mono = true) }
+                field("transaction_id")?.let { DetailRow("Transaction id", it, copy = true, mono = true) }
+            }
+        }
+    }
+}

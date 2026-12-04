@@ -22,12 +22,18 @@ import rust.nostr.sdk.Kind
 import rust.nostr.sdk.NostrSigner
 import rust.nostr.sdk.PublicKey
 import rust.nostr.sdk.RelayMessage
+import rust.nostr.sdk.RelayStatus
 import rust.nostr.sdk.RelayUrl
 import rust.nostr.sdk.Tag
 import rust.nostr.sdk.Timestamp
 
-/** A parsed `nostr+walletconnect://` URI. */
-data class NwcUri(val walletPubkey: String, val relays: List<String>, val secret: String) {
+/** A parsed `nostr+walletconnect://` URI; `lud16` is the connection's Lightning address, if any. */
+data class NwcUri(
+    val walletPubkey: String,
+    val relays: List<String>,
+    val secret: String,
+    val lud16: String? = null,
+) {
     companion object {
         fun parse(raw: String): NwcUri {
             val s = raw.trim()
@@ -46,19 +52,40 @@ data class NwcUri(val walletPubkey: String, val relays: List<String>, val secret
                 ?: throw IllegalArgumentException("the link has no secret")
             require(pubkey.length == 64) { "the link has no wallet pubkey" }
             require(relays.isNotEmpty()) { "the link has no relay" }
-            return NwcUri(pubkey, relays, secret)
+            val lud16 = params.firstOrNull { it.first == "lud16" }?.second?.takeIf { it.contains('@') }
+            return NwcUri(pubkey, relays, secret, lud16)
         }
     }
 }
 
-/** An error the wallet service returned (NIP-47 `error`). */
-class NwcException(val code: String, message: String) : Exception("$code: $message")
+enum class RelayState { ONLINE, CONNECTING, OFFLINE }
+
+/** A connection's spending budget (NIP-47 `get_budget`), amounts in msat. */
+data class Budget(val usedMsat: Long, val totalMsat: Long, val renewsAt: Long?, val period: String) {
+    val leftSats get() = ((totalMsat - usedMsat).coerceAtLeast(0)) / 1000
+    val totalSats get() = totalMsat / 1000
+    val usedSats get() = usedMsat / 1000
+}
+
+/** An error the wallet service returned (NIP-47 `error`), or `RELAY` / `TIMEOUT` from this client. */
+class NwcException(val code: String, message: String) : Exception("$code: $message") {
+    /** No answer in time: the request may still have been carried out. */
+    val outcomeUnknown get() = code == "TIMEOUT" || message.orEmpty().contains("timed out")
+}
 
 /**
  * Minimal NIP-47 client: NIP-44 encrypted requests (kind 23194) and responses
  * (kind 23195) over the link's relays.
  */
 class NwcClient(val uri: NwcUri) {
+    companion object {
+        /** Payments can take a while to find a route: wait longer than for other requests. */
+        const val PAY_TIMEOUT_MS = 150_000L
+
+        /** Seconds a request stays valid after the app stops waiting for its answer. */
+        const val EXPIRY_MARGIN_SECS = 30uL
+    }
+
     private val keys = Keys.parse(uri.secret)
     private val signer = NostrSigner.keys(keys)
     private val wallet = PublicKey.parse(uri.walletPubkey)
@@ -101,11 +128,21 @@ class NwcClient(val uri: NwcUri) {
     }
 
     /** Sends one request and waits for its response; throws [NwcException] on an error. */
-    suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject {
+    suspend fun request(method: String, params: JSONObject = JSONObject(), timeoutMs: Long = 60_000): JSONObject {
         val body = JSONObject().put("method", method).put("params", params).toString()
         val content = signer.nip44Encrypt(wallet, body)
+        // NIP-40: a request that reaches the wallet only after this app stopped waiting is
+        // dropped, so a payment cannot go through behind the user's back (and be paid
+        // twice when they try again). The margin allows for clocks a little apart.
+        val expiration = Timestamp.fromSecs(Timestamp.now().asSecs() + (timeoutMs / 1000).toULong() + EXPIRY_MARGIN_SECS)
         val event = EventBuilder(Kind(23194u), content)
-            .tags(listOf(Tag.publicKey(wallet), Tag.parse(listOf("encryption", "nip44_v2"))))
+            .tags(
+                listOf(
+                    Tag.publicKey(wallet),
+                    Tag.parse(listOf("encryption", "nip44_v2")),
+                    Tag.expiration(expiration),
+                ),
+            )
             .signWithKeys(keys)
         val id = event.id().toHex()
         val waiter = CompletableDeferred<JSONObject>()
@@ -123,10 +160,10 @@ class NwcClient(val uri: NwcUri) {
                 throw NwcException("RELAY", "no relay accepted the request ($why)")
             }
             val response = try {
-                withTimeout(60_000) { waiter.await() }
+                withTimeout(timeoutMs) { waiter.await() }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 val relays = sent.success.joinToString()
-                throw NwcException("TIMEOUT", "no answer from the wallet in 60 s (request sent to $relays)")
+                throw NwcException("TIMEOUT", "no answer from the wallet in ${timeoutMs / 1000} s (request sent to $relays)")
             }
             response.optJSONObject("error")?.let {
                 throw NwcException(it.optString("code"), it.optString("message"))
@@ -139,19 +176,67 @@ class NwcClient(val uri: NwcUri) {
 
     suspend fun getInfo() = request("get_info")
 
+    /** NIP-47 `get_budget`: null when the connection has no budget (an empty result). */
+    suspend fun getBudget(): Budget? {
+        val r = request("get_budget")
+        if (!r.has("total_budget")) return null
+        return Budget(
+            usedMsat = r.optLong("used_budget"),
+            totalMsat = r.optLong("total_budget"),
+            renewsAt = r.optLong("renews_at").takeIf { r.has("renews_at") && it > 0 },
+            period = r.optString("renewal_period").ifEmpty { "never" },
+        )
+    }
+
     /** Balance in sats. */
     suspend fun getBalanceSats(): Long = request("get_balance").optLong("balance") / 1000
 
-    /** Pays a BOLT11 invoice; returns the preimage. */
-    suspend fun payInvoice(invoice: String): String =
-        request("pay_invoice", JSONObject().put("invoice", invoice)).optString("preimage")
+    /** Pays a BOLT11 invoice; `amountMsat` only for an invoice without an amount. */
+    suspend fun payInvoice(invoice: String, amountMsat: Long? = null): JSONObject =
+        request(
+            "pay_invoice",
+            JSONObject().put("invoice", invoice).apply { amountMsat?.let { put("amount", it) } },
+            PAY_TIMEOUT_MS,
+        )
 
-    /** Creates a BOLT11 invoice; returns it. */
-    suspend fun makeInvoice(sats: Long, description: String): String =
+    /**
+     * Pays a BOLT12 offer (or a `bitcoin:` URI with `lno=`) with NIP-47 `pay`; falls back to
+     * `pay_offer` for wallets that only offer that method.
+     */
+    suspend fun payOffer(offer: String, amountMsat: Long?, payerNote: String?, method: String = "pay"): JSONObject {
+        val params = JSONObject()
+        if (method == "pay_offer") params.put("offer", offer) else params.put("payment", offer)
+        amountMsat?.let { params.put("amount", it) }
+        payerNote?.takeIf { it.isNotBlank() }?.let { params.put("payer_note", it) }
+        return request(method, params, PAY_TIMEOUT_MS)
+    }
+
+    /** Creates a BOLT11 invoice; returns the `make_invoice` result (`invoice`, `payment_hash`, ...). */
+    suspend fun makeInvoice(sats: Long?, description: String): JSONObject =
         request(
             "make_invoice",
-            JSONObject().put("amount", sats * 1000).put("description", description),
-        ).optString("invoice")
+            JSONObject().put("description", description).apply { sats?.let { put("amount", it * 1000) } },
+        )
+
+    /** Creates a reusable BOLT12 offer; returns the `make_offer` result (`offer`, `offer_id`, ...). */
+    suspend fun makeOffer(sats: Long?, description: String): JSONObject =
+        request(
+            "make_offer",
+            JSONObject().put("description", description).apply { sats?.let { put("amount", it * 1000) } },
+        )
+
+    suspend fun lookupInvoice(paymentHash: String): JSONObject =
+        request("lookup_invoice", JSONObject().put("payment_hash", paymentHash))
+
+    /** One page of transactions, newest first. */
+    suspend fun listTransactions(limit: Int, offset: Int, from: Long? = null, type: String? = null): JSONObject =
+        request(
+            "list_transactions",
+            JSONObject().put("limit", limit).put("offset", offset).apply {
+                from?.let { put("from", it) }
+                type?.let { put("type", it) }
+            },
+        )
 
     /** Registers a Web Push / UnifiedPush endpoint (proposed NWC push extension). */
     suspend fun registerPush(endpoint: String, p256dh: String, auth: String, deviceName: String): JSONObject =
@@ -166,6 +251,21 @@ class NwcClient(val uri: NwcUri) {
 
     suspend fun unregisterPush(endpoint: String) {
         request("unregister_push", JSONObject().put("endpoint", endpoint))
+    }
+
+    /** Each relay of the link (as written there) with its current connection state. */
+    suspend fun relayStatuses(): List<Pair<String, RelayState>> = uri.relays.map { r ->
+        val status = runCatching { client.relay(RelayUrl.parse(r)).status() }.getOrNull()
+        r to when (status) {
+            RelayStatus.CONNECTED -> RelayState.ONLINE
+            RelayStatus.INITIALIZED, RelayStatus.PENDING, RelayStatus.CONNECTING, null -> RelayState.CONNECTING
+            else -> RelayState.OFFLINE
+        }
+    }
+
+    /** Connects again to relays that dropped (Android closes sockets of background apps). */
+    suspend fun reconnect() {
+        client.connect()
     }
 
     suspend fun close() {
