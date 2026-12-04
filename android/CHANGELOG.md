@@ -5,6 +5,10 @@ Each release has a `## <version>` section (the Allod release version, e.g. `## 0
 them, and the app shows them in "What's new" after updating. Write for users, newest first.
 The app shows the notes as plain text: short one-line bullets, no headings.
 
+## 0.4.5
+
+- fixing zapstore issue
+
 ## 0.4.4
 
 - Zapstore now links the listing to the app's source code
