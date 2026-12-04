@@ -5,7 +5,7 @@
 #
 # Keep name, summary, description, icon, website and license in step with the
 # `ngit release app init` call in scripts/publish-nostr.sh and android/app-description.md.
-repository: https://gitworkshop.dev/allod.me/allod
+repository: https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
 
 # A local release build (`./gradlew assembleRelease` in android/, signed with the release key).
 release_source: ./app/build/outputs/apk/release/app-release.apk

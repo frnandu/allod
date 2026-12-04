@@ -55,7 +55,7 @@ version='' channel=main ref='' registry=docker.io/allodme notes='' images=1 yes=
 ANDROID_APP=me.allod
 ANDROID_ICON=https://allod.me/icon-512.png
 # Where Zapstore reads the app's source; same as repository in android/zapstore.yaml.
-ANDROID_REPOSITORY=https://gitworkshop.dev/allod.me/allod
+ANDROID_REPOSITORY=https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
 die() { echo "error: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*" >&2; }
 
