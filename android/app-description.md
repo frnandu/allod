@@ -12,4 +12,5 @@ the connection.
 - Light and dark theme, balance hiding, transaction history
 - Updates itself from signed releases on Nostr
 
-Open source (MIT): https://allod.me
+Open source (MIT): https://allod.me. The app's code is in the Allod repository, under
+android/, on gitworkshop.dev.
