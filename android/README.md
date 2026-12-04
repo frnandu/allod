@@ -38,6 +38,9 @@ cd android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+A debug build is the package `me.allod.debug`, labelled "allod debug", so it installs next to a
+release build. Each has its own wallets and settings.
+
 ## Try push notifications
 
 1. Run an Allod build that has `register_push` (Settings → Notifications lists devices
@@ -101,8 +104,8 @@ Home shows a band when an update is waiting. An update is offered only when the 
 PackageInstaller (the user allows "install unknown apps" once and confirms). Automatic checks
 run at most every 12 hours when the app opens and can be turned off.
 
-A debug build is signed with the debug key, so it never takes a release APK: install a
-release build once to get updates.
+A debug build has its own package and the debug key, so it never takes a release APK: install a
+release build to get updates.
 
 ## Publishing
 
@@ -131,9 +134,29 @@ Once, before the first release:
 2. The first publication also creates the NIP-82 app (name, icon from allod.me,
    `app-description.md`, platforms); the script lists it before asking to publish.
 
-Each release: add `## <version>` to `CHANGELOG.md`, run `just android-check`, then the
-script with `ALLOD_ANDROID_KEYSTORE` and `ALLOD_ANDROID_KEYSTORE_PASSWORD` set. It needs
-JDK 17, the Android SDK and `ngit` logged in to the Allod account.
+The app's version is `version.properties` (`version=X.Y.Z`), and nowhere else; the package
+name `me.allod` is both `applicationId` and `namespace` in `app/build.gradle.kts`, and
+`just android-check` refuses any other id in the build files. Zapstore reads the source at
+the release's tag and flags an APK whose package or version the source does not declare
+("Differs from source"), so the tag must point at a commit with that version.
+
+Each release:
+
+```sh
+just android-version 0.4.3        # version.properties + a "## 0.4.3" section in CHANGELOG.md
+$EDITOR android/CHANGELOG.md      # the release notes
+just android-check
+git commit -am "Android 0.4.3" && git push
+git tag android-v0.4.3 && git push origin android-v0.4.3
+export ALLOD_ANDROID_KEYSTORE=~/.config/allod/android-release.jks ALLOD_ANDROID_KEYSTORE_PASSWORD=...
+scripts/publish-nostr.sh 0.4.3 --android-only
+```
+
+With a server release the app goes out from tag `v<version>` instead (no `--android-only`),
+so `version.properties` must hold the server's version there. An app-only version must not
+reuse a number that has a `v<version>` server tag on other code: Zapstore would check the
+app against it, and the script refuses. Publish only with the script, never `zsp publish`.
+It needs JDK 17, the Android SDK and `ngit` logged in to the Allod account.
 
 ### First release (0.4.1)
 

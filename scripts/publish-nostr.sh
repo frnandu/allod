@@ -54,6 +54,8 @@ SKOPEO=quay.io/skopeo/stable:v1.18.0
 version='' channel=main ref='' registry=docker.io/allodme notes='' images=1 yes=0 android=1 android_notes='' server=1
 ANDROID_APP=me.allod
 ANDROID_ICON=https://allod.me/icon-512.png
+# Where Zapstore reads the app's source; same as repository in android/zapstore.yaml.
+ANDROID_REPOSITORY=https://gitworkshop.dev/allod.me/allod
 die() { echo "error: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*" >&2; }
 
@@ -103,6 +105,19 @@ if [ "$android" = 1 ]; then
   # Fail before anything is built or published.
   command -v unzip >/dev/null || die "missing unzip (Android step; --skip-android to leave it out)"
   scripts/android-release-check.sh code "$version" >/dev/null
+  # The app's version lives in android/version.properties. Zapstore checks the APK against the
+  # source at the release tag, so the tag must carry this exact version and package.
+  app_version=$(git show "$commit:android/version.properties" 2>/dev/null | sed -n 's/^version=//p' | tr -d '[:space:]')
+  [ "$app_version" = "$version" ] \
+    || die "android/version.properties at $ref is ${app_version:-missing}, not $version: run \`just android-version $version\`, commit, and tag that commit (or --skip-android)"
+  git show "$commit:android/app/build.gradle.kts" | grep -q "namespace = \"$ANDROID_APP\"" \
+    || die "android/app/build.gradle.kts at $ref does not declare namespace \"$ANDROID_APP\": Zapstore would flag the APK as differing from its source"
+  # Zapstore finds the source of an APK by its version: a tag v<version> wins over
+  # android-v<version>. For an app-only release, that tag must not name other code.
+  if [ "$server" = 0 ] && v_commit=$(git rev-parse -q --verify "refs/tags/v$version^{commit}"); then
+    [ "$v_commit" = "$commit" ] \
+      || die "tag v$version (server release) is on another commit than $ref; Zapstore would check the app against it: release the app as another version"
+  fi
   [ -n "${ALLOD_ANDROID_KEYSTORE:-}" ] && [ -f "$ALLOD_ANDROID_KEYSTORE" ] \
     || die "ALLOD_ANDROID_KEYSTORE must name the Android release keystore (or --skip-android)"
   [ -n "${ALLOD_ANDROID_KEYSTORE_PASSWORD:-}" ] || die "ALLOD_ANDROID_KEYSTORE_PASSWORD is not set"
@@ -167,7 +182,7 @@ android_platform_args=()
 if [ "$android" = 1 ]; then
   step "Building the Android app $ANDROID_APP $version from $ref"
   [ -f android/local.properties ] && cp android/local.properties "$work/src/android/local.properties"
-  (cd "$work/src/android" && ./gradlew --no-daemon -q clean assembleRelease -Pallod.version="$version" >&2)
+  (cd "$work/src/android" && ./gradlew --no-daemon -q clean assembleRelease >&2)
   apk="$work/dist/allod-android-$version.apk"
   cp "$work/src/android/app/build/outputs/apk/release/app-release.apk" "$apk"
   step "Checking the APK"
@@ -238,6 +253,7 @@ if [ "$android" = 1 ]; then
       --summary "Lightning wallet for your Allod node, over Nostr Wallet Connect" \
       --description-file "$work/src/android/app-description.md" \
       --icon "$ANDROID_ICON" --website https://allod.me --license MIT \
+      --repository "$ANDROID_REPOSITORY" \
       "${android_platform_args[@]}" --zapstore-relay "${relay_args[@]}" </dev/null
   fi
   step "Publishing release $ANDROID_APP@$version (Android)"

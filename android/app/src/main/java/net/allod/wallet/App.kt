@@ -1,5 +1,6 @@
 package net.allod.wallet
 
+import me.allod.R
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager

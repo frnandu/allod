@@ -33,7 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
-import net.allod.wallet.BuildConfig
+import me.allod.BuildConfig
 import net.allod.wallet.Wallets
 import net.allod.wallet.update.Pick
 import net.allod.wallet.update.Updater

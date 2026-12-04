@@ -1,6 +1,7 @@
 # Zapstore listing for the Android app (me.allod). Zapstore's catalog reads this file from
-# the repository for the app's metadata; `zsp publish` reads it too. Releases themselves are
-# published by scripts/publish-nostr.sh (ngit), with the notes from android/CHANGELOG.md.
+# the repository for the app's metadata. Releases are published only by
+# scripts/publish-nostr.sh (ngit), with the notes from android/CHANGELOG.md: do not run
+# `zsp publish`, it would publish whatever APK the local build left behind.
 #
 # Keep name, summary, description, icon, website and license in step with the
 # `ngit release app init` call in scripts/publish-nostr.sh and android/app-description.md.

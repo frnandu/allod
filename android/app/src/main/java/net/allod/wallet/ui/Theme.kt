@@ -66,7 +66,6 @@ import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.journeyapps.barcodescanner.BarcodeEncoder
-import com.journeyapps.barcodescanner.ScanOptions
 import kotlin.math.roundToLong
 import kotlinx.coroutines.launch
 import net.allod.wallet.Fiat
@@ -188,8 +187,8 @@ private fun variable(res: Int, weight: Int) = androidx.compose.ui.text.font.Font
     variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(androidx.compose.ui.text.font.FontVariation.weight(weight)),
 )
 
-val AppFont = androidx.compose.ui.text.font.FontFamily(listOf(400, 500, 600, 700, 800).map { variable(net.allod.wallet.R.font.manrope, it) })
-val Mono = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(net.allod.wallet.R.font.ibm_plex_mono))
+val AppFont = androidx.compose.ui.text.font.FontFamily(listOf(400, 500, 600, 700, 800).map { variable(me.allod.R.font.manrope, it) })
+val Mono = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(me.allod.R.font.ibm_plex_mono))
 
 private val AllodType: androidx.compose.material3.Typography = run {
     val base = androidx.compose.material3.Typography()
@@ -613,12 +612,6 @@ fun clipboardText(ctx: Context): String =
     ctx.getSystemService(ClipboardManager::class.java)
         .primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty().trim()
 
-fun scanOptions(prompt: String = ""): ScanOptions = ScanOptions()
-    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-    .setOrientationLocked(false)
-    .setBeepEnabled(false)
-    .setPrompt(prompt)
-
 /** "5 min ago", "Yesterday 14:02", "3 Dec 2026". */
 fun relativeTime(epochSecs: Long, now: Long = System.currentTimeMillis() / 1000): String {
     val d = now - epochSecs
@@ -654,7 +647,7 @@ fun LockScreen() {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Image(androidx.compose.ui.res.painterResource(net.allod.wallet.R.drawable.ic_launcher_foreground), null, Modifier.size(120.dp))
+            Image(androidx.compose.ui.res.painterResource(me.allod.R.drawable.ic_launcher_foreground), null, Modifier.size(120.dp))
             Text("Allod is locked", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(24.dp))
             GradientButton(onClick = ::unlock) { Text("Unlock") }

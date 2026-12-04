@@ -1,5 +1,6 @@
 package net.allod.wallet
 
+import me.allod.R
 import android.app.Activity
 import android.os.Build
 import android.util.TypedValue

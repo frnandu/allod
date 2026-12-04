@@ -290,6 +290,22 @@ android-check:
     scripts/android-release-check.sh consistency
     cd android && ./gradlew -q testDebugUnitTest assembleDebug
 
+# Set the Android app version (android/version.properties) and start its CHANGELOG section,
+# e.g. just android-version 0.4.3. Then commit, tag the commit android-v<version> (or
+# v<version> with a server release) and run scripts/publish-nostr.sh.
+android-version version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v={{version}}; v=${v#v}
+    scripts/android-release-check.sh code "$v" >/dev/null
+    sed -i "s/^version=.*/version=$v/" android/version.properties
+    if ! grep -qx "## $v" android/CHANGELOG.md; then
+        awk -v v="## $v" '!done && /^## / {print v "\n\n- \n"; done=1} {print}' android/CHANGELOG.md > android/CHANGELOG.md.tmp
+        mv android/CHANGELOG.md.tmp android/CHANGELOG.md
+    fi
+    scripts/android-release-check.sh consistency
+    echo "android version $v: write its notes under \"## $v\" in android/CHANGELOG.md"
+
 # Publish a GitHub + Docker Hub release on Nostr, e.g. just publish-nostr 0.3.1
 publish-nostr version *args:
     scripts/publish-nostr.sh {{version}} {{args}}

@@ -85,7 +85,6 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf(false) }
-    var torch by remember { mutableStateOf(false) }
     // A code that just failed is not tried again while it stays in view.
     var lastFailed by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
@@ -112,100 +111,29 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
         resolve(text)
     }
 
-    var hasCamera by remember {
-        mutableStateOf(androidx.core.content.ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
-    }
-    var asked by remember { mutableStateOf(0) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hasCamera = granted
-        asked++
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { decodeQrFromImage(ctx, uri) }.getOrNull() }
-                if (text == null) error = "No QR code found in that picture" else resolve(text)
-            }
-        }
-    }
-    LaunchedEffect(Unit) {
-        if (!initial.isNullOrBlank()) resolve(initial)
+    val picker = rememberQrPicker({ error = it }, ::resolve)
+
+    ScanSurface(
+        title = "Send",
+        hint = "Point at an invoice, offer or address",
+        cameraReason = "Allow the camera to scan invoices, offers and addresses, or use the buttons below.",
+        active = busy == null && !typing,
         // A link opened from elsewhere goes straight on: no camera prompt for it.
-        else if (!hasCamera) permission.launch(Manifest.permission.CAMERA)
-    }
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (hasCamera) {
-            QrScanner(active = busy == null && !typing, torch = torch, modifier = Modifier.fillMaxSize(), onResult = ::scanned)
-        } else {
-            Column(
-                Modifier.fillMaxSize().padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(AppIcons.QrScan, null, Modifier.size(56.dp), tint = Color.White.copy(alpha = 0.8f))
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "Allow the camera to scan invoices, offers and addresses, or use the buttons below.",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyLarge,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                Spacer(Modifier.height(16.dp))
-                GradientButton(onClick = {
-                    // After two refusals Android no longer asks: open the app's settings instead.
-                    if (asked >= 2) {
-                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}")))
-                    } else {
-                        permission.launch(Manifest.permission.CAMERA)
-                    }
-                }) { Text("Allow camera") }
-            }
-        }
-
-        // Top bar over the camera.
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = nav::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
-            Text("Send", color = Color.White, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            if (hasCamera) {
-                IconButton(onClick = { torch = !torch }) {
-                    Icon(AppIcons.Flash, if (torch) "Torch off" else "Torch on", tint = if (torch) Color(0xFFFFD54F) else Color.White)
-                }
-            }
-        }
-
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            when {
-                busy != null -> StatusCard {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(busy!!, style = MaterialTheme.typography.bodyMedium)
-                }
-                error != null -> StatusCard(onClick = { error = null }) {
-                    Text(error!!, color = Danger, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                }
-                hasCamera -> Text(
-                    "Point at an invoice, offer or address",
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                ScanAction("Import", AppIcons.Image) {
-                    picker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-                ScanAction("Type", AppIcons.Keyboard) { typing = true }
-                ScanAction("Paste", AppIcons.Paste) {
-                    val clip = clipboardText(ctx)
-                    if (clip.isEmpty()) error = "The clipboard is empty" else resolve(clip)
-                }
-            }
+        askCamera = initial.isNullOrBlank(),
+        busy = busy,
+        error = error,
+        onDismissError = { error = null },
+        onBack = nav::back,
+        onResult = ::scanned,
+    ) {
+        ScanAction("Import", AppIcons.Image, picker)
+        ScanAction("Type", AppIcons.Keyboard) { typing = true }
+        ScanAction("Paste", AppIcons.Paste) {
+            val clip = clipboardText(ctx)
+            if (clip.isEmpty()) error = "The clipboard is empty" else resolve(clip)
         }
     }
+    LaunchedEffect(Unit) { if (!initial.isNullOrBlank()) resolve(initial) }
 
     if (typing) {
         var text by remember { mutableStateOf("") }
@@ -334,36 +262,6 @@ private fun Placeholder(modifier: Modifier) {
         label = "alpha",
     )
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha), RoundedCornerShape(8.dp)))
-}
-
-/** A round button over the camera, with its label under it. */
-@Composable
-private fun ScanAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Surface(
-            onClick = onClick,
-            shape = CircleShape,
-            color = Color.White.copy(alpha = 0.16f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
-            modifier = Modifier.size(64.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(28.dp), tint = Color.White) }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
-    }
-}
-
-/** A card above the buttons for progress or an error; tapping an error hides it. */
-@Composable
-private fun StatusCard(onClick: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-    ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, content = content)
-    }
 }
 
 private fun kindLabel(t: PayTarget) = when (t) {

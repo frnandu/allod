@@ -4,6 +4,8 @@
 #   scripts/android-release-check.sh consistency
 #       Repository only, no build tools (CI): the app's release key, identifier and version
 #       code scheme match what the server side and the publish script use.
+#   scripts/android-release-check.sh version
+#       The app version in android/version.properties.
 #   scripts/android-release-check.sh code <version>
 #       The Android version code <version> gets.
 #   scripts/android-release-check.sh apk <file.apk> <version>
@@ -45,7 +47,19 @@ consistency() {
   [ -n "$rust_key" ] || die "no ALLOD_PUBLISHER key found in $release_rs"
   [ "$rust_key" = "$kotlin_key" ] || die "the app trusts release key ${kotlin_key:-none}, the server ${rust_key}: keep Updater.PUBLISHER and ALLOD_PUBLISHER the same"
   grep -q "applicationId = \"$APP_ID\"" "$gradle" || die "applicationId in $gradle is not $APP_ID (the NIP-82 app id)"
-  grep -q 'APP_ID: String = BuildConfig.APPLICATION_ID' "$updater" || die "Updater.APP_ID must be the package name"
+  grep -q "namespace = \"$APP_ID\"" "$gradle" || die "namespace in $gradle is not $APP_ID"
+  # Zapstore lists the application ids the build files declare and flags an APK whose package
+  # is not among them ("Differs from source"): Android's build files may name no other id.
+  local other
+  other=$(find "$root/android" \( -path '*/build' -o -name .gradle \) -prune -o -type f \( -name '*.kts' -o -name '*.gradle' -o -name 'AndroidManifest.xml' -o -name '*.properties' \) -print \
+    | xargs grep -ohE "(applicationId|namespace|appId|package)[[:space:]]*[:=(]?[[:space:]]*[\"'][A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+[\"']" \
+    | grep -oE "[\"'][^\"']+[\"']" | tr -d "\"'" | grep -vxF "$APP_ID" | sort -u || true)
+  [ -z "$other" ] || die "Android build files declare ids other than $APP_ID: $other (Zapstore would flag the APK)"
+  local version_file=$root/android/version.properties app_version
+  app_version=$(sed -n 's/^version=//p' "$version_file" | tr -d '[:space:]')
+  [ -n "$app_version" ] || die "$version_file has no version=X.Y.Z line"
+  version_code "$app_version" >/dev/null
+  grep -q "const val APP_ID = \"$APP_ID\"" "$updater" || die "Updater.APP_ID must be $APP_ID"
   # The two version code formulas must agree.
   local v want
   for v in 0.4.2:40299 1.2.3-rc1:1020301 10.0.0:10000099; do
@@ -111,6 +125,7 @@ apk() {
 
 case ${1:-} in
   consistency) consistency ;;
+  version) sed -n 's/^version=//p' "$root/android/version.properties" | tr -d '[:space:]'; echo ;;
   code) [ $# = 2 ] || die "usage: $0 code <version>"; version_code "$2" ;;
   apk) [ $# = 3 ] || die "usage: $0 apk <file.apk> <version>"; apk "$2" "$3" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2 ;;

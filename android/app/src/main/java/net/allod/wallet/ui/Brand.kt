@@ -76,12 +76,12 @@ fun LogoTile(size: Dp = 34.dp, modifier: Modifier = Modifier) {
 
 /** "allod" in the logo's typeface (as on the splash screen). */
 @Composable
-fun Wordmark(modifier: Modifier = Modifier) {
+fun Wordmark(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.TextUnit = 24.sp) {
     androidx.compose.material3.Text(
         "allod",
         modifier = modifier,
-        fontFamily = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(net.allod.wallet.R.font.allod_geometric)),
-        fontSize = 24.sp,
+        fontFamily = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(me.allod.R.font.allod_geometric)),
+        fontSize = size,
         color = if (Appearance.isDark()) LogoCream else LogoTeal,
     )
 }

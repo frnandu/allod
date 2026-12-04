@@ -13,3 +13,4 @@
 .DS_Store
 /web/vite.log
 /.env
+/android/.env

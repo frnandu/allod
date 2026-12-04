@@ -5,6 +5,15 @@ Each release has a `## <version>` section (the Allod release version, e.g. `## 0
 them, and the app shows them in "What's new" after updating. Write for users, newest first.
 The app shows the notes as plain text: short one-line bullets, no headings.
 
+## 0.4.3
+
+- Connecting a wallet now scans with the same camera screen as Send, with torch, picture import and paste
+- The logo's typeface on the welcome screen
+
+## 0.4.2
+
+- testing zapstore updates from in the app
+
 ## 0.4.1
 
 First release: a Lightning wallet for your Allod node, or any Nostr Wallet Connect wallet.

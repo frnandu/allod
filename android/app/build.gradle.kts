@@ -5,19 +5,22 @@ plugins {
 }
 
 /**
- * Release builds take their version from the Allod release (`-Pallod.version=0.4.2`, set by
- * scripts/publish-nostr.sh); local builds use the version below.
+ * The version is android/version.properties (`version=X.Y.Z`), and nowhere else: release and
+ * debug builds use it, scripts/publish-nostr.sh refuses a release whose tag has another one, and
+ * Zapstore checks the APK's version against it. Change it with `just android-version X.Y.Z`.
  *
  * The version code must grow with every release (NIP-82 and Android both rely on it):
  * X.Y.Z -> ((X*100 + Y)*100 + Z)*100 + 99, and a release candidate X.Y.Z-rcN gets N (1..98)
  * instead of 99, so it sorts before its release. scripts/android-release-check.sh computes the
  * same number; keep the two in step.
  */
-val allodVersion: String? = (findProperty("allod.version") as String?)?.removePrefix("v")
+val appVersion: String = rootProject.file("version.properties").readLines()
+    .firstNotNullOfOrNull { Regex("""^version\s*=\s*(\S+)\s*$""").find(it)?.groupValues?.get(1) }
+    ?: error("android/version.properties has no version=X.Y.Z line")
 
 fun allodVersionCode(v: String): Int {
     val m = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-rc\.?(\d+))?$""").matchEntire(v)
-        ?: error("allod.version must be X.Y.Z or X.Y.Z-rcN, not $v")
+        ?: error("android/version.properties: version must be X.Y.Z or X.Y.Z-rcN, not $v")
     val (x, y, z) = m.groupValues.subList(1, 4).map { it.toInt() }
     val rc = m.groupValues[4].takeIf { it.isNotEmpty() }?.toInt()
     require(y < 100 && z < 100) { "minor and patch must be below 100: $v" }
@@ -30,18 +33,20 @@ fun allodVersionCode(v: String): Int {
 val releaseKeystore: String? = System.getenv("ALLOD_ANDROID_KEYSTORE")?.takeIf { it.isNotBlank() }
 
 android {
-    namespace = "net.allod.wallet"
+    // Same as applicationId: the generated R and BuildConfig are me.allod.*, while the Kotlin
+    // sources stay in net.allod.wallet. Zapstore compares the ids declared here with the APK's
+    // package, so this file must name no other id.
+    namespace = "me.allod"
     compileSdk = 35
 
     defaultConfig {
         // The package name; also the NIP-82 app identifier Zapstore lists it under.
         applicationId = "me.allod"
         minSdk = 26
+        manifestPlaceholders["appLabel"] = "allod"
         targetSdk = 35
-        // Same as the Allod server release; -Pallod.version overrides it when publishing.
-        val version = allodVersion ?: "0.4.1"
-        versionCode = allodVersionCode(version)
-        versionName = version
+        versionCode = allodVersionCode(appVersion)
+        versionName = appVersion
     }
 
     signingConfigs {
@@ -56,6 +61,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Its own package, so it installs next to a release build (see AndroidManifest's appLabel).
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "allod debug"
+        }
         release {
             isMinifyEnabled = false
             // Unsigned without ALLOD_ANDROID_KEYSTORE; publish-nostr.sh refuses that.

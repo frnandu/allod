@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -9,15 +8,15 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:name=".App"
-        android:label="allod"
+        android:name="net.allod.wallet.App"
+        android:label="${appLabel}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:theme="@style/Theme.Allod">
 
         <activity
-            android:name=".MainActivity"
+            android:name="net.allod.wallet.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
@@ -43,20 +42,14 @@
             </intent-filter>
         </activity>
 
-        <!-- zxing's scan screen (connecting a wallet): follow the phone, not landscape. -->
-        <activity
-            android:name="com.journeyapps.barcodescanner.CaptureActivity"
-            android:screenOrientation="fullSensor"
-            tools:replace="android:screenOrientation" />
-
         <!-- Package installer results for in-app updates. -->
         <receiver
-            android:name=".update.InstallStatusReceiver"
+            android:name="net.allod.wallet.update.InstallStatusReceiver"
             android:exported="false" />
 
         <!-- UnifiedPush: new endpoints and push messages from the distributor. -->
         <service
-            android:name=".PushReceiverService"
+            android:name="net.allod.wallet.PushReceiverService"
             android:exported="false">
             <intent-filter>
                 <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />

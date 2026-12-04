@@ -1,5 +1,7 @@
 package net.allod.wallet.ui
 
+import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -65,7 +67,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.journeyapps.barcodescanner.ScanContract
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.allod.wallet.RelayState
@@ -75,10 +76,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
-import net.allod.wallet.BuildConfig
+import me.allod.BuildConfig
 import net.allod.wallet.Fiat
 import net.allod.wallet.Push
-import net.allod.wallet.R
+import me.allod.R
 import net.allod.wallet.SourceRate
 import net.allod.wallet.Units
 import net.allod.wallet.Wallets
@@ -642,8 +643,42 @@ fun AddWalletScreen(nav: Nav, link: String?) {
     var name by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { uri = it; error = null } }
+    var scanning by remember { mutableStateOf(false) }
+    var scanError by remember { mutableStateOf<String?>(null) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    if (scanning) {
+        fun found(text: String) {
+            if (!text.trim().startsWith("nostr+walletconnect:", ignoreCase = true)) {
+                scanError = "That is not a wallet connection code"
+                return
+            }
+            uri = text.trim()
+            error = null
+            scanning = false
+        }
+        val picker = rememberQrPicker({ scanError = it }, ::found)
+        BackHandler { scanning = false }
+        ScanSurface(
+            title = "Connect a wallet",
+            hint = "Point at a connection QR code",
+            cameraReason = "Allow the camera to scan a connection QR code, or use the buttons below.",
+            active = true,
+            askCamera = true,
+            busy = null,
+            error = scanError,
+            onDismissError = { scanError = null },
+            onBack = { scanning = false },
+            onResult = ::found,
+        ) {
+            ScanAction("Import", AppIcons.Image, picker)
+            ScanAction("Paste", AppIcons.Paste) {
+                val clip = clipboardText(ctx)
+                if (clip.isEmpty()) scanError = "The clipboard is empty" else found(clip)
+            }
+        }
+        return
+    }
 
     AppScreen(if (first) "" else "Connect a wallet", onBack = if (first) null else nav::back) { padding ->
         Column(
@@ -653,7 +688,7 @@ fun AddWalletScreen(nav: Nav, link: String?) {
             if (first) {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(120.dp))
-                    Text("allod", style = MaterialTheme.typography.displaySmall)
+                    Wordmark(size = 40.sp)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Connect your wallet with Nostr Wallet Connect. In Allod: Connections → New connection, then scan its QR code or open its link on this phone.",
@@ -663,7 +698,7 @@ fun AddWalletScreen(nav: Nav, link: String?) {
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                GradientOutlinedButton(onClick = { scanner.launch(scanOptions("Scan a connection QR code")) }, modifier = Modifier.weight(1f)) {
+                GradientOutlinedButton(onClick = { scanError = null; scanning = true }, modifier = Modifier.weight(1f)) {
                     Icon(AppIcons.QrScan, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Scan")

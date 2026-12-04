@@ -18,7 +18,7 @@ import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
-import net.allod.wallet.BuildConfig
+import me.allod.BuildConfig
 import net.allod.wallet.Wallets
 import net.allod.wallet.pay.toHex
 import org.json.JSONObject
@@ -38,8 +38,8 @@ import rust.nostr.sdk.SingleLetterTag
  * checks the signature again and asks the user to confirm.
  */
 object Updater {
-    /** The package name (`me.allod`), which is also the NIP-82 app identifier. */
-    val APP_ID: String = BuildConfig.APPLICATION_ID
+    /** The NIP-82 app identifier: the release package name, also in debug builds (`me.allod.debug`). */
+    const val APP_ID = "me.allod"
 
     /** The Allod release key (npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7), as in allod-core's release.rs. */
     const val PUBLISHER = "db4f2edcc9570a9bab7fe27bd8da5785e65d3b67c8098b78852a7646fb527126"
