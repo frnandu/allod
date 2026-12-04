@@ -802,7 +802,9 @@ impl NwcService {
         let r = match method {
             "get_info" => {
                 let key = self.push.get().map(|p| p.public_key());
-                handlers::get_info(app, node, node.capabilities().bolt12, key).await
+                let bolt12 = node.capabilities().bolt12;
+                let addresses = self.apps.lightning_addresses(app, bolt12).await;
+                handlers::get_info(app, node, bolt12, key, addresses).await
             }
             "get_balance" => handlers::get_balance(app, w).await,
             "get_budget" => handlers::get_budget(app, w).await,

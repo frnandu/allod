@@ -107,7 +107,7 @@ pub const ACCOUNT_SCOPES: &[&str] = &[
 /// Metadata keys Allod sets itself: which account a connection credits (`account`) and what
 /// kind of connection it is (`allod_kind`, which also decides whether it sees only its own
 /// payments). Apps cannot set them, the owner API keeps them, and `get_info` leaves them out.
-pub const RESERVED_METADATA_KEYS: &[&str] = &["account", "allod_kind"];
+pub const RESERVED_METADATA_KEYS: &[&str] = &["account", "allod_kind", "lightning_addresses"];
 
 /// Whether `m` sets one of [`RESERVED_METADATA_KEYS`].
 pub fn has_reserved_metadata(m: &Value) -> bool {
@@ -776,6 +776,22 @@ impl AppService {
         uri.push_str("secret=");
         uri.push_str(secret_hex);
         uri
+    }
+
+    /// The addresses a connection's wallet can be paid at (`get_info` metadata): an isolated
+    /// connection's (an account) own, any other's Main's. `None` for a connection that may
+    /// not receive, so a pay-only app does not learn the owner's names; an empty list says
+    /// there are none (the app then forgets the ones it knew).
+    pub async fn lightning_addresses(
+        &self,
+        app: &App,
+        bolt12: bool,
+    ) -> Option<Vec<crate::domains::LiveAddress>> {
+        let methods = app.effective_methods(bolt12);
+        if !methods.iter().any(|m| m == "make_invoice" || m == "make_offer") {
+            return None;
+        }
+        Some(crate::domains::live_addresses(&self.pool, app.isolated.then_some(app.id)).await)
     }
 
     /// Adds the wallet's Lightning address to a pairing URI (`lud16`, NIP-47), so the

@@ -48,6 +48,32 @@ class App : Application() {
     }
 }
 
+/**
+ * A name the wallet is paid at, from `get_info` (Allod's `metadata.lightning_addresses`):
+ * `lnurl` for a Lightning address, `bip353` for a ₿name paid to its BOLT12 offer.
+ */
+data class WalletAddress(val address: String, val lnurl: Boolean, val bip353: Boolean) {
+    /** How payers write it: the plain address, or ₿name when it only works with BIP-353. */
+    val shown get() = if (lnurl) address else "₿$address"
+
+    fun toJson(): JSONObject = JSONObject().put("address", address).put("lnurl", lnurl).put("bip353", bip353)
+
+    companion object {
+        /** Null for anything that is not `user@domain` (the wallet's answer is not trusted blindly). */
+        fun fromJson(o: JSONObject?): WalletAddress? {
+            val a = o?.optString("address")?.trim()?.lowercase() ?: return null
+            val name = net.allod.wallet.pay.HumanName.parse(a) ?: return null
+            val lnurl = o.optBoolean("lnurl")
+            val bip353 = o.optBoolean("bip353")
+            if (!lnurl && !bip353) return null
+            return WalletAddress(name.address, lnurl, bip353)
+        }
+
+        fun listFrom(a: JSONArray?): List<WalletAddress> =
+            (0 until (a?.length() ?: 0)).mapNotNull { fromJson(a!!.optJSONObject(it)) }.distinctBy { it.address }.take(20)
+    }
+}
+
 /** One saved Nostr Wallet Connect connection. */
 data class WalletEntry(
     val id: String,
@@ -68,8 +94,31 @@ data class WalletEntry(
      * owner sets in the wallet's settings (null: none).
      */
     val lud16: String? = runCatching { NwcUri.parse(uri).lud16 }.getOrNull(),
+    /** Set once the owner chose [lud16] by hand: the wallet's list no longer replaces it. */
+    val addressEdited: Boolean = false,
+    /** Every name the wallet reports in `get_info` (kept current), for Receive. */
+    val addresses: List<WalletAddress> = emptyList(),
 ) {
+    /**
+     * The names Receive offers, the chosen address first: [lud16], then the wallet's others.
+     */
+    val receiveNames: List<WalletAddress>
+        get() {
+            val chosen = lud16?.let { a -> addresses.firstOrNull { it.address == a } ?: WalletAddress(a, lnurl = true, bip353 = false) }
+            return listOfNotNull(chosen) + addresses.filter { it.address != lud16 }
+        }
+
     fun can(method: String) = method in methods
+
+    /**
+     * The wallet's names from `get_info` (null: it does not report any, keep what is known).
+     * Unless the owner picked one by hand, the first Lightning address becomes [lud16].
+     */
+    fun withReportedAddresses(reported: JSONArray?): WalletEntry {
+        if (reported == null) return this
+        val list = WalletAddress.listFrom(reported)
+        return copy(addresses = list, lud16 = if (addressEdited) lud16 else list.firstOrNull { it.lnurl }?.address)
+    }
 
     /** Pays offers with NIP-47 `pay` (Allod) or `pay_offer` (others), or not at all. */
     val offerMethod: String? get() = listOf("pay", "pay_offer").firstOrNull(::can)
@@ -80,6 +129,8 @@ data class WalletEntry(
         .put("alias", alias).put("network", network).put("vapid", vapid).put("push_endpoint", pushEndpoint).put("offer", offer)
         // Saved even when empty: "" means the owner removed it, not "take the link's".
         .put("lightning_address", lud16.orEmpty())
+        .put("address_edited", addressEdited)
+        .put("addresses", JSONArray(addresses.map { it.toJson() }))
 
     companion object {
         fun fromJson(o: JSONObject) = WalletEntry(
@@ -98,6 +149,8 @@ data class WalletEntry(
             } else {
                 runCatching { NwcUri.parse(o.getString("uri")).lud16 }.getOrNull()
             },
+            addressEdited = o.optBoolean("address_edited"),
+            addresses = WalletAddress.listFrom(o.optJSONArray("addresses")),
         )
     }
 }
@@ -245,7 +298,12 @@ object Wallets {
     fun rename(id: String, name: String) = update(id) { it.copy(name = cleanText(name, NAME_MAX) ?: it.name) }
 
     /** Sets (or with null removes) a wallet's Lightning address, lowercased. */
-    fun setAddress(id: String, address: String?) = update(id) { it.copy(lud16 = address?.trim()?.lowercase()?.ifEmpty { null }) }
+    fun setAddress(id: String, address: String?) =
+        update(id) { it.copy(lud16 = address?.trim()?.lowercase()?.ifEmpty { null }, addressEdited = true) }
+
+    /** Back to the wallet's own address (the first of its list), following it again. */
+    fun followWalletAddress(id: String) =
+        update(id) { w -> w.copy(addressEdited = false, lud16 = w.addresses.firstOrNull { it.lnurl }?.address ?: w.lud16) }
 
     /** The connected client of a wallet (the active one by default), connecting when needed. */
     suspend fun client(id: String? = active?.id): NwcClient? {
@@ -306,7 +364,13 @@ object Wallets {
 
     const val NAME_MAX = 40
 
-    private fun withInfo(e: WalletEntry, info: JSONObject) = e.copy(
+    private fun withInfo(e: WalletEntry, info: JSONObject): WalletEntry {
+        // The wallet's names (Allod): kept current. Unless the owner picked an address by hand,
+        // the first Lightning address among them becomes the wallet's address.
+        return withMethods(e, info).withReportedAddresses(info.optJSONObject("metadata")?.optJSONArray("lightning_addresses"))
+    }
+
+    private fun withMethods(e: WalletEntry, info: JSONObject) = e.copy(
         methods = info.optJSONArray("methods")?.let { a -> (0 until a.length()).map(a::getString) } ?: e.methods,
         alias = cleanText(info.optString("alias"), NAME_MAX) ?: e.alias,
         network = cleanText(info.optString("network"), 20) ?: e.network,

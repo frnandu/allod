@@ -2548,3 +2548,36 @@ async fn lsps2_choice_reaches_ldk_server() {
         assert!(matches!(t.svc.set_lsps2(req).await, Err(DomainError::BadRequest(_))));
     }
 }
+
+#[tokio::test]
+async fn live_addresses_are_verified_ones_of_the_right_wallet() {
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let d = t.svc.add_domain("pay.example.com", None, None, false).await.unwrap();
+    let kid = account(&t.apps, "Kid", None).await;
+    let sats = t.svc.add_address(d, "sats", None).await.unwrap();
+    let tips = t.svc.add_address(d, "tips", None).await.unwrap();
+    let kids = t.svc.add_address(d, "kid", Some(kid)).await.unwrap();
+    let pool = &t.svc.pool;
+    // Nothing is live before DNS checks confirm it.
+    assert!(live_addresses(pool, None).await.is_empty());
+    assert_eq!(t.svc.lud16_of(None).await, None);
+    for a in [&sats, &tips, &kids] {
+        store::set_verified(pool, a.id, true).await.unwrap();
+    }
+    // tips@ answers only BIP-353: listed, but never the link's lud16.
+    t.svc.set_address_lnurl(tips.id, false).await.unwrap();
+    store::set_verified(pool, tips.id, true).await.unwrap();
+    let main = live_addresses(pool, None).await;
+    assert_eq!(
+        main,
+        vec![
+            LiveAddress { address: "sats@pay.example.com".into(), lnurl: true, bip353: true },
+            LiveAddress { address: "tips@pay.example.com".into(), lnurl: false, bip353: true },
+        ]
+    );
+    assert_eq!(t.svc.lud16_of(None).await.as_deref(), Some("sats@pay.example.com"));
+    let k = live_addresses(pool, Some(kid)).await;
+    assert_eq!(k.len(), 1);
+    assert_eq!(k[0].address, "kid@pay.example.com");
+}

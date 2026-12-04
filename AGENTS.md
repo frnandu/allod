@@ -51,6 +51,10 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   `lookup_payment`, `list_transactions`, `sign_message`, `create_connection`,
   `register_push`/`unregister_push` — plus NWC extensions 02, 03, 05, 06, 08, 09, 12 and 321.
   Keysend (`pay_keysend`, NWC-04) is deliberately unsupported.
+  Connection links carry `lud16` (the wallet's oldest verified address that answers LNURL),
+  and `get_info` lists every verified name of the connection's wallet (an account's own, else
+  Main's) in `metadata.lightning_addresses` (`{address, lnurl, bip353}`), only for
+  connections that can receive; an empty list means none.
   NWC-08 (an app brings its own key): the confirmation page is `/connections/new?pubkey=…`,
   also reached by pasting a `nostr+walletauth://` link on New connection. Such a connection
   gets exactly the methods and notification types it asked for (`apps.methods`,

@@ -1,5 +1,7 @@
 package net.allod.wallet.ui
 
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,7 +62,7 @@ fun ReceiveScreen(nav: Nav) {
     val wallet = wallets.firstOrNull { it.id == activeId } ?: wallets.firstOrNull() ?: return
     val kinds = buildList {
         // The address first when the wallet has one: reusable, and what people know.
-        if (wallet.lud16 != null) add(ReceiveKind.Address)
+        if (wallet.receiveNames.isNotEmpty()) add(ReceiveKind.Address)
         if (wallet.can("make_offer")) add(ReceiveKind.Offer)
         if (wallet.can("make_invoice")) add(ReceiveKind.Invoice)
     }
@@ -126,7 +128,7 @@ fun ReceiveScreen(nav: Nav) {
             when (kind) {
                 ReceiveKind.Offer -> OfferPane(wallet) { showing = it }
                 ReceiveKind.Invoice -> InvoicePane(wallet) { showing = it }
-                ReceiveKind.Address -> CodePane(wallet.lud16!!, "Lightning address", "Anyone can pay this address any amount, again and again.")
+                ReceiveKind.Address -> AddressPane(wallet)
                 null -> {}
             }
             if (showing && wallet.can("list_transactions")) {
@@ -164,6 +166,29 @@ private fun CodePane(code: String, label: String, hint: String?) {
             Spacer(Modifier.width(8.dp))
             Text("Share")
         }
+    }
+}
+
+/** The wallet's names (its address first), with a picker when there are several. */
+@Composable
+private fun AddressPane(wallet: WalletEntry) {
+    val names = wallet.receiveNames
+    var picked by remember(wallet.id) { mutableStateOf(names.first().address) }
+    val name = names.firstOrNull { it.address == picked } ?: names.first()
+    if (names.size > 1) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (n in names) {
+                FilterChip(selected = n.address == name.address, onClick = { picked = n.address }, label = { Text(n.shown, maxLines = 1) })
+            }
+        }
+    }
+    if (name.lnurl) {
+        CodePane(name.address, "Lightning address", "Anyone can pay this address any amount, again and again.")
+    } else {
+        CodePane(name.shown, "BIP-353 name", "Paid to its BOLT12 offer: payers need a wallet that knows ₿names.")
     }
 }
 
