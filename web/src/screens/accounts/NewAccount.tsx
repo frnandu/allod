@@ -11,6 +11,7 @@ import { Input } from "../../components/ui/input";
 import { api, domains as domainsApi, fetcher, nip05, type CreatedAccount, type Domains, type Nip05Name } from "../../lib/api";
 import { suggestIdentityUsername } from "../../lib/identityUsername";
 import { SecretLink, SetupTips } from "./shared";
+import { linkLud16 } from "../../lib/pairing";
 
 export function NewAccount() {
   const [name, setName] = useState("");
@@ -183,6 +184,9 @@ function Created({ result: c, nostr, lightning, txt, warnings }: {
         </CardHeader>
         <CardContent className="space-y-4">
           <SecretLink value={c.pairing_uri} />
+          {linkLud16(c.pairing_uri) && (
+                  <p className="text-sm text-muted">Includes the Lightning address {linkLud16(c.pairing_uri)}: the wallet app can show it and receive to it.</p>
+                )}
           <SetupTips />
         </CardContent>
       </Card>

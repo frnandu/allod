@@ -38,6 +38,21 @@ pub(crate) fn apps(state: &AppState) -> Result<Arc<AppService>, ApiError> {
     })
 }
 
+/// The ledger a connection uses decides its address: an isolated one (an account) its own,
+/// any other Main's.
+pub(crate) async fn link_with_lud16(
+    state: &AppState,
+    app: &allod_core::App,
+    uri: String,
+) -> String {
+    let target = app.isolated.then_some(app.id);
+    let lud16 = match &state.domains {
+        Some(d) => d.lud16_of(target).await,
+        None => None,
+    };
+    allod_core::AppService::with_lud16(&uri, lud16.as_deref())
+}
+
 async fn view(state: &AppState, app: allod_core::App) -> Result<AppView, ApiError> {
     Ok(apps(state)?.view(app, &*wallet(state)?).await?)
 }
@@ -74,6 +89,10 @@ pub async fn create(
     auth.require_full()?;
     let now = unix_now();
     let (app, uri) = apps(&state)?.create(req, None, now).await?;
+    let uri = match uri {
+        Some(u) => Some(link_with_lud16(&state, &app, u).await),
+        None => None,
+    };
     audit(
         &state,
         "app_created",
@@ -126,6 +145,11 @@ pub async fn update(
 ) -> Result<Json<Value>, ApiError> {
     auth.require_full()?;
     let now = unix_now();
+    let mut patch = patch;
+    if let Some(m) = patch.metadata.take() {
+        let current = apps(&state)?.get(id).await?;
+        patch.metadata = Some(allod_core::apps::owner_metadata(&current.metadata, m)?);
+    }
     let app = apps(&state)?.update(id, patch, now).await?;
     audit(&state, "app_updated", json!({"app_id": id, "scopes": app.scopes}), now).await;
     Ok(Json(serde_json::to_value(view(&state, app).await?).unwrap_or_default()))
@@ -152,6 +176,7 @@ pub async fn regenerate(
     auth.require_full()?;
     let now = unix_now();
     let (app, uri) = apps(&state)?.regenerate(id, now).await?;
+    let uri = link_with_lud16(&state, &app, uri).await;
     audit(&state, "app_regenerated", json!({"app_id": id}), now).await;
     let app = view(&state, app).await?;
     Ok(Json(json!({"app": app, "pairing_uri": uri})))

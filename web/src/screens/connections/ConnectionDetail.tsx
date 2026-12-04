@@ -17,6 +17,7 @@ import { PushDevices } from "./PushDevices";
 import { ScopeForm, type ScopeFormValue } from "./ScopeForm";
 import { SUPERUSER_SCOPE, SuperuserToggle, SuperuserWarning } from "./Superuser";
 import { scopeLabel } from "./scopes";
+import { linkLud16 } from "../../lib/pairing";
 
 export function ConnectionDetail() {
   const { id } = useParams();
@@ -92,6 +93,9 @@ export function ConnectionDetail() {
               <div className="space-y-3">
                 <QrBlock value={uri} />
                 <CopyButton value={uri} label="Copy connection link" />
+                {linkLud16(uri) && (
+                  <p className="text-sm text-muted">Includes the Lightning address {linkLud16(uri)}: the wallet app can show it and receive to it.</p>
+                )}
               </div>
             ) : (
               <Button

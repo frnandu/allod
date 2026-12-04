@@ -16,6 +16,7 @@ import { restoreSigner } from "../../lib/signer";
 import { cn } from "../../lib/utils";
 import { SecretLink, SetupTips } from "./shared";
 import { AccountIdentities } from "./AccountIdentities";
+import { linkLud16 } from "../../lib/pairing";
 
 const PAGE = 25;
 
@@ -86,6 +87,9 @@ export function AccountDetail() {
               {uri ? (
                 <>
                   <SecretLink value={uri} />
+                  {linkLud16(uri) && (
+                  <p className="text-sm text-muted">Includes the Lightning address {linkLud16(uri)}: the wallet app can show it and receive to it.</p>
+                )}
                   <SetupTips />
                 </>
               ) : (

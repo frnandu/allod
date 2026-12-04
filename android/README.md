@@ -1,16 +1,32 @@
-# Allod Android PoC
+# Allod for Android
 
-A minimal Nostr Wallet Connect wallet for Android, to try Allod's push notifications
-(proposed NWC extension `register_push`) with UnifiedPush. Not for real funds.
+A Nostr Wallet Connect wallet for Android (package `me.allod`), made for Allod and usable
+with any NWC wallet service. It gets push notifications through Allod's NWC extension
+`register_push` and UnifiedPush, and updates itself from Allod's NIP-82 releases on Nostr
+(also listed on Zapstore). Its version follows the Allod release it ships with.
 
 It can:
 
-- connect to a `nostr+walletconnect://` link (paste, scan a QR code, or open the link);
-- show the balance;
-- pay a BOLT11 invoice (paste or scan);
-- create an invoice and show it as a QR code;
-- turn on push notifications through a UnifiedPush distributor such as ntfy, and show a
-  notification for every payment Allod pushes.
+- hold several wallets (`nostr+walletconnect://` links: paste, scan, or open the link) and
+  switch between them from Home;
+- show the balance in sats or ₿ and, optionally, a fiat currency (the average of CoinGecko,
+  Yadio and Blockchain.info, as in BitBlik; Settings → Display, each source's rate under
+  Exchange rate). With fiat off no exchange rate is fetched;
+- send to BOLT11 invoices, BOLT12 offers (`lno1…`, paid with NIP-47 `pay`, or `pay_offer`),
+  BIP-321 `bitcoin:` URIs with `lightning=`/`lno=`, Lightning addresses and LNURL-pay, and
+  BIP-353 names (`₿user@domain`). A BIP-353 record is only used when its DNSSEC signatures
+  check out on the phone from the root keys (dnsjava's validating resolver), so the DNS
+  server need not be trusted. A bare `user@domain` is tried as BIP-353 first, then as a
+  Lightning address;
+- receive with a reusable BOLT12 offer, a BOLT11 invoice or the connection's Lightning
+  address (`lud16` in the link), and see the payment arrive;
+- list transactions (top bar), with details per payment;
+- turn on push notifications through a UnifiedPush distributor such as ntfy; each wallet
+  registers its own UnifiedPush instance and endpoint;
+- open `lightning:`, `bitcoin:` and `lnurlp:` links;
+- ask for the fingerprint or screen lock (Settings → Security), export a wallet's
+  connection link, switch between light and dark (or follow Android), and hide the balance;
+- find, download and install its own updates, and show what's new after an update.
 
 ## Build
 
@@ -47,15 +63,99 @@ ciphertext. No Allod or app developer server is involved.
 
 - `Nwc.kt`: NIP-47 requests (kind 23194) and responses (kind 23195), NIP-44 encrypted,
   using the rust-nostr bindings for keys, encryption and relays.
-- `App.kt`: the shared wallet connection, the UnifiedPush `PushReceiverService`
-  (`onNewEndpoint` calls `register_push`, `onMessage` shows the notification), and the
-  notification channel.
-- `MainActivity.kt`: one Compose screen.
+- `App.kt`: the wallet list (`Wallets`), push (`Push`, the UnifiedPush `PushReceiverService`)
+  and the notification channel.
+- `pay/`: decoders for BOLT11, BOLT12 offers, BIP-321 and LNURL (`Codec.kt`), BIP-353 with
+  DNSSEC (`Bip353.kt`), LNURL-pay (`Lnurl.kt`), and `Resolve.kt`, which turns any pasted or
+  scanned string into something to pay. `Payer.kt` pays it with the right NWC method.
+- `Fiat.kt`: exchange rates (averaged over three sources), the chosen currency and the unit.
+- `ui/`: Compose screens (Home, Send, Receive, Transactions, Settings) and a small back stack.
 
-## Limits of this proof of concept
+Unit tests: `./gradlew testDebugUnitTest` (BOLT 11/12 test vectors, BIP-321, names, LNURL).
+`ALLOD_BIP353_LIVE=1` also resolves a real BIP-353 name over the internet.
 
-- The connection secret is stored in plain app preferences.
-- Only BOLT11 invoices; no transaction list.
+## Safety checks
+
+- Every NWC request carries a NIP-40 expiration a little after the app stops waiting, so a
+  request a relay delivers late is dropped by the wallet. When the wallet does not answer in
+  time the app does not offer Pay again: it shows "Result unknown" and looks the payment up
+  in `list_transactions`.
+- An LNURL server's own claim to be `name@domain` is shown only for its own domain.
+- Offers priced in a currency show an estimate in sats; without a rate, paying needs an
+  explicit confirmation.
+- Text from wallets, invoices, offers and LNURL servers is cleaned of bidi and control
+  characters before it is shown. A new wallet is named after its Lightning address or node
+  alias before the name its link gives itself.
+- Invoices and offers the wallet makes for Receive are checked (amount, network, description,
+  expiry) before they are shown.
+
+## Updates
+
+The app checks for new versions on Nostr (NIP-82, the events Zapstore uses): kind 30063
+releases of `me.allod` (the package name) on channel `main`, signed by the Allod release key, pointing at
+kind 3063 APK assets. Settings → About → App updates shows the state and the release notes;
+Home shows a band when an update is waiting. An update is offered only when the asset's
+`version_code` is above the installed one, it lists this phone's ABI and API level, and its
+`apk_certificate_hash` is the installed app's certificate. The APK must hash to the signed
+`x`, be this package with that version code, and is installed with Android's
+PackageInstaller (the user allows "install unknown apps" once and confirms). Automatic checks
+run at most every 12 hours when the app opens and can be turned off.
+
+A debug build is signed with the debug key, so it never takes a release APK: install a
+release build once to get updates.
+
+## Publishing
+
+The app is its own NIP-82 application, `me.allod` (the package name), next to the server's
+`allod`, both signed by the Allod release key. `scripts/publish-nostr.sh` publishes them:
+
+| Command | Publishes |
+|---|---|
+| `scripts/publish-nostr.sh 0.4.2` | server (tag `v0.4.2`) and app 0.4.2 from the same tag |
+| `scripts/publish-nostr.sh 0.4.2 --skip-android` | server only |
+| `scripts/publish-nostr.sh 0.4.3 --android-only` | app only, from tag `android-v0.4.3` (or `--ref <tag>`) |
+
+Versions need not move together: an app-only fix takes the next free version and its own
+`android-v<version>` tag. The app is built from the tag with `-Pallod.version=<version>`
+(versionName = version, versionCode derived from it: see `app/build.gradle.kts`), checked
+with `scripts/android-release-check.sh apk` (package, version, version code, not debuggable,
+signed by the pinned key, ABIs), and published with its `## <version>` section of
+`CHANGELOG.md` as release notes, also on the Zapstore relay. Nightlies have no Android build.
+
+Once, before the first release:
+
+1. `scripts/android-release-key.sh` creates the release key (default
+   `~/.config/allod/android-release.jks`) and writes its certificate's SHA-256 to
+   `android/release-cert.sha256`. Commit that file. Back up the keystore and its password:
+   every future version must be signed with it, or installed apps refuse the update.
+2. The first publication also creates the NIP-82 app (name, icon from allod.me,
+   `app-description.md`, platforms); the script lists it before asking to publish.
+
+Each release: add `## <version>` to `CHANGELOG.md`, run `just android-check`, then the
+script with `ALLOD_ANDROID_KEYSTORE` and `ALLOD_ANDROID_KEYSTORE_PASSWORD` set. It needs
+JDK 17, the Android SDK and `ngit` logged in to the Allod account.
+
+### First release (0.4.1)
+
+The server's 0.4.1 is already on Nostr, so the app goes out alone:
+
+```sh
+scripts/android-release-key.sh                     # once; commit android/release-cert.sha256
+git tag android-v0.4.1 <merged commit> && git push origin android-v0.4.1
+export ALLOD_ANDROID_KEYSTORE=~/.config/allod/android-release.jks ALLOD_ANDROID_KEYSTORE_PASSWORD=...
+just android-check
+scripts/publish-nostr.sh 0.4.1 --android-only
+```
+
+## Security notes and limits
+
+- Connection secrets are encrypted with an Android Keystore key, in StrongBox where the
+  phone has it (`SecureStore.kt`). The key is not bound to the screen lock (background
+  requests need it, and Android deletes such keys when the lock is removed), so a rooted or
+  compromised phone can still use the secrets. Give the phone's connection a budget.
+- Settings → Security can ask for the fingerprint or screen lock before opening the app
+  and/or before payments (optionally only above an amount); changing it needs an unlock.
+  A pasted connection link is cleared from the clipboard once the wallet is connected.
 - No relay listener for notifications while the app is open; the balance refreshes when a
-  push arrives or on request.
-- One wallet connection at a time.
+  push arrives, on pull to refresh, or by polling on the Receive screen.
+- No on-chain sends (NWC has no method for them).

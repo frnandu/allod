@@ -104,6 +104,36 @@ pub const ACCOUNT_SCOPES: &[&str] = &[
     "notifications",
 ];
 
+/// Metadata keys Allod sets itself: which account a connection credits (`account`) and what
+/// kind of connection it is (`allod_kind`, which also decides whether it sees only its own
+/// payments). Apps cannot set them, the owner API keeps them, and `get_info` leaves them out.
+pub const RESERVED_METADATA_KEYS: &[&str] = &["account", "allod_kind"];
+
+/// Whether `m` sets one of [`RESERVED_METADATA_KEYS`].
+pub fn has_reserved_metadata(m: &Value) -> bool {
+    RESERVED_METADATA_KEYS.iter().any(|k| m.get(k).is_some())
+}
+
+/// Metadata the owner sends through the API to replace a connection's: it may not set the
+/// reserved keys, and the connection keeps the ones it has. Replacing the metadata of an
+/// Alby or ZEUS Pay connection must not drop `allod_kind`, or that service would start
+/// reading Main's history.
+pub fn owner_metadata(old: &Value, new: Value) -> Result<Value, AppError> {
+    if has_reserved_metadata(&new) {
+        return Err(AppError::BadRequest("metadata contains a reserved key".into()));
+    }
+    let mut new = new;
+    let Some(o) = new.as_object_mut() else {
+        return Err(AppError::BadRequest("metadata must be a JSON object".into()));
+    };
+    for k in RESERVED_METADATA_KEYS {
+        if let Some(v) = old.get(*k) {
+            o.insert((*k).to_string(), v.clone());
+        }
+    }
+    Ok(new)
+}
+
 /// Lightning address usernames that cannot be taken (SPEC §12).
 const RESERVED_USERNAMES: &[&str] = &[
     "admin",
@@ -437,11 +467,7 @@ pub fn grantable_method(method: &str, isolated: bool, bolt12: bool) -> bool {
 /// granted or the request is refused; nothing the client did not ask for is granted.
 pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, AppError> {
     let bad = |m: String| AppError::BadRequest(m);
-    if req
-        .metadata
-        .as_ref()
-        .is_some_and(|m| m.get("account").is_some() || m.get("allod_kind").is_some())
-    {
+    if req.metadata.as_ref().is_some_and(has_reserved_metadata) {
         return Err(bad("metadata contains a reserved key".into()));
     }
     let pubkey = validate_hex_pubkey(&req.pubkey)?;
@@ -752,6 +778,15 @@ impl AppService {
         uri
     }
 
+    /// Adds the wallet's Lightning address to a pairing URI (`lud16`, NIP-47), so the
+    /// client can show it and receive to it.
+    pub fn with_lud16(uri: &str, lud16: Option<&str>) -> String {
+        match lud16 {
+            Some(a) if !a.is_empty() => format!("{uri}&lud16={}", url_encode(a)),
+            _ => uri.to_string(),
+        }
+    }
+
     async fn load_scopes(&self, app: &mut App) -> Result<(), AppError> {
         app.scopes = sqlx::query("SELECT scope FROM app_permissions WHERE app_id = $1 ORDER BY id")
             .bind(app.id)
@@ -847,12 +882,7 @@ impl AppService {
         now: i64,
     ) -> Result<(App, Option<String>), AppError> {
         let mut req = req;
-        if created_by.is_some()
-            && req
-                .metadata
-                .as_ref()
-                .is_some_and(|m| m.get("account").is_some() || m.get("allod_kind").is_some())
-        {
+        if created_by.is_some() && req.metadata.as_ref().is_some_and(has_reserved_metadata) {
             return Err(AppError::BadRequest("metadata contains a reserved key".into()));
         }
         let name = req.name.trim().to_string();
@@ -1440,6 +1470,34 @@ fn url_encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pairing_uri_names_the_lightning_address() {
+        let uri = "nostr+walletconnect://ab?relay=wss%3A%2F%2Fr&secret=cd";
+        assert_eq!(
+            AppService::with_lud16(uri, Some("alice@example.org")),
+            format!("{uri}&lud16=alice%40example.org")
+        );
+        assert_eq!(AppService::with_lud16(uri, None), uri);
+        assert_eq!(AppService::with_lud16(uri, Some("")), uri);
+    }
+
+    #[test]
+    fn owner_metadata_keeps_reserved_keys() {
+        use serde_json::json;
+        let old = json!({"allod_kind": "alby", "account": 7, "note": "x"});
+        // Replacing the metadata keeps what Allod set and drops the rest.
+        let new = super::owner_metadata(&old, json!({"note": "y"})).unwrap();
+        assert_eq!(new, json!({"allod_kind": "alby", "account": 7, "note": "y"}));
+        let new = super::owner_metadata(&old, json!({})).unwrap();
+        assert_eq!(new, json!({"allod_kind": "alby", "account": 7}));
+        // The owner API cannot set them.
+        assert!(super::owner_metadata(&old, json!({"allod_kind": "account"})).is_err());
+        assert!(super::owner_metadata(&json!({}), json!({"account": 3})).is_err());
+        assert!(super::owner_metadata(&old, json!("text")).is_err());
+        // Nothing to keep: unchanged.
+        assert_eq!(super::owner_metadata(&json!({}), json!({"a": 1})).unwrap(), json!({"a": 1}));
+    }
+
     use super::*;
 
     fn request() -> AuthorizeRequest {
