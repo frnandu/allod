@@ -1,0 +1,37 @@
+# Zapstore listing for the Android app (me.allod). Zapstore's catalog reads this file from
+# the repository for the app's metadata; `zsp publish` reads it too. Releases themselves are
+# published by scripts/publish-nostr.sh (ngit), with the notes from android/CHANGELOG.md.
+#
+# Keep name, summary, description, icon, website and license in step with the
+# `ngit release app init` call in scripts/publish-nostr.sh and android/app-description.md.
+
+# The NIP-34 repository (Grasp): kind 30617 "allod" by the Allod release key, on relay.ngit.dev.
+repository: naddr1qqzkzmrvdajqz9rhwden5te0wfjkccte9ehxw6t59ejx2aszyrd57tkue9ts4xat0l38hkx627z7vhfmvlyqnzmcs548v3hm2fcjvqcyqqq80xge6rwtw
+
+# A local release build (`./gradlew assembleRelease` in android/, signed with the release key).
+release_source: ./app/build/outputs/apk/release/app-release.apk
+
+name: Allod
+summary: Lightning wallet for your Allod node, over Nostr Wallet Connect
+description: |
+  Allod is a Lightning wallet for your phone that keeps no funds of its own: it connects to
+  your Allod node (or any Nostr Wallet Connect wallet) and spends within the budget you gave
+  the connection.
+
+  - Send to BOLT11 invoices, BOLT12 offers, Lightning addresses, LNURL-pay, BIP-321 links and
+    BIP-353 names, checked with DNSSEC on the phone
+  - Receive with a reusable BOLT12 offer, an invoice or your Lightning address
+  - Several wallets, with switching from the home screen
+  - Push notifications through UnifiedPush (ntfy and others), no Google services needed
+  - Fiat amounts from an average of three price sources, or none at all
+  - Fingerprint or screen lock for opening the app and for payments above an amount
+  - Light and dark theme, balance hiding, transaction history
+  - Updates itself from signed releases on Nostr
+
+  Open source (MIT): https://allod.me
+icon: https://allod.me/icon-512.png
+website: https://allod.me
+license: MIT
+tags: [bitcoin, lightning, wallet, nostr, nwc]
+supported_nips: ["47", "57"]
+channel: main
