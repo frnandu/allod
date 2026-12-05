@@ -100,3 +100,81 @@ async fn client_finds_the_wallet_and_gets_only_what_it_asked_for() {
     let edited = h.apps.update(app.id, patch, now).await.unwrap();
     assert!(edited.methods.is_none() && edited.permits_method("pay"));
 }
+
+/// A wallet app serves a client's `nostr+walletauth://` link with `create_connection`
+/// (as Alby Go does), passing the client's `state` and relays on.
+#[tokio::test]
+async fn create_connection_carries_the_clients_state() {
+    let h = harness().await;
+    let (wallet_app, _) = h.connect(&["superuser"], None, false).await;
+    let keys = Keys::generate();
+    let state = "4b7e01".repeat(6);
+    let r = wallet_app
+        .call(
+            "create_connection",
+            json!({
+                "pubkey": keys.public_key().to_hex(),
+                "name": "Example App",
+                "request_methods": ["get_balance", "make_invoice"],
+                "notification_types": ["payment_received"],
+                "state": state,
+                "relays": [h.relay_url],
+            }),
+        )
+        .await;
+    let wallet_pubkey = r["result"]["wallet_pubkey"].as_str().expect("created").to_string();
+    assert!(r["result"]["relays"].as_array().is_some_and(|a| !a.is_empty()), "{r}");
+
+    let client = Client::builder().build();
+    client.add_relay(h.relay_url.as_str()).await.unwrap();
+    client.connect().await;
+    client
+        .subscribe(
+            Filter::new()
+                .kinds([Kind::WalletConnectResponse, Kind::Custom(23197)])
+                .pubkey(keys.public_key()),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    let found = client
+        .fetch_events(Filter::new().kind(Kind::WalletConnectInfo).pubkey(keys.public_key()))
+        .timeout(Duration::from_secs(5))
+        .await
+        .unwrap();
+    let info = found.first().expect("info event naming the client");
+    assert_eq!(info.pubkey.to_hex(), wallet_pubkey);
+    let tag = |name: &str| {
+        info.tags.iter().find(|t| t.kind() == name).and_then(|t| t.content()).map(str::to_string)
+    };
+    assert_eq!(tag("state"), Some(state));
+    assert_eq!(tag("notifications").as_deref(), Some("payment_received"));
+    // Exactly what was asked for: `make_invoice` without the rest of its permission.
+    assert_eq!(info.content, "get_info get_budget get_balance make_invoice");
+
+    let c = C::new(client, keys, info.pubkey);
+    assert!(c.call("get_balance", json!({})).await["result"]["balance"].is_number());
+    let r = c.call("make_hold_invoice", json!({})).await;
+    assert_eq!(r["error"]["code"], "RESTRICTED", "{r}");
+}
+
+#[tokio::test]
+async fn create_connection_checks_the_state() {
+    let h = harness().await;
+    let (wallet_app, _) = h.connect(&["superuser"], None, false).await;
+    for (extra, why) in [
+        (json!({"state": "short"}), "state too short"),
+        (json!({"state": "AB".repeat(16)}), "upper case state"),
+        (json!({"state": "ab".repeat(16), "relays": ["https://relay"]}), "not a relay URL"),
+        (json!({"relays": ["wss://relay.example"]}), "relays without state"),
+    ] {
+        let mut params = json!({
+            "pubkey": Keys::generate().public_key().to_hex(),
+            "name": "x",
+            "request_methods": ["get_balance"],
+        });
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let r = wallet_app.call("create_connection", params).await;
+        assert_eq!(r["error"]["code"], "BAD_REQUEST", "{why}: {r}");
+    }
+}

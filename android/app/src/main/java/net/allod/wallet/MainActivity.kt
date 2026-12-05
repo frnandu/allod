@@ -108,6 +108,11 @@ class MainActivity : FragmentActivity() {
         when {
             scheme.startsWith("nostr+walletconnect") || scheme == "nostrwalletconnect" -> nav.go(Route.AddWallet(data))
             Wallets.list.value.isEmpty() -> {}
+            // An app asks for a connection of its own (NWC-08).
+            WalletAuthRequest.isLink(data) -> {
+                nav.reset()
+                nav.go(Route.ConnectApp(data))
+            }
             // lightning:, bitcoin:, lnurlp: — pay it.
             else -> {
                 nav.reset()

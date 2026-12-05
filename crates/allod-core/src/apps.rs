@@ -463,6 +463,27 @@ pub fn grantable_method(method: &str, isolated: bool, bolt12: bool) -> bool {
         && !(isolated && method == "sign_message")
 }
 
+/// NWC-08: the client's `state` (at least 128 bits, lowercase hex) and the relays its
+/// info event goes to. Shared by the web confirmation page and `create_connection`.
+pub fn validate_auth_request(state: &str, relays: &[String]) -> Result<(), AppError> {
+    let bad = |m: &str| AppError::BadRequest(m.into());
+    if !(32..=128).contains(&state.len())
+        || !state.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(bad("state must be 32 to 128 lowercase hex characters"));
+    }
+    if relays.len() > 10 {
+        return Err(bad("at most 10 relays"));
+    }
+    if !relays.is_empty() {
+        validate_relays(relays)?;
+        if relays.iter().any(|r| r.contains(',') || r.len() > 300) {
+            return Err(bad("invalid relay URL"));
+        }
+    }
+    Ok(())
+}
+
 /// Turns an NWC-08 request into the connection to create. Every required method is
 /// granted or the request is refused; nothing the client did not ask for is granted.
 pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, AppError> {
@@ -472,11 +493,7 @@ pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, App
     }
     let pubkey = validate_hex_pubkey(&req.pubkey)?;
     let state = req.state.as_str();
-    if !(32..=128).contains(&state.len())
-        || !state.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(bad("state must be 32 to 128 lowercase hex characters".into()));
-    }
+    validate_auth_request(state, &req.relays)?;
     let mut methods: Vec<String> = Vec::new();
     for m in &req.request_methods {
         if !grantable_method(m, req.isolated, bolt12) {
@@ -525,15 +542,6 @@ pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, App
     let renewal = req.renewal_period.as_deref().unwrap_or("never");
     if Renewal::parse(renewal).is_none() {
         return Err(bad("renewal_period must be never, daily, weekly, monthly or yearly".into()));
-    }
-    if req.relays.len() > 10 {
-        return Err(bad("at most 10 relays".into()));
-    }
-    if !req.relays.is_empty() {
-        validate_relays(&req.relays)?;
-        if req.relays.iter().any(|r| r.contains(',') || r.len() > 300) {
-            return Err(bad("invalid relay URL".into()));
-        }
     }
     let name: String =
         req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("App").into();

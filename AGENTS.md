@@ -61,6 +61,11 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   `apps.notification_types`, migration `0023`), not everything its permissions cover, until
   the owner edits its permissions. Its info event names the app (`p`), repeats its `state`
   and lists Allod's relays, and goes once to the relays of the request.
+  A wallet app (Allod for Android, like Alby Go) serves such links with `create_connection`
+  plus optional `state` and `relays`: the connection then gets exactly the requested
+  methods and types, and the info event carries the `state` to those relays.
+  It also serves NWC-07 `nostrnwc://connect` links: it makes the key itself, calls
+  `create_connection` without `state`, and returns the whole link to the app's `callback`.
 - **Lightning connectivity**: Settings → Lightning → Connectivity decides who can open
   connections to the node: Tor on/off, plus one internet path — none, a gateway's IPv4
   (home IP hidden) or the home IP (router port forward). Both off is private (ldk-server

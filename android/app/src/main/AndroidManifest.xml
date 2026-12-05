@@ -32,6 +32,22 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="nostr+walletconnect" />
             </intent-filter>
+            <!-- Connection requests from apps (NWC-08 nostr+walletauth://), also addressed to this wallet. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nostr+walletauth" />
+                <data android:scheme="nostr+walletauth+allod" />
+            </intent-filter>
+            <!-- Connection requests from apps (NWC-07 nostrnwc://connect): Allod makes the key and calls back. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nostrnwc" />
+                <data android:scheme="nostrnwc+allod" />
+            </intent-filter>
             <!-- Pay links: invoices, offers, addresses (lightning:), BIP-321 URIs, LNURL-pay. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

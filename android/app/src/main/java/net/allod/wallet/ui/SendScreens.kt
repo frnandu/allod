@@ -91,6 +91,11 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
     fun resolve(text: String) {
         val s = text.trim()
         if (s.isEmpty() || busy != null) return
+        // A connection request from an app (NWC-08 QR code or link), not a payment.
+        if (net.allod.wallet.WalletAuthRequest.isLink(s)) {
+            nav.replace(Route.ConnectApp(s))
+            return
+        }
         error = null
         busy = if (HumanName.parse(s.removePrefix("lightning:")) != null) "Looking up ${s.removePrefix("₿")} and checking DNSSEC…" else "Reading…"
         scope.launch {
