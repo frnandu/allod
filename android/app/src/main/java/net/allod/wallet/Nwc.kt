@@ -253,6 +253,29 @@ class NwcClient(val uri: NwcUri) {
         request("unregister_push", JSONObject().put("endpoint", endpoint))
     }
 
+    /**
+     * NIP-47 `create_connection` for an app's request (NWC-08, or NWC-07 with a key Allod made: [pubkey]), with
+     * the methods the user approved. `state` and `relays` are passed on so the wallet
+     * service (Allod) puts the `state` in its info event and sends it to the app's relays;
+     * services that do not know them ignore them. Returns `wallet_pubkey` (and, from Allod,
+     * `relays`).
+     */
+    suspend fun createConnection(req: WalletAuthRequest, pubkey: String, methods: List<String>): JSONObject {
+        val params = JSONObject()
+            .put("pubkey", pubkey)
+            .put("name", req.shownName)
+            .put("request_methods", org.json.JSONArray(methods))
+        // NWC-08 only: NWC-07 apps get the whole link back and need no announcement.
+        req.state?.let { params.put("state", it).put("relays", org.json.JSONArray(req.relays)) }
+        if (req.notificationTypes.isNotEmpty()) params.put("notification_types", org.json.JSONArray(req.notificationTypes))
+        req.maxAmountMsat?.let { params.put("max_amount", it) }
+        req.renewalPeriod?.let { params.put("budget_renewal", it) }
+        req.expiresAt?.let { params.put("expires_at", it) }
+        if (req.isolated) params.put("isolated", true)
+        req.metadata?.let { params.put("metadata", it) }
+        return request("create_connection", params)
+    }
+
     /** Each relay of the link (as written there) with its current connection state. */
     suspend fun relayStatuses(): List<Pair<String, RelayState>> = uri.relays.map { r ->
         val status = runCatching { client.relay(RelayUrl.parse(r)).status() }.getOrNull()

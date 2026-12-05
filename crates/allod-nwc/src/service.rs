@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use allod_core::apps::{extensions, method_scope, NewApp, RequestAdmission, IMPLEMENTED_METHODS};
+use allod_core::apps::{
+    extensions, method_scope, validate_auth_request, NewApp, RequestAdmission, IMPLEMENTED_METHODS,
+};
 use allod_core::push::{nwc_payload, NewSubscription};
 use allod_core::wallet::{budget::Renewal, outbox};
 use allod_core::{App, AppService, PushError, PushService, Wallet};
@@ -908,8 +910,12 @@ impl NwcService {
             .and_then(Value::as_array)
             .ok_or_else(|| bad("request_methods is required"))?;
         let mut scopes: Vec<String> = Vec::new();
+        let mut granted: Vec<String> = Vec::new();
         for m in methods {
             let m = m.as_str().ok_or_else(|| bad("request_methods must be strings"))?;
+            if !granted.iter().any(|g| g == m) {
+                granted.push(m.into());
+            }
             if m == "create_connection" {
                 return Err(NwcError::new(Code::Restricted, "create_connection cannot be granted"));
             }
@@ -989,6 +995,32 @@ impl NwcService {
             return Err(NwcError::new(Code::Restricted, "child expiry exceeds caller expiry"));
         }
         let expires_at = requested_expiry.or(caller.expires_at);
+        // NWC-08 extension: a wallet app (Allod for Android) that serves a client's
+        // `nostr+walletauth://` link passes the client's `state` and relays on. The info
+        // event then carries the `state` and reaches the client's relays, and the
+        // connection gets exactly the methods and notification types asked for.
+        let auth_state = match params.get("state") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| bad("state must be a string"))?.to_string()),
+        };
+        let auth_relays: Vec<String> = match params.get("relays") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|r| {
+                    r.as_str().map(str::to_string).ok_or_else(|| bad("relays must be strings"))
+                })
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(bad("relays must be an array")),
+        };
+        if let Some(state) = &auth_state {
+            validate_auth_request(state, &auth_relays).map_err(nwc_error_from_app)?;
+        } else if !auth_relays.is_empty() {
+            return Err(bad("relays need state"));
+        }
+        let exact = auth_state.is_some();
+        let type_names: Vec<String> =
+            types.iter().filter_map(Value::as_str).map(str::to_string).collect();
         let (app, _) = self
             .apps
             .create(
@@ -1001,6 +1033,10 @@ impl NwcService {
                     expires_at,
                     isolated,
                     metadata: params.get("metadata").cloned().filter(|m| !m.is_null()),
+                    auth_relays: Some(auth_relays).filter(|r| exact && !r.is_empty()),
+                    auth_state,
+                    methods: exact.then_some(granted),
+                    notification_types: exact.then_some(type_names),
                     ..Default::default()
                 },
                 Some(caller.id),
@@ -1012,7 +1048,9 @@ impl NwcService {
         if let Err(e) = self.refresh().await {
             tracing::warn!(error = %e, "NWC: refresh after create_connection failed");
         }
-        Ok(json!({"wallet_pubkey": app.wallet_pubkey}))
+        // `relays`: where the new connection's wallet listens, for a client that is told
+        // about it by a `return_to` link rather than by the info event.
+        Ok(json!({"wallet_pubkey": app.wallet_pubkey, "relays": self.apps.client_relays(&app)}))
     }
 
     /// Deletes old NWC request events every hour (first run a minute after start).

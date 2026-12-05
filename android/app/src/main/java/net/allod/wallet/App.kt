@@ -102,6 +102,11 @@ data class WalletEntry(
     val addressEdited: Boolean = false,
     /** Every name the wallet reports in `get_info` (kept current), for Receive. */
     val addresses: List<WalletAddress> = emptyList(),
+    /**
+     * The connection's own name in the wallet service (`get_info` `metadata.name`, as Allod
+     * reports it), kept current. Chosen by whoever made the link: shown as a hint, never trusted.
+     */
+    val connectionName: String? = null,
 ) {
     /**
      * The names Receive offers, the chosen address first: [lud16], then the wallet's others.
@@ -135,6 +140,7 @@ data class WalletEntry(
         .put("lightning_address", lud16.orEmpty())
         .put("address_edited", addressEdited)
         .put("addresses", JSONArray(addresses.map { it.toJson() }))
+        .put("connection_name", connectionName)
 
     companion object {
         fun fromJson(o: JSONObject) = WalletEntry(
@@ -155,6 +161,7 @@ data class WalletEntry(
             },
             addressEdited = o.optBoolean("address_edited"),
             addresses = WalletAddress.listFrom(o.optJSONArray("addresses")),
+            connectionName = o.optString("connection_name").ifEmpty { null },
         )
     }
 }
@@ -437,11 +444,25 @@ object Wallets {
      * is chosen by whoever made the link, often names the app rather than the wallet ("Alby
      * Go"), and a link someone hands you could copy the name of your real wallet.
      */
-    private fun defaultName(info: JSONObject, e: WalletEntry): String =
-        cleanText(e.lud16, NAME_MAX)
+    private fun defaultName(info: JSONObject, e: WalletEntry): String {
+        val base = cleanText(e.lud16, NAME_MAX)
             ?: e.alias
-            ?: cleanText(info.optJSONObject("metadata")?.optString("name"), NAME_MAX)
-            ?: "Wallet ${list.value.size + 1}"
+            ?: e.connectionName
+            ?: return uniqueName("Wallet ${list.value.size + 1}")
+        // Two connections to one wallet share its address: the connection's name tells them apart.
+        val withConnection = e.connectionName?.takeIf { it != base }?.let { cleanText("$base · $it", NAME_MAX) }
+        return uniqueName(if (taken(base) && withConnection != null) withConnection else base)
+    }
+
+    private fun taken(name: String) = list.value.any { it.name.equals(name, ignoreCase = true) }
+
+    /** [name], or with " 2", " 3"… added when another wallet has it already. */
+    internal fun uniqueName(name: String): String {
+        if (!taken(name)) return name
+        return (2..99).asSequence()
+            .map { n -> cleanText(name.take(NAME_MAX - 3), NAME_MAX - 3)!! + " $n" }
+            .firstOrNull { !taken(it) } ?: name
+    }
 
     const val NAME_MAX = 40
 
@@ -452,6 +473,7 @@ object Wallets {
     }
 
     private fun withMethods(e: WalletEntry, info: JSONObject) = e.copy(
+        connectionName = cleanText(info.optJSONObject("metadata")?.optString("name"), NAME_MAX) ?: e.connectionName,
         methods = info.optJSONArray("methods")?.let { a -> (0 until a.length()).map(a::getString) } ?: e.methods,
         alias = cleanText(info.optString("alias"), NAME_MAX) ?: e.alias,
         network = cleanText(info.optString("network"), 20) ?: e.network,

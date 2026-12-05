@@ -34,6 +34,8 @@ sealed interface Route {
     data object WalletList : Route
     data class WalletDetail(val id: String) : Route
     data class AddWallet(val link: String?) : Route
+    /** An app's `nostr+walletauth://` request for a connection (NWC-08). */
+    data class ConnectApp(val link: String) : Route
     data object Currency : Route
     data object Rates : Route
     data object Notifications : Route
@@ -107,6 +109,7 @@ fun AppNav(nav: Nav) {
                 Route.WalletList -> WalletListScreen(nav)
                 is Route.WalletDetail -> WalletDetailScreen(nav, route.id)
                 is Route.AddWallet -> AddWalletScreen(nav, route.link)
+                is Route.ConnectApp -> ConnectAppScreen(nav, route.link)
                 Route.Currency -> CurrencyScreen(nav)
                 Route.Rates -> RatesScreen(nav)
                 Route.Notifications -> NotificationsScreen(nav)

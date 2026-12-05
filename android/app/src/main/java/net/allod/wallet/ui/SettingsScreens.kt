@@ -30,6 +30,8 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -421,7 +424,13 @@ fun WalletListScreen(nav: Nav) {
                 wallets.forEachIndexed { i, w ->
                     SettingRow(
                         w.name,
-                        listOfNotNull(w.lud16 ?: w.alias, w.network, balances[w.id]?.let(::formatSats)).joinToString(" · "),
+                        listOfNotNull(
+                            w.lud16 ?: w.alias,
+                            w.connectionName?.takeIf { it != w.name && it != w.lud16 },
+                            "connects apps".takeIf { w.can("create_connection") },
+                            w.network,
+                            balances[w.id]?.let(::formatSats),
+                        ).joinToString(" · "),
                         divider = i > 0,
                         onClick = { nav.go(Route.WalletDetail(w.id)) },
                         trailing = {
@@ -477,6 +486,7 @@ fun WalletDetailScreen(nav: Nav, id: String) {
     var editAddress by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     var confirmExport by remember { mutableStateOf(false) }
+    var showCan by rememberSaveable { mutableStateOf(false) }
     var exportNote by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
     var relays by remember { mutableStateOf<List<Pair<String, RelayState>>?>(null) }
@@ -498,6 +508,7 @@ fun WalletDetailScreen(nav: Nav, id: String) {
             Section {
                 SettingRow("Name", w.name, onClick = { rename = true })
                 SettingRow("Lightning address", w.lud16 ?: "None: tap to add", divider = true, onClick = { editAddress = true })
+                w.connectionName?.let { DetailRow("Connection name in the wallet", it) }
                 w.alias?.takeIf { it.isNotEmpty() }?.let { DetailRow("Node", it) }
                 w.network?.let { DetailRow("Network", it) }
             }
@@ -508,10 +519,29 @@ fun WalletDetailScreen(nav: Nav, id: String) {
                     "Create invoices".takeIf { w.can("make_invoice") },
                     "Create BOLT12 offers".takeIf { w.can("make_offer") },
                     "List transactions".takeIf { w.can("list_transactions") },
+                    "Hold invoices".takeIf { w.can("make_hold_invoice") },
+                    "Sign messages with the node key".takeIf { w.can("sign_message") },
                     "Push notifications".takeIf { w.vapid != null },
+                    "Connect other apps (create_connection)".takeIf { w.can("create_connection") },
                 )
-                can.forEachIndexed { i, c -> SettingRow(c, divider = i > 0, trailing = { Icon(Icons.Default.Check, null, tint = Positive) }) }
-                if (can.isEmpty()) SettingRow("Nothing beyond reading the balance")
+                if (can.isEmpty()) {
+                    SettingRow("Nothing beyond reading the balance")
+                } else {
+                    // Folded by default: a count, and whether it may connect other apps.
+                    SettingRow(
+                        if (can.size == 1) "1 permission" else "${can.size} permissions",
+                        if (showCan) null else listOfNotNull("Tap to show", "can connect other apps".takeIf { w.can("create_connection") }).joinToString(" · "),
+                        trailing = {
+                            Icon(
+                                if (showCan) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                if (showCan) "Hide permissions" else "Show permissions",
+                            )
+                        },
+                    ) { showCan = !showCan }
+                    if (showCan) {
+                        can.forEach { c -> SettingRow(c, divider = true, trailing = { Icon(Icons.Default.Check, null, tint = Positive) }) }
+                    }
+                }
             }
             Section("Push notifications") {
                 val off by Push.walletsOff.collectAsState()
