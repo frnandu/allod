@@ -32,21 +32,29 @@ export function ConnectionDetail() {
   if (error) return <p className="text-sm text-muted">{String(error.message)}</p>;
   if (!a) return <p className="text-sm text-muted">Loading…</p>;
   const expired = a.expires_at != null && a.expires_at <= now;
+  const revoked = a.closed_at != null;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-3xl font-semibold">{a.name}</h1>
         {a.isolated && <Badge tone="accent">isolated</Badge>}
-        {expired && <Badge tone="danger">expired</Badge>}
+        {revoked ? <Badge tone="danger">revoked {dateTime(a.closed_at)}</Badge> : expired && <Badge tone="danger">expired</Badge>}
       </div>
+      {revoked && (
+        <Alert tone="info" title="This connection was revoked">
+          It answers nothing anymore. Its payments stay in your wallet's history.
+        </Alert>
+      )}
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader className="flex-row items-center justify-between">
             <CardTitle>Permissions</CardTitle>
-            <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
-              Edit
-            </Button>
+            {!revoked && (
+              <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+                Edit
+              </Button>
+            )}
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
             <div className="flex flex-wrap gap-2">
@@ -83,6 +91,7 @@ export function ConnectionDetail() {
             </p>
           </CardContent>
         </Card>
+        {!revoked && (
         <Card>
           <CardHeader>
             <CardTitle>Connection link</CardTitle>
@@ -120,6 +129,7 @@ export function ConnectionDetail() {
             {err && <Alert tone="danger" title="Error">{err}</Alert>}
           </CardContent>
         </Card>
+        )}
       </div>
       <Card>
         <CardHeader>
@@ -148,6 +158,9 @@ export function ConnectionDetail() {
       <Modal open={revoking} onClose={() => setRevoking(false)} title="Revoke this connection?">
         <div className="space-y-4">
           <p className="text-sm text-muted">The app loses access immediately. Its payment history stays in your wallet.</p>
+          {a.scopes.includes(SUPERUSER_SCOPE) && (
+            <p className="text-sm text-muted">Connections this app created are revoked with it.</p>
+          )}
           {err && <Alert tone="danger" title="Could not revoke">{err}</Alert>}
           <Button
             variant="danger"

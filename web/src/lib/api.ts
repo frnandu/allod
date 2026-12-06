@@ -951,6 +951,10 @@ export interface AppConn {
   relay_urls: string[] | null;
   created_at: number;
   last_used_at: number | null;
+  /** Set once revoked: the connection answers nothing, its payments keep it. */
+  closed_at?: number | null;
+  /** The connection that made this one with `create_connection`. */
+  created_by_app_id?: number | null;
   scopes: string[];
   /** Set when the app asked for the connection itself (NWC-08): only these methods work. */
   methods?: string[] | null;

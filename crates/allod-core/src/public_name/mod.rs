@@ -1653,7 +1653,7 @@ impl PublicNameService {
             return Err(PublicNameError::BadRequest("no such Alby address".into()));
         }
         if let (Some(apps), Some(wallet)) = (self.apps.get(), self.wallet.get()) {
-            if let Err(e) = apps.delete(connection_id, wallet).await {
+            if let Err(e) = apps.revoke(connection_id, wallet, now()).await {
                 tracing::warn!(error = %e, "Alby: could not revoke its connection");
             }
         }
@@ -1748,7 +1748,7 @@ impl PublicNameService {
             Ok(a) => a,
             Err(e) => {
                 if let Some(wallet) = self.wallet.get() {
-                    let _ = apps.delete(app.id, wallet).await;
+                    let _ = apps.revoke(app.id, wallet, now()).await;
                 }
                 return Err(PublicNameError::Upstream(e.to_string()));
             }
@@ -2184,7 +2184,7 @@ impl PublicNameService {
             tracing::warn!(error = %e, "ZEUS Pay: could not delete the address there");
         }
         if let (Some(apps), Some(wallet)) = (self.apps.get(), self.wallet.get()) {
-            if let Err(e) = apps.delete(entry.connection_id, wallet).await {
+            if let Err(e) = apps.revoke(entry.connection_id, wallet, now()).await {
                 tracing::warn!(error = %e, "ZEUS Pay: could not revoke its connection");
             }
         }

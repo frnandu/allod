@@ -849,9 +849,9 @@ impl AppService {
         Ok(Some(app))
     }
 
-    /// All connections (not accounts), newest first.
+    /// Connections (not accounts) that are not revoked, newest first.
     pub async fn list(&self) -> Result<Vec<App>, AppError> {
-        self.query_list("kind = 'connection'").await
+        self.query_list("kind = 'connection' AND closed_at IS NULL").await
     }
 
     /// Every app that answers NWC requests: connections and open accounts.
@@ -968,6 +968,17 @@ impl AppService {
         };
 
         let mut tx = self.pool.begin().await?;
+        // A revoked connection keeps its row, and with it the key, which stays unique: an
+        // app that brings its own key can connect again, so the old row gives it up.
+        if req.pubkey.is_some() {
+            sqlx::query(
+                "UPDATE apps SET app_pubkey = $1 WHERE app_pubkey = $2 AND closed_at IS NOT NULL",
+            )
+            .bind(KeyPair::random().public_hex)
+            .bind(&app_pubkey)
+            .execute(&mut *tx)
+            .await?;
+        }
         let id: i64 = sqlx::query(
             "INSERT INTO apps (name, description, kind, app_pubkey, isolated, max_amount_msat, \
              budget_renewal, expires_at, created_by_app_id, metadata, relay_urls, created_at, updated_at, \
@@ -1027,7 +1038,11 @@ impl AppService {
     pub async fn update(&self, id: i64, patch: AppPatch, now: i64) -> Result<App, AppError> {
         let app = self.get(id).await?;
         if app.closed_at.is_some() {
-            return Err(AppError::BadRequest("this account is closed".into()));
+            return Err(AppError::BadRequest(if app.is_account() {
+                "this account is closed".into()
+            } else {
+                "this connection was revoked".into()
+            }));
         }
         if app.is_account() && patch.scopes.is_some() {
             return Err(AppError::BadRequest("the permissions of an account are fixed".into()));
@@ -1094,27 +1109,73 @@ impl AppService {
         self.get(id).await
     }
 
-    /// Deletes a connection. An isolated connection must be empty first.
-    pub async fn delete(&self, id: i64, wallet: &crate::Wallet) -> Result<(), AppError> {
+    /// Revokes a connection and every connection it created (`create_connection`), which
+    /// answer nothing from then on. The rows are closed, not deleted: their payments keep
+    /// their connection, so apps sharing Main never see them, the ledger keeps its
+    /// history, and they still count against the budget of the connection above. An
+    /// isolated connection must be empty first. Returns the ids revoked (`id` first: a
+    /// connection is always older than those it created);
+    /// revoking a revoked connection does nothing.
+    pub async fn revoke(
+        &self,
+        id: i64,
+        wallet: &crate::Wallet,
+        now: i64,
+    ) -> Result<Vec<i64>, AppError> {
         let app = self.get(id).await?;
         if app.is_account() {
             return Err(AppError::BadRequest(
                 "accounts are closed with DELETE /api/accounts/:id".into(),
             ));
         }
-        if app.created_by_app_id.is_some() {
-            return Err(AppError::BadRequest(
-                "delegated connections cannot be deleted; expire them to revoke access".into(),
-            ));
+        if app.closed_at.is_some() {
+            return Ok(Vec::new());
         }
-        if app.isolated && wallet.app_balance(Some(id)).await? > 0 {
-            return Err(AppError::BadRequest(
-                "this connection still holds funds; move them to Main first".into(),
-            ));
+        let rows = sqlx::query(
+            "WITH RECURSIVE tree(id) AS ( \
+             SELECT id FROM apps WHERE id = $1 \
+             UNION ALL SELECT a.id FROM apps a JOIN tree t ON a.created_by_app_id = t.id \
+             ) SELECT a.id, a.name, CAST(a.isolated AS INTEGER) FROM apps a \
+             WHERE a.id IN (SELECT id FROM tree) AND a.closed_at IS NULL ORDER BY a.id",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let (app_id, name, isolated): (i64, String, i64) = (r.get(0), r.get(1), r.get(2));
+            if isolated != 0 && wallet.app_balance(Some(app_id)).await? > 0 {
+                return Err(AppError::BadRequest(if app_id == id {
+                    "this connection still holds funds; move them to Main first".into()
+                } else {
+                    format!("{name}, a connection it created, still holds funds; move them to Main first")
+                }));
+            }
+            ids.push(app_id);
         }
-        sqlx::query("DELETE FROM apps WHERE id = $1").bind(id).execute(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        for &app_id in &ids {
+            sqlx::query(
+                "UPDATE apps SET closed_at = $1, updated_at = $1, lud16_username = NULL \
+                 WHERE id = $2 AND closed_at IS NULL",
+            )
+            .bind(now)
+            .bind(app_id)
+            .execute(&mut *tx)
+            .await?;
+            // Nothing more reaches its devices or relays.
+            sqlx::query("DELETE FROM push_subscriptions WHERE app_id = $1")
+                .bind(app_id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM notifications_outbox WHERE app_id = $1 AND state = 'pending'")
+                .bind(app_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         self.bump();
-        Ok(())
+        Ok(ids)
     }
 
     /// The name of the app (other than `except`) that has `username`, closed or not.

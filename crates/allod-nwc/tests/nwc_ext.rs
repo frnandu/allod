@@ -424,8 +424,57 @@ async fn delegated_siblings_share_parent_budget() {
         .await;
     assert!(matches!(over, Err(WalletError::QuotaExceeded)), "{over:?}");
     assert_eq!(h.wallet.budget(parent_id).await.unwrap().unwrap().used_budget, 100_000);
-    assert!(h.apps.delete(children[0], &h.wallet).await.is_err());
+    // Revoking a child keeps what it spent on the parent's budget.
+    let now = Timestamp::now().as_secs() as i64;
+    assert_eq!(h.apps.revoke(children[0], &h.wallet, now).await.unwrap(), vec![children[0]]);
     assert_eq!(h.wallet.budget(parent_id).await.unwrap().unwrap().used_budget, 100_000);
+}
+
+#[tokio::test]
+async fn revoking_keeps_payments_with_their_connection() {
+    let h = harness().await;
+    *h.node.send.lock().unwrap() = SendBehaviour::Succeed { fee_msat: 0 };
+    let (parent, parent_id) = h.connect(&["superuser"], None, false).await;
+    let (sibling, _) = h.connect(&["list_transactions"], None, false).await;
+    let child_pk = Keys::generate().public_key().to_hex();
+    let create = json!({"pubkey": child_pk, "name": "child", "request_methods": ["pay_invoice"]});
+    let r = parent.call("create_connection", create.clone()).await;
+    assert!(r["result"]["wallet_pubkey"].is_string(), "{r}");
+    let child = h.apps.by_app_pubkey(&child_pk).await.unwrap().unwrap();
+    let hash = sha256_hex(&[81; 32]);
+    h.wallet
+        .pay(PayRequest {
+            app_id: Some(child.id),
+            payment: MockBackend::make_invoice(Some(10_000), &hash),
+            max_fee_msat: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let now = Timestamp::now().as_secs() as i64;
+    assert_eq!(h.apps.revoke(child.id, &h.wallet, now).await.unwrap(), vec![child.id]);
+    let revoked = h.apps.get(child.id).await.unwrap();
+    assert_eq!(revoked.closed_at, Some(now));
+    assert!(h.apps.by_app_pubkey(&child_pk).await.unwrap().is_none(), "answers nothing");
+    assert!(h.apps.list().await.unwrap().iter().all(|a| a.id != child.id));
+    // Its payment stays its own: another app sharing Main does not see it.
+    let r = sibling.call("list_transactions", json!({})).await;
+    let txs = r["result"]["transactions"].as_array().expect("transactions");
+    assert!(txs.iter().all(|t| t["payment_hash"] != hash.as_str()), "{r}");
+    assert!(h.apps.revoke(child.id, &h.wallet, now).await.unwrap().is_empty());
+
+    // The same app key can be connected again.
+    let r = parent.call("create_connection", create).await;
+    assert!(r["result"]["wallet_pubkey"].is_string(), "{r}");
+    let again = h.apps.by_app_pubkey(&child_pk).await.unwrap().unwrap();
+    assert_ne!(again.id, child.id);
+    assert_ne!(h.apps.get(child.id).await.unwrap().app_pubkey, child_pk);
+
+    // Revoking a connection revokes those it created.
+    let ids = h.apps.revoke(parent_id, &h.wallet, now).await.unwrap();
+    assert_eq!(ids, vec![parent_id, again.id]);
+    assert!(h.apps.get(again.id).await.unwrap().closed_at.is_some());
 }
 
 #[tokio::test]

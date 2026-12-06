@@ -691,7 +691,7 @@ async fn zeus_pay_address_for_main() {
     assert!(!svc.view()["zeus"].is_null());
     svc.zeus_remove(true).await.unwrap();
     assert!(svc.view()["zeus"].is_null());
-    assert!(apps.get(e.connection_id).await.is_err(), "connection revoked");
+    assert!(apps.get(e.connection_id).await.unwrap().closed_at.is_some(), "connection revoked");
     assert_eq!(m.lock().unwrap().zeus_deletes, 2);
 }
 
@@ -1099,7 +1099,7 @@ async fn an_alby_address_is_linked_only_when_it_asks_this_node() {
 
     svc.alby_remove(conn).await.unwrap();
     assert_eq!(svc.view()["alby"].as_array().unwrap().len(), 1);
-    assert!(apps.get(conn).await.is_err(), "connection revoked");
+    assert!(apps.get(conn).await.unwrap().closed_at.is_some(), "connection revoked");
 }
 
 #[tokio::test]

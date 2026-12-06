@@ -155,15 +155,19 @@ pub async fn update(
     Ok(Json(serde_json::to_value(view(&state, app).await?).unwrap_or_default()))
 }
 
-/// `DELETE /api/apps/{id}`
+/// `DELETE /api/apps/{id}`: revokes the connection and those it created. The rows stay
+/// (closed), so their payments keep their connection.
 pub async fn delete(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_full()?;
-    apps(&state)?.delete(id, &*wallet(&state)?).await?;
-    audit(&state, "app_deleted", json!({"app_id": id}), unix_now()).await;
+    let now = unix_now();
+    let revoked = apps(&state)?.revoke(id, &*wallet(&state)?, now).await?;
+    if !revoked.is_empty() {
+        audit(&state, "app_revoked", json!({"app_id": id, "revoked": revoked}), now).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

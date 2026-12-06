@@ -2117,6 +2117,41 @@ describe("connections", () => {
     await waitFor(() => expect(patched).not.toBe(""));
     expect(JSON.parse(patched).scopes).toEqual(["get_balance"]);
   });
+
+  it("revokes a connection, says what it takes with it, and shows it revoked", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const app = {
+      id: 7, name: "Allod for Android", description: "", kind: "connection", app_pubkey: "aa".repeat(32),
+      wallet_pubkey: "bb".repeat(32), isolated: false, max_amount_msat: 0, budget_renewal: "monthly",
+      expires_at: null, metadata: {}, relay_urls: null, created_at: 1, last_used_at: null,
+      closed_at: null as number | null, scopes: ["superuser", "get_balance"], budget: null, balance_msat: null,
+      requests: [],
+    };
+    let deleted = false;
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/apps": () => [],
+      "/api/apps/7": (init) => {
+        if (init?.method === "DELETE") {
+          deleted = true;
+          app.closed_at = 1_800_000_000;
+          return new Response(null, { status: 204 });
+        }
+        return app;
+      },
+    });
+    renderAt("/connections/7");
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke connection" }));
+    expect(await screen.findByText("Connections this app created are revoked with it.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(deleted).toBe(true));
+    cleanup();
+
+    renderAt("/connections/7");
+    expect(await screen.findByText("This connection was revoked")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke connection" })).toBeNull();
+  });
 });
 
 describe("connection push devices", () => {

@@ -356,8 +356,21 @@ async fn connections_crud() {
     assert!(v["requests"].is_array());
     let (s, _) = h.req("DELETE", &format!("/api/apps/{id}"), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
-    let (s, _) = h.req("GET", &format!("/api/apps/{id}"), None).await;
+    // Revoked, not deleted: the connection stays readable (its payments keep it) but
+    // leaves the list and takes no changes.
+    let (s, v) = h.req("GET", &format!("/api/apps/{id}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["closed_at"].is_i64(), "{v}");
+    let (_, list) = h.req("GET", "/api/apps", None).await;
+    assert!(list.as_array().unwrap().iter().all(|a| a["id"] != id), "{list}");
+    let (s, _) = h.req("PATCH", &format!("/api/apps/{id}"), Some(json!({"name": "x"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = h.req("POST", &format!("/api/apps/{id}/regenerate"), Some(json!({}))).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = h.req("DELETE", &format!("/api/apps/{id}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "revoking again does nothing");
+    let audit = h.db.audit_entries(Some("app_revoked"), 5).await.unwrap();
+    assert_eq!(audit.len(), 1);
 }
 
 #[tokio::test]
