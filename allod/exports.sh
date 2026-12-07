@@ -5,6 +5,7 @@
 #   umbrel-bitcoin  the Bitcoin Node app is installed: use its RPC (pruned or full). The
 #                   bundled bitcoind idles as a standby; Allod offers to start it if
 #                   that app stops answering (e.g. it was uninstalled).
+#   umbrel-bitcoin-knots  the same with the Bitcoin Knots app (`bitcoin-knots`).
 #   bundled         otherwise: run Allod's own pruned bitcoind
 # The first start saves the choice and the network to data/umbrel-chain.env
 # (hooks/pre-start); later starts reuse it, so installing or removing the Bitcoin Node
@@ -35,35 +36,66 @@ if [[ -f "${allod_chain_file}" ]]; then
 	allod_network="$(sed -n 's/^ALLOD_UMBREL_NETWORK=//p' "${allod_chain_file}" | head -n 1)" || true
 fi
 
+# Leftover files of an uninstalled app don't count. Capture first: under pipefail,
+# `grep -q` closing the pipe early would fail the whole test.
+allod_installed_apps=""
+allod_can_list_apps=0
+if declare -F list_installed_apps > /dev/null; then
+	allod_can_list_apps=1
+	allod_installed_apps="$(list_installed_apps 2> /dev/null)" || true
+fi
+
+# True when Umbrel app $1 is installed and was started once (its .env holds the RPC
+# credentials and exists from its first start).
+allod_app_ready() {
+	local dir="${UMBREL_ROOT}/app-data/$1"
+	[[ -f "${dir}/umbrel-app.yml" ]] && [[ -f "${dir}/.env" ]] || return 1
+	[[ "${allod_can_list_apps}" == 1 ]] || return 0
+	grep -qx -- "$1" <<< "${allod_installed_apps}"
+}
+
 case "${allod_chain}" in
-	umbrel-bitcoin | bundled) ;;
+	umbrel-bitcoin | umbrel-bitcoin-knots | bundled) ;;
 	*)
 		allod_chain="bundled"
-		# The app's .env holds the RPC credentials; it exists once the app was started.
-		if [[ -f "${allod_btc_app_dir}/umbrel-app.yml" ]] && [[ -f "${allod_btc_app_dir}/.env" ]]; then
-			# Leftover files of an uninstalled app don't count. Capture first: under
-			# pipefail, `grep -q` closing the pipe early would fail the whole test.
-			allod_installed_apps="bitcoin"
-			if declare -F list_installed_apps > /dev/null; then
-				allod_installed_apps="$(list_installed_apps 2> /dev/null)" || true
-			fi
-			if grep -qx "bitcoin" <<< "${allod_installed_apps}"; then
-				allod_chain="umbrel-bitcoin"
-			fi
+		if allod_app_ready bitcoin; then
+			allod_chain="umbrel-bitcoin"
+		elif allod_app_ready bitcoin-knots; then
+			allod_chain="umbrel-bitcoin-knots"
 		fi
 		;;
 esac
 
-if [[ "${allod_chain}" == "umbrel-bitcoin" ]]; then
-	# RPC credentials as the Bitcoin Node app exports them (APP_BITCOIN_RPC_USER/PASS).
+if [[ "${allod_chain}" == umbrel-bitcoin* ]]; then
+	# Each app's stable address on umbrel_main_network and RPC port (its exports.sh), and
+	# the RPC credentials it keeps in its .env.
+	if [[ "${allod_chain}" == "umbrel-bitcoin-knots" ]]; then
+		allod_btc_app_dir="${UMBREL_ROOT}/app-data/bitcoin-knots"
+		allod_btc_rpc_address="10.21.21.7:9332"
+		allod_btc_user_var="APP_BITCOIN_KNOTS_RPC_USER"
+		allod_btc_pass_var="APP_BITCOIN_KNOTS_RPC_PASS"
+	else
+		allod_btc_rpc_address="10.21.21.8:8332"
+		allod_btc_user_var="APP_BITCOIN_RPC_USER"
+		allod_btc_pass_var="APP_BITCOIN_RPC_PASS"
+	fi
+	# Read through ${!var} below.
+	# shellcheck disable=SC2034
 	APP_BITCOIN_RPC_USER=""
+	# shellcheck disable=SC2034
 	APP_BITCOIN_RPC_PASS=""
+	# shellcheck disable=SC2034
+	APP_BITCOIN_KNOTS_RPC_USER=""
+	# shellcheck disable=SC2034
+	APP_BITCOIN_KNOTS_RPC_PASS=""
 	if [[ -f "${allod_btc_app_dir}/.env" ]]; then
-		# shellcheck disable=SC1091
+		# shellcheck disable=SC1090,SC1091
 		. "${allod_btc_app_dir}/.env" || true
 	fi
+	allod_btc_rpc_user="${!allod_btc_user_var:-}"
+	allod_btc_rpc_pass="${!allod_btc_pass_var:-}"
 	if [[ -z "${allod_network}" ]]; then
-		# Same rule as the Bitcoin Node app's exports.sh: settings.json `chain`, else mainnet.
+		# Same rule as both apps' exports.sh: settings.json `chain`, else mainnet.
 		allod_btc_chain="$(jq -r '.chain // empty' "${allod_btc_app_dir}/data/app/settings.json" 2> /dev/null)" || true
 		case "${allod_btc_chain}" in
 			test) allod_network="testnet" ;;
@@ -71,13 +103,12 @@ if [[ "${allod_chain}" == "umbrel-bitcoin" ]]; then
 			*) allod_network="bitcoin" ;;
 		esac
 	fi
-	# Stable address of the Bitcoin Node app on umbrel_main_network (its exports.sh).
-	export APP_ALLOD_BITCOIND_RPC_ADDRESS="10.21.21.8:8332"
-	export APP_ALLOD_BITCOIND_RPC_USER="${APP_BITCOIN_RPC_USER}"
-	export APP_ALLOD_BITCOIND_RPC_PASS="${APP_BITCOIN_RPC_PASS}"
+	export APP_ALLOD_BITCOIND_RPC_ADDRESS="${allod_btc_rpc_address}"
+	export APP_ALLOD_BITCOIND_RPC_USER="${allod_btc_rpc_user}"
+	export APP_ALLOD_BITCOIND_RPC_PASS="${allod_btc_rpc_pass}"
 	# The app has one RPC user; Allod's sync-progress reads use it too.
-	export APP_ALLOD_BITCOIND_RO_RPC_USER="${APP_BITCOIN_RPC_USER}"
-	export APP_ALLOD_BITCOIND_RO_RPC_PASS="${APP_BITCOIN_RPC_PASS}"
+	export APP_ALLOD_BITCOIND_RO_RPC_USER="${allod_btc_rpc_user}"
+	export APP_ALLOD_BITCOIND_RO_RPC_PASS="${allod_btc_rpc_pass}"
 	export APP_ALLOD_LDK_CHAIN="external-bitcoind"
 	export APP_ALLOD_STANDBY="1"
 	export APP_ALLOD_STANDBY_RPC_ADDRESS="${allod_bundled_address}"
