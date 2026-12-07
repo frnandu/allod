@@ -676,6 +676,18 @@ describe("fee estimates", () => {
     expect(screen.getAllByText("4,120 tx")).toHaveLength(2);
   });
 
+  it("names the node software from its user agent (Bitcoin Knots)", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/node": () => node,
+      "/api/fees": allFees,
+      "/api/node/bitcoind": () => bitcoind({ version: 290300, subversion: "/Satoshi:29.3.0/Knots:20251110/" }),
+    });
+    renderAt("/node");
+    expect(await screen.findByText("Bitcoin Knots 29.3.knots20251110 · mainnet · pruned")).toBeTruthy();
+  });
+
   it("flags a full mempool that evicts its cheapest transactions", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     mockApi({
