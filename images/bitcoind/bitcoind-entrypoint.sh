@@ -38,7 +38,11 @@ DB_CACHE=$(steady_dbcache "$DB_CACHE_REQUESTED")
 SYNC_PROFILE=$(sync_profile "$chain" "${BITCOIN_EXTRA_CONF:-}")
 FILTER_INDEX_REQUESTED=${BITCOIN_BLOCKFILTERINDEX:-1}
 [[ "$FILTER_INDEX_REQUESTED" =~ ^[01]$ ]] || die "BITCOIN_BLOCKFILTERINDEX must be 0 or 1"
-FILTER_INDEX=$(filter_index "$FILTER_INDEX_REQUESTED" "$chain" "$PRUNE" "$([ -n "$SYNC_PROFILE" ] && echo 1 || echo 0)")
+# The owner's opt-in from Allod's setup wizard (blockfilters.sh), applied while the node
+# is still fresh enough to index from the first block.
+FILTER_INDEX_OPTIN=0
+[ -f /control/blockfilters-request.json ] && FILTER_INDEX_OPTIN=1
+FILTER_INDEX=$(filter_index "$FILTER_INDEX_REQUESTED" "$chain" "$PRUNE" "$([ -n "$SYNC_PROFILE" ] && echo 1 || echo 0)" "$FILTER_INDEX_OPTIN")
 
 : "${BITCOIN_RPC_USER:?BITCOIN_RPC_USER is required}"
 : "${BITCOIN_RPC_PASS:?BITCOIN_RPC_PASS is required}"
@@ -58,6 +62,10 @@ FILTER_INDEX=$(filter_index "$FILTER_INDEX_REQUESTED" "$chain" "$PRUNE" "$([ -n 
   fi
   # BITCOIN_EXTRA_CONF wins (bitcoind takes the first value in the file).
   printf '%s' "${BITCOIN_EXTRA_CONF:-}" | grep -q '^blockfilterindex=' || echo "blockfilterindex=$FILTER_INDEX"
+  # Filters kept for light wallets (setup wizard) are served to them over P2P (BIP157).
+  if [ "$FILTER_INDEX" = 1 ] && [ "$FILTER_INDEX_OPTIN" = 1 ]; then
+    printf '%s' "${BITCOIN_EXTRA_CONF:-}" | grep -q '^peerblockfilters=' || echo "peerblockfilters=1"
+  fi
   echo "txindex=${BITCOIN_TXINDEX:-0}"
   echo "printtoconsole=1"
   echo "[$chain]"
@@ -86,7 +94,12 @@ FILTER_INDEX=$(filter_index "$FILTER_INDEX_REQUESTED" "$chain" "$PRUNE" "$([ -n 
 chmod 0600 "$DATA/bitcoin.conf"
 
 log "chain=$chain prune=$PRUNE blockfilterindex=$FILTER_INDEX"
-if [ "$FILTER_INDEX_REQUESTED" = 1 ] && [ "$FILTER_INDEX" = 0 ]; then
+if [ "$FILTER_INDEX_OPTIN" = 1 ] && [ "$FILTER_INDEX" = 1 ]; then
+  log "block filters kept as chosen in setup: the index runs from the first block on"
+elif [ "$FILTER_INDEX_OPTIN" = 1 ]; then
+  log "warning: block filters were chosen in setup, but this node can no longer start the index"
+fi
+if [ "$FILTER_INDEX_REQUESTED" = 1 ] && [ "$FILTER_INDEX" = 0 ] && [ "$FILTER_INDEX_OPTIN" = 0 ]; then
   if [ -n "$SYNC_PROFILE" ]; then
     log "block filter index waits until the initial sync is done"
   else
@@ -101,6 +114,14 @@ fi
 # wait minutes for the chain lock while bitcoind connects blocks. Also needs /control.
 if [ -d /control ] && [ -w /control ]; then
   SYNC_LOG="$(chain_dir "$chain")/debug.log" /usr/local/bin/sync-status.sh follow &
+fi
+# Opt-in block filters (setup wizard): reports whether the choice is still open and
+# restarts bitcoind once to apply it. Only when Allod shares a control directory.
+if [ -d /control ] && [ -w /control ]; then
+  BLOCKFILTERS_CHAIN=$chain BLOCKFILTERS_ALLOWED=$FILTER_INDEX_REQUESTED \
+    BLOCKFILTERS_ACTIVE=$FILTER_INDEX BLOCKFILTERS_PRUNE=$PRUNE \
+    BLOCKFILTERS_OVERRIDE=$(printf '%s' "${BITCOIN_EXTRA_CONF:-}" | grep -q '^blockfilterindex=' && echo 1 || echo 0) \
+    /usr/local/bin/blockfilters.sh &
 fi
 # Optional fast sync helper (AssumeUTXO), only when Allod shares a control directory.
 # Restarted if it ever exits, so an unexpected error cannot leave a fast sync stuck.

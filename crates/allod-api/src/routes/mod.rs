@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod allod;
 pub mod apps;
 pub mod auth;
+pub mod blockfilters;
 pub mod contacts;
 pub mod domains;
 pub mod fastsync;

@@ -1141,6 +1141,57 @@ describe("setup wizard", () => {
     expect(await screen.findByText("Your node is set up")).toBeTruthy();
   });
 
+  it("keeps block filters when chosen, checking the disk for fast sync", async () => {
+    let filtersBody = "";
+    let fastSyncPosted = false;
+    mockApi({
+      "/api/sync/fast": (init) => {
+        if (init?.method === "POST") fastSyncPosted = true;
+        return { available: true, suggestion: { height: 935000, url: "https://mirror.example/utxo-935000.dat", source: "mirror.example" } };
+      },
+      "/api/sync/blockfilters": (init) => {
+        if (init?.method === "POST") {
+          filtersBody = String(init.body);
+          return { requested: true };
+        }
+        return {
+          available: true,
+          requested: false,
+          status: { state: "available", estimate_bytes: 12_582_912_000 },
+          fast_sync_room: { snapshot_height: 935000, post_snapshot_bytes: 71e9, needed_bytes: 107e9, space_bytes: 80e9, fits: false },
+        };
+      },
+      "/api/info": () => ({ ...info(false), network: "bitcoin", deployment: { mode: "managed", platform: "docker", skip_backup_check: true } }),
+      "/api/setup/progress": () => ({
+        setup_completed: true,
+        mode: "managed",
+        seed_handoff: "waiting_for_ldk_server",
+        credentials: { state: "waiting" },
+        bitcoind: { initial_block_download: true, blocks: 10, headers: 974500, verification_progress: 0.01 },
+      }),
+      "/api/setup": () => ({ token: "tok", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk, recovery_phrase: PHRASE }),
+    });
+    renderAt("/");
+    fireEvent.click(await screen.findByText("Get started"));
+    fireEvent.click(await screen.findByText("Use extension"));
+    fireEvent.click(await screen.findByText("Continue"));
+    fireEvent.click(await screen.findByText("Create my node"));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByText("Continue"));
+    fireEvent.click(await screen.findByText("Skip check"));
+    fireEvent.click(await screen.findByText("Keep compact block filters"));
+    expect(screen.getByText(/about 13 GB of disk/)).toBeTruthy();
+    expect(await screen.findByText("Not enough disk for fast sync with block filters")).toBeTruthy();
+    const cont = screen.getByText("Continue").closest("button")!;
+    expect(cont.disabled).toBe(true);
+    fireEvent.click(screen.getByText("Full validation"));
+    expect(screen.queryByText("Not enough disk for fast sync with block filters")).toBeNull();
+    fireEvent.click(cont);
+    expect(await screen.findByText("Your node is set up")).toBeTruthy();
+    expect(JSON.parse(filtersBody)).toEqual({ keep: true });
+    expect(fastSyncPosted).toBe(false);
+  });
+
   it("asks about the initial sync even when the fast-sync check fails", async () => {
     mockApi({
       "/api/sync/fast": () =>

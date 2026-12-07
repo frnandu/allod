@@ -137,3 +137,53 @@ async fn fast_sync_follows_the_standby_bitcoind() {
     let (_, v) = h.req("GET", "/api/sync/fast", None).await;
     assert_eq!(v["available"], false);
 }
+
+#[tokio::test]
+async fn block_filters_are_chosen_while_the_node_is_fresh() {
+    let h = harness_standby(ChainMode::ExternalBitcoind).await;
+    const BF: &str = "/api/sync/blockfilters";
+    let (_, v) = h.req("GET", BF, None).await;
+    assert_eq!(v["available"], false, "not this stack's bitcoind");
+    let (st, _) = h.req("POST", BF, Some(json!({"keep": true}))).await;
+    assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
+
+    let (st, _) = h.req("POST", &format!("{PATH}/standby"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let control = h.dir.path().join("control");
+    let report = |state: &str| {
+        std::fs::write(
+            control.join("blockfilters-status.json"),
+            json!({"state": state, "prune_mib": 10000, "reserve_mib": 24000,
+                   "free_bytes": 500_000_000_000u64, "used_bytes": 0})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let (st, v) = h.req("POST", BF, Some(json!({"keep": true}))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "the helper has not reported: {v}");
+
+    report("too_late");
+    let (st, v) = h.req("POST", BF, Some(json!({"keep": true}))).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(v["error"]["message"].as_str().unwrap().contains("oldest blocks"), "{v}");
+
+    report("available");
+    let (_, v) = h.req("GET", BF, None).await;
+    assert_eq!((v["available"].clone(), v["requested"].clone()), (json!(true), json!(false)));
+    assert_eq!(v["status"]["state"], "available");
+    let (st, v) = h.req("POST", BF, Some(json!({"keep": true}))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(control.join("blockfilters-request.json").exists(), "helper asked");
+    let (st, _) = h.req("POST", BF, Some(json!({"keep": false}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!control.join("blockfilters-request.json").exists(), "withdrawn");
+
+    report("active");
+    let (st, _) = h.req("POST", BF, Some(json!({"keep": false}))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "a running index is kept");
+
+    report("available");
+    std::fs::write(control.join("fastsync-status.json"), r#"{"state":"loaded"}"#).unwrap();
+    let (st, v) = h.req("POST", BF, Some(json!({"keep": true}))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "too late after a snapshot load: {v}");
+}

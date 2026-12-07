@@ -94,6 +94,11 @@ pub fn router(state: AppState) -> Router {
                 .post(routes::fastsync::request)
                 .delete(routes::fastsync::cancel),
         )
+        // opt-in compact block filters (BIP158) for the same bitcoind
+        .route(
+            "/api/sync/blockfilters",
+            get(routes::blockfilters::get).post(routes::blockfilters::request),
+        )
         // Nostr contacts
         .route("/api/contacts", get(routes::contacts::list))
         .route("/api/profiles", get(routes::contacts::profiles))

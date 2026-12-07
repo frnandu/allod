@@ -103,20 +103,36 @@ chain_dir() {
   esac
 }
 
+# Whether a new block filter index could still start here: bitcoind builds one from the
+# genesis block onwards, so the first block file must still be on disk (pruning deletes
+# the oldest files first; a data directory with no blocks yet counts as fresh). After a
+# fast sync loaded its snapshot, blocks above the snapshot may already have been pruned
+# without being indexed, so such a node is not fresh either.
+filters_fresh() {
+  local dir
+  dir=$(chain_dir "$1")
+  [ -d "$dir/chainstate_snapshot" ] && return 1
+  [ ! -d "$dir/blocks" ] || [ -f "$dir/blocks/blk00000.dat" ]
+}
+
 # blockfilterindex for this start: 1 or 0. Args: requested (BITCOIN_BLOCKFILTERINDEX),
-# chain, prune (MiB, 0 = unpruned), whether the sync profile is active (1/0).
+# chain, prune (MiB, 0 = unpruned), whether the sync profile is active (1/0), and
+# whether the owner opted in to keeping block filters (1/0; Allod's setup wizard).
 # Building the index during the first sync costs CPU, and blocks it has not indexed yet
 # cannot be pruned. With fast sync that keeps every block after the snapshot on disk
-# until background validation finishes. So the sync runs without it, and an unpruned
-# node builds it afterwards from its stored blocks. A new index needs every block since
-# genesis, which a pruned node no longer has: bitcoind then refuses to start ("best
-# block of the index goes beyond pruned data"), so a pruned node never starts one after
-# the sync. An index that already exists keeps running, since stopping it would leave
-# it behind pruned data too.
+# until background validation finishes. So by default the sync runs without it, and an
+# unpruned node builds it afterwards from its stored blocks. A new index needs every
+# block since genesis, which a pruned node no longer has: bitcoind then refuses to start
+# ("best block of the index goes beyond pruned data"), so a pruned node never starts one
+# after the sync. The owner can opt in while the node is still fresh (filters_fresh):
+# the index then runs from the first block on, also on a pruned node and during the
+# sync, and pruning waits for it. An index that already exists keeps running, since
+# stopping it would leave it behind pruned data too.
 filter_index() {
-  local requested=$1 chain=$2 prune=$3 syncing=$4
+  local requested=$1 chain=$2 prune=$3 syncing=$4 optin=${5:-0}
   [ "$requested" = 1 ] || { echo 0; return 0; }
   [ -d "$(chain_dir "$chain")/indexes/blockfilter/basic" ] && { echo 1; return 0; }
+  [ "$optin" = 1 ] && filters_fresh "$chain" && { echo 1; return 0; }
   [ "$syncing" = 1 ] && { echo 0; return 0; }
   if [ "$prune" = 0 ] || [ "$chain" = regtest ]; then echo 1; else echo 0; fi
 }

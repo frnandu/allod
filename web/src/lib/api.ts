@@ -995,6 +995,37 @@ export interface FastSyncInfo {
   suggestion?: { height: number; url: string; source: string } | null;
 }
 
+/** The bitcoind helper's report on opt-in compact block filters (BIP158). */
+export interface BlockFiltersStatus {
+  /** `available`/`restarting`: the choice is open; `active`: the index runs; `after_sync`:
+   * an unpruned node builds it after the sync anyway; `too_late`: genesis was pruned;
+   * `disabled`/`host_setting`: decided on the host; `failed`: the restart did not apply it. */
+  state: "available" | "restarting" | "active" | "after_sync" | "too_late" | "disabled" | "host_setting" | "failed";
+  requested?: boolean;
+  prune_mib?: number;
+  estimate_bytes?: number;
+  free_bytes?: number;
+  used_bytes?: number;
+  index_bytes?: number;
+  index_height?: number | null;
+  index_synced?: boolean | null;
+}
+
+/** `GET /api/sync/blockfilters` */
+export interface BlockFiltersInfo {
+  available: boolean;
+  requested?: boolean;
+  status?: BlockFiltersStatus | null;
+  /** Disk check for fast sync with block filters (pruned node; null when not known). */
+  fast_sync_room?: {
+    snapshot_height: number;
+    post_snapshot_bytes: number;
+    needed_bytes: number;
+    space_bytes: number;
+    fits: boolean;
+  } | null;
+}
+
 // ---------------------------------------------------------------- accounts (M6)
 
 /** An account (SPEC §10): an isolated app with its own balance and NWC connection. */

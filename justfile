@@ -207,6 +207,7 @@ test-images:
     images/bitcoind/test-sync-tuning.sh
     images/bitcoind/test-sync-status.sh
     images/bitcoind/test-prune-size.sh
+    images/bitcoind/test-blockfilters.sh
     images/ldk-server/test-credential-argv.sh
     images/ldk-server/test-restore-fence.sh
     images/ldk-server/test-lsps2.sh

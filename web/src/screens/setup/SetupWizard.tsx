@@ -28,6 +28,7 @@ import {
   verifyBackup,
   type InfoResponse,
   type SetupBody,
+  type BlockFiltersInfo,
   type FastSyncInfo,
   type FastSyncStatus,
   type SetupProgress,
@@ -558,6 +559,10 @@ export function ConfirmStep({
 function SyncChoiceStep({ onNext }: { onNext: () => void }) {
   const fs = useSWR<FastSyncInfo>("/api/sync/fast", fetcher);
   const progress = useSWR<SetupProgress>("/api/setup/progress", fetcher);
+  // Opt-in block filters: an older bitcoind image does not report, and the choice is
+  // simply not shown then.
+  const bf = useSWR<BlockFiltersInfo>("/api/sync/blockfilters", fetcher, { refreshInterval: 15000 });
+  const [keepChoice, setKeepChoice] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"full" | "fast">("fast");
   // null = untouched, so the suggested URL shows and follows the suggestion.
   const [url, setUrl] = useState<string | null>(null);
@@ -608,12 +613,20 @@ function SyncChoiceStep({ onNext }: { onNext: () => void }) {
   if (!fs.data || check !== "ask") return <p className="text-sm text-muted">Checking the Bitcoin node…</p>;
   const sug = fs.data.suggestion;
   const snapshotUrl = url ?? sug?.url ?? "";
+  const bfState = bf.data?.available ? bf.data.status?.state : undefined;
+  const bfOpen = bfState === "available" || bfState === "restarting";
+  const keep = bfOpen && (keepChoice ?? !!bf.data?.requested);
+  const room = bf.data?.fast_sync_room;
+  const noRoom = keep && mode === "fast" && room != null && !room.fits;
 
   async function save() {
     setError(null);
-    if (mode === "full") return onNext();
     setBusy(true);
     try {
+      // Block filters first: the restart that turns the index on must come before a
+      // snapshot is loaded.
+      if (bfOpen && keep !== !!bf.data?.requested) await api.post("/api/sync/blockfilters", { keep });
+      if (mode === "full") return onNext();
       await api.post("/api/sync/fast", { url: snapshotUrl.trim() });
       onNext();
     } catch (e) {
@@ -666,10 +679,107 @@ function SyncChoiceStep({ onNext }: { onNext: () => void }) {
           </p>
         </div>
       )}
-      {error && <Alert tone="danger" title="Could not start fast sync">{error}</Alert>}
-      <Button size="lg" className="w-full" disabled={busy || (mode === "fast" && !snapshotUrl.trim())} onClick={() => void save()}>
+      {bfState && (
+        <BlockFiltersChoice
+          state={bfState}
+          keep={keep}
+          onKeep={setKeepChoice}
+          estimateBytes={bf.data?.status?.estimate_bytes}
+          fastSync={mode === "fast"}
+          room={room}
+        />
+      )}
+      {error && <Alert tone="danger" title="Could not start the sync">{error}</Alert>}
+      <Button
+        size="lg"
+        className="w-full"
+        disabled={busy || noRoom || (mode === "fast" && !snapshotUrl.trim())}
+        onClick={() => void save()}
+      >
         {busy && <Spinner size={18} className="animate-spin" />} Continue <ArrowRight size={18} />
       </Button>
+    </div>
+  );
+}
+
+function gigabytes(bytes: number) {
+  return `${Math.max(1, Math.round(bytes / 1e9)).toLocaleString()} GB`;
+}
+
+/**
+ * Opt-in compact block filters (BIP158) for other wallets and tools. Allod does not need
+ * them. A pruned node can only keep an index that ran from the first block, so the choice
+ * is open while the node is fresh; with fast sync the blocks after the snapshot also stay
+ * on disk until the background check reaches it, which the disk must hold.
+ */
+function BlockFiltersChoice({
+  state,
+  keep,
+  onKeep,
+  estimateBytes,
+  fastSync,
+  room,
+}: {
+  state: NonNullable<BlockFiltersInfo["status"]>["state"];
+  keep: boolean;
+  onKeep: (keep: boolean) => void;
+  estimateBytes?: number;
+  fastSync: boolean;
+  room?: BlockFiltersInfo["fast_sync_room"];
+}) {
+  if (state === "disabled" || state === "host_setting") return null;
+  if (state === "active") return <p className="text-xs text-muted">Compact block filters are kept: the index runs from the first block.</p>;
+  if (state === "after_sync")
+    return <p className="text-xs text-muted">This node keeps every block, so compact block filters are built after the initial sync.</p>;
+  if (state === "too_late")
+    return (
+      <p className="text-xs text-muted">
+        Compact block filters can no longer be kept: this pruned node has already deleted its oldest blocks.
+      </p>
+    );
+  if (state === "failed")
+    return (
+      <Alert tone="warn" title="Block filters were not turned on">
+        Bitcoin restarted without the block filter index. Its log says why.
+      </Alert>
+    );
+  return (
+    <div className="space-y-3">
+      <label className="flex items-start gap-3 text-sm">
+        <input type="checkbox" className="mt-1 accent-[var(--v-accent)]" checked={keep} onChange={(e) => onKeep(e.target.checked)} />
+        <span>
+          <span className="block font-medium">Keep compact block filters</span>
+          <span className="block space-y-1 text-xs text-muted">
+            <span className="block">
+              Lets wallets that support compact block filters (BIP157/158, also called Neutrino) sync from your own node. They download
+              a small filter per block, check it on the device and fetch only the blocks that concern them: faster wallet syncs than
+              scanning the chain, and no public server learns your addresses. Tools can also read the filters with{" "}
+              <span className="font-mono">getblockfilter</span>.
+            </span>
+            <span className="block">
+              Wallets connect to this node&apos;s Bitcoin port (8333), which has to be reachable from them. Allod itself does not need
+              the filters.
+            </span>
+            <span className="block">
+              They take {estimateBytes ? `about ${gigabytes(estimateBytes)}` : "more"} of disk and some CPU during the sync, and can
+              only be chosen now: this pruned node cannot add them later.
+            </span>
+          </span>
+        </span>
+      </label>
+      {keep && fastSync && room && !room.fits && (
+        <Alert tone="warn" title="Not enough disk for fast sync with block filters">
+          The blocks after the snapshot (about {gigabytes(room.post_snapshot_bytes)}) stay on disk until the background check reaches height{" "}
+          {room.snapshot_height.toLocaleString()}: about {gigabytes(room.needed_bytes)} needed, {gigabytes(room.space_bytes)} available.
+          Choose full validation, or do not keep block filters.
+        </Alert>
+      )}
+      {keep && fastSync && room?.fits && (
+        <p className="text-xs text-muted">
+          With fast sync, the blocks after the snapshot (about {gigabytes(room.post_snapshot_bytes)}) stay on disk until the background
+          check reaches height {room.snapshot_height.toLocaleString()}. This disk has room for them.
+        </p>
+      )}
     </div>
   );
 }

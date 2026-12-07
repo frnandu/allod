@@ -15,7 +15,7 @@ use crate::AppState;
 
 /// The fast sync helper, while the node reads the chain from a bitcoind that runs it:
 /// the bundled one, or the standby one after the owner switched to it.
-fn offered(state: &AppState) -> Option<&allod_core::fastsync::FastSync> {
+pub(crate) fn offered(state: &AppState) -> Option<&allod_core::fastsync::FastSync> {
     use allod_types::ChainMode::{Bundled, BundledRest};
     let fs = state.fast_sync.as_deref()?;
     let bundled = matches!(state.deployment.chain_mode, Some(Bundled | BundledRest));
@@ -69,6 +69,15 @@ pub async fn request(
         .and_then(Value::as_bool);
     if ibd == Some(false) {
         return Err(ApiError::conflict("Bitcoin is already synced; fast sync is not needed"));
+    }
+    // Block filters chosen first: the blocks after the snapshot stay on disk until the
+    // background check catches up, so the disk must hold them.
+    if fs.block_filters().wanted() {
+        let snapshot = allod_core::fastsync::height_from_url(&req.url);
+        let room = crate::routes::blockfilters::room(&state, fs, snapshot).await;
+        if let Some(room) = room.filter(|r| !r.fits) {
+            return Err(crate::routes::blockfilters::no_room(&room));
+        }
     }
     fs.request(&req.url).map_err(|e| ApiError::bad_request(e.to_string()))?;
     audit(&state, "fast_sync_requested", json!({"url": req.url}), unix_now()).await;

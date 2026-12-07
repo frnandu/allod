@@ -40,7 +40,7 @@ pub fn suggestion(network: Network) -> Option<Suggestion> {
 }
 
 /// Snapshot height from a file name such as `utxo-935000.dat` or `utxo-signet-290000.dat`.
-fn height_from_url(url: &str) -> Option<u32> {
+pub fn height_from_url(url: &str) -> Option<u32> {
     let name = url.rsplit('/').next()?.strip_suffix(".dat")?;
     name.rsplit('-').next()?.parse().ok()
 }
@@ -85,6 +85,40 @@ impl FastSync {
 
     fn path(&self, f: &str) -> PathBuf {
         self.dir.join(f)
+    }
+
+    /// The opt-in block filters of the same bitcoind (one control directory).
+    pub fn block_filters(&self) -> crate::blockfilters::BlockFilters {
+        crate::blockfilters::BlockFilters::new(&self.dir)
+    }
+
+    /// Height of the snapshot a fast sync would load: the requested one, else the
+    /// suggestion.
+    pub fn snapshot_height(&self, network: Option<Network>) -> Option<u32> {
+        self.requested_url()
+            .as_deref()
+            .and_then(height_from_url)
+            .or_else(|| self.suggestion(network).map(|s| s.height))
+    }
+
+    /// Whether a snapshot is requested or being fetched or loaded.
+    pub fn under_way(&self) -> bool {
+        self.requested_url().is_some()
+            || matches!(
+                self.state().as_deref(),
+                Some(
+                    "downloading"
+                        | "download_error"
+                        | "waiting_for_headers"
+                        | "loading"
+                        | "load_interrupted"
+                )
+            )
+    }
+
+    /// Whether the snapshot is being loaded or was loaded.
+    pub fn loaded(&self) -> bool {
+        matches!(self.state().as_deref(), Some("loading" | "loaded"))
     }
 
     /// Asks bitcoind's helper to fast-sync from `url`.
