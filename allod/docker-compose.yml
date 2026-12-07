@@ -18,7 +18,7 @@ services:
       APP_PORT: 8029
 
   bitcoind:
-    image: docker.io/allodme/allod-bitcoind:0.5.0@sha256:bfa3b9eca054e59b0e2289a6c8ddde61e46db8327a0e17e9ba2b2c783696e574
+    image: docker.io/allodme/allod-bitcoind:0.5.1@sha256:bfa3b9eca054e59b0e2289a6c8ddde61e46db8327a0e17e9ba2b2c783696e574
     restart: on-failure
     # Standby: wait for Allod's start file (allod-core standby_bitcoind::ENABLED)
     # before running the image's own entrypoint.
@@ -67,7 +67,7 @@ services:
       - ${APP_DATA_DIR}/data/bitcoind-control:/control
 
   gossip:
-    image: docker.io/allodme/allod-gossip:0.5.0@sha256:b68b5b4b57b737f8455f736c050f9c006d61aa6cae743f76dd6e55cabe0cee8a
+    image: docker.io/allodme/allod-gossip:0.5.1@sha256:b68b5b4b57b737f8455f736c050f9c006d61aa6cae743f76dd6e55cabe0cee8a
     restart: on-failure
     stop_grace_period: 30s
     # BOLT 10 seeds answer with SRV records, which many home routers fail to resolve.
@@ -88,7 +88,7 @@ services:
       - ${APP_DATA_DIR}/data/gossip:/data
 
   ldk-server:
-    image: docker.io/allodme/allod-ldk-server:0.5.0@sha256:688fb0b2374a13a423064e5743b06d6992fc2a17a073ecba7f11f55f6eb37c39
+    image: docker.io/allodme/allod-ldk-server:0.5.1@sha256:688fb0b2374a13a423064e5743b06d6992fc2a17a073ecba7f11f55f6eb37c39
     restart: on-failure
     stop_grace_period: 1m
     depends_on:
@@ -130,7 +130,7 @@ services:
       - ${APP_DATA_DIR}/data/handoff:/handoff
 
   allod:
-    image: docker.io/allodme/allod:0.5.0@sha256:cc4ee06247760937f5f429aa0df75df3bc32b3fe9b988fe8efa626ba30b0cb05
+    image: docker.io/allodme/allod:0.5.1@sha256:15bf05b2326e80f0bc5aa9b953a36b725d0f407a54346c5dceb4f0f20708593e
     restart: on-failure
     depends_on:
       ldk-server: { condition: service_started }
