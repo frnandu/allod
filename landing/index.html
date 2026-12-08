@@ -272,6 +272,79 @@ a.tile.plat:hover { border-color: var(--teal); transform: translateY(-2px); }
 }
 .copy:hover { border-color: var(--teal); color: var(--teal); }
 
+/* Screens: real screenshots in a browser frame */
+.shots { margin-top: 3.5rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1rem, 2.5vw, 1.75rem); }
+.shot { margin: 0; min-width: 0; }
+.shot.wide { grid-column: 1 / -1; }
+.frame {
+  border-radius: 12px; overflow: hidden; background: #f6f7f8;
+  border: 1px solid #2c3640;
+  box-shadow: 0 1px 0 rgb(255 255 255 / .04) inset, 0 30px 60px -20px rgb(0 0 0 / .65), 0 0 0 1px rgb(0 0 0 / .3);
+}
+.shot.wide .frame { box-shadow: 0 40px 90px -30px rgb(45 212 191 / .28), 0 30px 60px -20px rgb(0 0 0 / .7), 0 0 0 1px rgb(0 0 0 / .3); }
+.chrome { display: flex; align-items: center; gap: .4rem; padding: .55rem .8rem; background: #e8ebee; border-bottom: 1px solid #d5dade; }
+.chrome i { width: .62rem; height: .62rem; border-radius: 50%; background: #c9cfd5; }
+.chrome i:nth-child(1) { background: #ff6159; } .chrome i:nth-child(2) { background: #ffbd2e; } .chrome i:nth-child(3) { background: #28c941; }
+.chrome span {
+  flex: 1; max-width: 22rem; margin-left: .8rem; padding: .18rem .8rem; border-radius: 999px; background: #fff;
+  font: .75rem var(--body); color: #5c6670; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.frame img { display: block; width: 100%; height: auto; }
+.shot figcaption { margin-top: .9rem; color: var(--muted); font-size: .95rem; max-width: 40rem; }
+.shot figcaption b { color: var(--bone); font-family: var(--display); font-weight: 500; }
+
+/* Android: steps beside two phones drawn in the app's own colors */
+.android-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 25rem); gap: clamp(2rem, 6vw, 5rem); align-items: start; }
+.android-grid .steps { margin-top: 3rem; }
+.phones { position: relative; margin-top: 3rem; height: 34rem; }
+.phone {
+  position: absolute; width: 15.5rem; height: 32rem; border-radius: 2.4rem; padding: .55rem;
+  background: #1b2126; box-shadow: 0 0 0 1px #39434c, 0 40px 80px -24px rgb(0 0 0 / .8);
+}
+.phone.front { left: 0; top: 2rem; z-index: 2; }
+.phone.back { right: 0; top: 0; transform: rotate(4deg); }
+.screen {
+  position: relative; height: 100%; border-radius: 1.9rem; overflow: hidden; display: flex; flex-direction: column;
+  font-family: var(--body); background: #f6f7f8; color: #12161a;
+}
+.phone.back .screen { background: #0e1214; color: #e3e7ea; }
+.screen::before { content: ""; position: absolute; top: .55rem; left: 50%; width: .7rem; height: .7rem; margin-left: -.35rem; border-radius: 50%; background: #0b0e11; }
+.sbar { display: flex; justify-content: space-between; padding: .5rem 1.15rem 0; font-size: .68rem; font-weight: 600; }
+.sbar i { display: inline-block; width: .9rem; height: .5rem; border-radius: 2px; border: 1.5px solid currentColor; opacity: .8; }
+.appbar { display: flex; align-items: center; gap: .5rem; padding: .85rem .9rem .5rem; }
+.appbar svg { flex: none; }
+.appbar .wm { font-family: "Allod Geometric", var(--display); font-size: 1.15rem; line-height: 1; color: #00403d; }
+.appbar .sp { flex: 1; }
+.appbar .ic { width: 1.15rem; height: 1.15rem; color: #5c6670; }
+.phone.back .appbar .ic { color: #a3adb6; }
+.appbar h5 { margin: 0; font: 500 1rem var(--display); }
+.bal { flex: 1; display: grid; place-content: center; text-align: center; position: relative; }
+.glow { position: relative; display: block; }
+.glow::before {
+  content: ""; position: absolute; z-index: 1; left: 50%; top: 50%; width: 13rem; height: 13rem; margin: -6.5rem 0 0 -6.5rem; border-radius: 50%;
+  background: radial-gradient(closest-side, rgb(255 156 10 / .34), rgb(255 156 10 / .19) 35%, rgb(255 156 10 / .05) 70%, transparent);
+  animation: breath 4s ease-in-out infinite alternate;
+}
+/* The logo's A out of focus under the glow, as the app draws it (Brand.kt, Modifier.sunrise) */
+.ghost { position: absolute; z-index: 0; left: 50%; top: 50%; width: 10rem; height: auto; margin-left: -5rem; margin-top: 1.7rem; filter: blur(5px); }
+.ghost path { fill: rgb(0 123 118 / .11); }
+@keyframes breath { from { transform: scale(.9); opacity: .75; } to { transform: scale(1.05); opacity: 1; } }
+.bal b { position: relative; z-index: 2; display: block; font: 800 2.35rem/1 var(--body); letter-spacing: -.03em; }
+.bal small { position: relative; z-index: 2; display: block; margin-top: .35rem; font-size: .85rem; color: #5c6670; }
+.bal em { position: relative; z-index: 2; display: block; margin-top: 1.1rem; font-style: normal; font-size: .72rem; color: #5c6670; }
+.btns { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; padding: 0 .85rem 1.3rem; }
+.btns span { display: flex; align-items: center; justify-content: center; gap: .35rem; height: 2.8rem; border-radius: .9rem; font: 500 .85rem var(--body); }
+.btns .rx { background: #d5eeec; color: #00403d; }
+.btns .tx { background: linear-gradient(120deg, #0fa39a, #0b6e8a); color: #fff; }
+.txs { list-style: none; margin: .3rem 0 0; padding: 0; }
+.txs li { display: grid; grid-template-columns: 1.9rem 1fr auto; gap: .65rem; align-items: center; padding: .55rem .85rem; }
+.txs .dot { width: 1.9rem; height: 1.9rem; border-radius: 50%; display: grid; place-items: center; background: #20262b; color: #e3e7ea; font-size: .85rem; }
+.txs .in .dot { background: #14301f; color: #4ade80; }
+.txs p { margin: 0; font-size: .78rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.txs p small { display: block; font-size: .68rem; color: #a3adb6; }
+.txs .amt { font: 600 .78rem var(--body); text-align: right; }
+.txs .in .amt { color: #4ade80; }
+
 footer { border-top: 1px solid var(--line); padding-block: 3rem; color: var(--muted); font-size: .93rem; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 1.5rem 3rem; justify-content: space-between; align-items: baseline; }
 footer .wordmark { font-size: 1.5rem; }
@@ -297,10 +370,15 @@ footer p { flex-basis: 100%; max-width: 44rem; }
   .arrow { min-width: .6rem; }
   .arrow.pipe { min-width: 1.6rem; }
   .arrow.pipe small { display: none; }
+  .shots { grid-template-columns: minmax(0, 1fr); }
+  .chrome span { margin-left: .4rem; }
+  .android-grid { grid-template-columns: minmax(0, 1fr); }
+  .phones { width: 100%; max-width: 22rem; margin-inline: auto; height: 31rem; }
+  .phone { width: 13.5rem; height: 28.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .peak .sun { animation: none; }
+  .peak .sun, .glow::before { animation: none; }
 }
 </style>
 </head>
@@ -311,6 +389,7 @@ footer p { flex-basis: 100%; max-width: 44rem; }
   <div class="wrap top">
     <a class="wordmark" href="/" aria-label="Allod home">allod</a>
     <nav aria-label="Page">
+      <a href="#screens">Screens</a>
       <a href="#features">Features</a>
       <a href="#trust">Trust</a>
       <a href="#install">Get started</a>
@@ -355,6 +434,31 @@ footer p { flex-basis: 100%; max-width: 44rem; }
       <div class="layer"><b>Bitcoin Core</b><span>Your own pruned node by default: it checks every block itself and keeps only the recent ones. Electrum and Esplora are optional</span></div>
     </div>
     <p class="stack-cap">Nothing in this picture belongs to a vendor. There is no account to create and no telemetry.</p>
+  </div>
+</section>
+
+<section class="band" id="screens">
+  <div class="wrap">
+    <h2>See every layer of your node.</h2>
+    <p class="intro">Screens from Allod running on mainnet. The web wallet shows what the Bitcoin node, the Lightning graph and the wallet itself are doing, in plain words.</p>
+
+    <div class="shots">
+      <figure class="shot wide">
+        <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>Node · Bitcoin</span></div>
+          <img src="img/shot-bitcoin.webp" width="1400" height="879" loading="lazy" decoding="async" alt="The Bitcoin node card: block height, peers and disk use, the mempool drawn as the next blocks a miner would build beside the last mined blocks, and fee estimates from no priority to high priority."></div>
+        <figcaption><b>Your own Bitcoin node.</b> Block height, peers and disk, the mempool as the blocks a miner would build next, and fee estimates straight from Bitcoin Core.</figcaption>
+      </figure>
+      <figure class="shot">
+        <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>Node · Network map</span></div>
+          <img src="img/shot-gossip.webp" width="1400" height="763" loading="lazy" decoding="async" alt="The network map: a graph of Lightning nodes around your own, with counts of channels, nodes, capacity and rejected channels, and the four steps from peers to a checked graph."></div>
+        <figcaption><b>Your own gossip server.</b> Channels learned from peers and checked against your own chain before the node routes over them.</figcaption>
+      </figure>
+      <figure class="shot">
+        <div class="frame"><div class="chrome" aria-hidden="true"><i></i><i></i><i></i><span>Settings · Notifications</span></div>
+          <img src="img/shot-push.webp" width="1200" height="625" loading="lazy" decoding="async" alt="The notification devices list: a desktop browser and an Android phone using UnifiedPush, each with its own choice of payment alerts."></div>
+        <figcaption><b>Push from your own node.</b> Each browser or phone picks which alerts it gets, and can hide amounts.</figcaption>
+      </figure>
+    </div>
   </div>
 </section>
 
@@ -566,7 +670,7 @@ footer p { flex-basis: 100%; max-width: 44rem; }
       <a class="tile plat s3" href="#umbrel" style="--tint:#6d6bff"><div class="viz marks"><svg class="logo" aria-hidden="true" viewBox="2.95 3 70.02 34.41" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.27592 36.6603C8.42953 36.5312 8.57147 36.3874 8.69933 36.2304C10.1001 34.6084 12.2917 33.5793 15.8467 33.5793C19.2033 33.5793 22.0826 34.5121 24.6005 36.3553L24.6999 36.4293C26.068 37.4478 27.9305 37.4898 29.3432 36.534C32.3519 34.4983 35.2672 33.5793 38.1383 33.5793C40.9586 33.5793 43.6951 34.465 46.4077 36.3909L46.4643 36.4314C47.9704 37.5086 50.0176 37.4152 51.4191 36.2054C53.2108 34.6588 55.6631 33.7563 59.0745 33.7563C62.6601 33.7563 65.4412 34.7556 67.6375 36.6072C67.7948 36.7464 67.9652 36.8696 68.1459 36.9752C68.3065 37.0694 68.4732 37.1482 68.6439 37.2118C69.2381 37.4341 69.904 37.4828 70.5651 37.3127C71.3437 37.1124 71.9817 36.643 72.4052 36.0296C72.6554 35.6686 72.8222 35.2705 72.9074 34.8603C72.9782 34.5218 72.9949 34.1681 72.9503 33.8112C72.9306 33.6514 72.8989 33.4931 72.8555 33.3376C70.3093 23.4808 66.1484 15.7631 60.1381 10.5501C54.0611 5.27937 46.4009 2.83622 37.4341 3.0085C28.5032 3.1801 20.9531 5.79198 15.0622 11.062C9.22311 16.2856 5.31278 23.8532 3.09801 33.4182C3.06536 33.5478 3.04098 33.6789 3.02481 33.8106C2.95454 34.3722 3.03581 34.9245 3.23995 35.4216C3.35068 35.6925 3.49953 35.9505 3.6858 36.1871C4.06146 36.666 4.57488 37.0413 5.18415 37.246C5.30169 37.2856 5.42092 37.3181 5.54121 37.3436C6.54528 37.5578 7.54339 37.2759 8.27592 36.6603ZM37.5574 9.42489C45.2208 9.27768 51.2538 11.3395 55.9334 15.3983C59.3328 18.3468 62.1756 22.4864 64.3743 27.9537C62.699 27.541 60.9283 27.3387 59.0745 27.3387C55.1529 27.3387 51.6333 28.2458 48.7012 30.2201C45.4158 28.2154 41.8817 27.1617 38.1383 27.1617C34.3097 27.1617 30.6345 28.2632 27.1463 30.3308C23.7795 28.2129 19.9858 27.1617 15.8467 27.1617C14.3521 27.1617 12.922 27.3004 11.5729 27.5904C13.5499 22.5621 16.1655 18.6858 19.341 15.845C23.8789 11.7855 29.8582 9.57285 37.5574 9.42489Z" fill="currentColor"/><defs><linearGradient id="g" x1="37.9875" y1="3" x2="37.9875" y2="37.4147" gradientUnits="userSpaceOnUse"><stop offset="0.501458" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0.51"/></linearGradient></defs></svg></div><h4>umbrelOS</h4><p>A community app store. Uses Umbrel's Bitcoin node when present. <span class="go">How to install →</span></p></a>
       <a class="tile plat s3" href="#startos" style="--tint:#ff5a5f"><div class="viz marks"><svg class="logo" aria-hidden="true" viewBox="0 0 450 450" xmlns="http://www.w3.org/2000/svg"><circle cx="225" cy="225" r="225" fill="#fff"/><g transform="translate(225 225) scale(0.78) translate(-225 -225)"><path d="M86.556 368.287c-8.449 15.291 10.608 25.124 18.408 10.767 3.306-6.085 104.635-248.519 116.915-277.074L340.04 378.157c7.846 16.75 27.461 4.486 20.219-11.366L233.686 78.361c-6.14-13.108-18.891-13.108-24.559.468-.472.936-117.706 280.653-122.571 289.458Z" fill="#333"/><path d="M64.343 345.046c-23.137-29.322-37.522-64.483-41.523-101.495-4.002-37.013 2.54-74.396 18.883-107.911 16.344-33.515 41.835-61.82 73.583-81.707 31.748-19.886 68.482-30.557 106.038-30.804 37.555-.246 74.429 9.943 106.44 29.411 32.01 19.469 57.876 47.438 74.666 80.736 16.789 33.297 23.829 70.592 20.321 107.654-3.507 37.061-17.422 72.407-40.165 102.03l-.39-.294c22.688-29.55 36.569-64.81 40.068-101.782 3.499-36.971-3.524-74.175-20.272-107.391-16.749-33.217-42.552-61.118-74.485-80.539-31.932-19.42-68.716-29.585-106.18-29.34-37.464.246-74.109 10.891-105.78 30.73-31.67 19.837-57.099 48.074-73.403 81.507-16.303 33.433-22.829 70.726-18.837 107.648 3.992 36.922 18.341 71.997 41.422 101.248l-.386.299Zm68.384 55.543c28.193 13.805 58.965 21.193 90.411 20.931 31.445-.263 62.392-7.256 90.347-21.529v-.598c-27.887 14.238-58.983 21.38-90.352 21.641-31.368.262-62.282-7.272-90.406-21.043v.598Z" stroke-width="20" stroke-linejoin="round" stroke="#333"/></g></svg></div><h4>StartOS</h4><p>A signed <code>.s9pk</code> package to sideload. Uses StartOS's Bitcoin Core when present. <span class="go">How to install →</span></p></a>
       <a class="tile plat s3" href="#iso" style="--tint:#9fb0c0"><div class="viz marks"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2.6"/><path d="M12 5.2a6.8 6.8 0 0 1 6.8 6.8" stroke-linecap="round"/></svg></div><h4>Standalone ISO</h4><p>A bootable image for a PC or a Raspberry Pi 4 or 5. The data lives on a separate SSD. Proof of concept for now. <span class="go">How to use it →</span></p></a>
-      <a class="tile plat" href="#android" style="--tint:#3ddc84"><h4>Android app</h4><p>A Lightning wallet on your phone, connected to your node over Nostr Wallet Connect. Install it from Zapstore or as an APK. <span class="go">How to install →</span></p></a>
+      <a class="tile plat" href="#android" style="--tint:#3ddc84"><div class="viz marks"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M24 19H0a13.6 13.6 0 0 1 2.21-6.07A11.2 11.2 0 0 1 5.87 9.4l.41-.23-2.02-3.41a.51.51 0 0 1 .17-.7.5.5 0 0 1 .69.18l2.08 3.5a12.62 12.62 0 0 1 4.84-.9 12.2 12.2 0 0 1 4.75.9l2.07-3.5a.5.5 0 0 1 .7-.17.51.51 0 0 1 .16.7L17.7 9.19l.5.28a11.38 11.38 0 0 1 3.63 3.62A14.48 14.48 0 0 1 24 19zm-7.5-4.48a1 1 0 0 0 1 1 1 1 0 0 0 1-1 1 1 0 0 0-1-1 1 1 0 0 0-1 1zm-11 0a1 1 0 0 0 1 1 1 1 0 0 0 1-1 1 1 0 0 0-1-1 1 1 0 0 0-1 1z"/></svg></div><h4>Android app</h4><p>A Lightning wallet on your phone, connected to your node over Nostr Wallet Connect. Install it from Zapstore or as an APK. <span class="go">How to install →</span></p></a>
     </div>
   </div>
 </section>
@@ -721,6 +825,7 @@ docker compose up -d</code></pre>
     <h2>Get the Android app.</h2>
     <p class="intro">A wallet for your phone that holds no funds of its own: it spends from your Allod node, or any Nostr Wallet Connect wallet, within the budget you give the connection. It needs Android 8 or newer and is not on Google Play.</p>
 
+    <div class="android-grid">
     <ol class="steps">
       <li>
         <h3>Install with Zapstore</h3>
@@ -728,10 +833,10 @@ docker compose up -d</code></pre>
       </li>
       <li>
         <h3>Or install the APK directly</h3>
-        <p>Download <a href="https://blossom.primal.net/8c8b4c27e6279461aa4d35c0658412dab2fc0879bee83ff45d644a6f497cc29b.apk">allod-android-0.4.4.apk</a> on your phone, open it and allow your browser to install unknown apps. To check the file on a computer:</p>
+        <p>Download <a href="https://blossom.ditto.pub/cdec4f5edff68299a23918b7025b5738d17574b48765f54d9168571995d60407.apk">allod-android-0.4.6.apk</a> on your phone, open it and allow your browser to install unknown apps. To check the file on a computer:</p>
         <div class="cmd">
           <button class="copy" type="button">Copy</button>
-<pre><code>echo "8c8b4c27e6279461aa4d35c0658412dab2fc0879bee83ff45d644a6f497cc29b  allod-android-0.4.4.apk" | sha256sum -c</code></pre>
+<pre><code>echo "cdec4f5edff68299a23918b7025b5738d17574b48765f54d9168571995d60407  allod-android-0.4.6.apk" | sha256sum -c</code></pre>
         </div>
         <p>The SHA-256 of the signing certificate, for AppVerifier or <code>apksigner verify --print-certs</code>:</p>
         <div class="cmd">
@@ -745,6 +850,38 @@ docker compose up -d</code></pre>
         <p>In Allod, open <b>Connections → New connection</b>, then scan its QR code with the app or open its link on the phone.</p>
       </li>
     </ol>
+
+    <div class="phones" role="img" aria-label="The Android app: the home screen in the light theme with the balance, the Lightning address and Receive and Send buttons, and the transaction list in the dark theme.">
+      <div class="phone back" aria-hidden="true"><div class="screen">
+        <div class="sbar"><span>9:41</span><i></i></div>
+        <div class="appbar">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          <h5>Transactions</h5>
+        </div>
+        <ul class="txs">
+          <li class="in"><span class="dot">↓</span><p>Zap from a friend<small>2 min ago</small></p><span class="amt">+2,100</span></li>
+          <li><span class="dot">↑</span><p>Coffee<small>1 h ago</small></p><span class="amt">−4,500</span></li>
+          <li class="in"><span class="dot">↓</span><p>Podcast split<small>3 h ago</small></p><span class="amt">+840</span></li>
+          <li><span class="dot">↑</span><p>you@yourdomain.com<small>Yesterday</small></p><span class="amt">−21,000</span></li>
+          <li class="in"><span class="dot">↓</span><p>BOLT12 offer<small>Yesterday</small></p><span class="amt">+50,000</span></li>
+          <li><span class="dot">↑</span><p>Relay subscription<small>Mon</small></p><span class="amt">−1,000</span></li>
+          <li class="in"><span class="dot">↓</span><p>Top-up from Main<small>Sun</small></p><span class="amt">+100,000</span></li>
+        </ul>
+      </div></div>
+
+      <div class="phone front" aria-hidden="true"><div class="screen">
+        <div class="sbar"><span>9:41</span><i></i></div>
+        <div class="appbar">
+          <svg width="26" height="26" viewBox="0 0 1024 1024"><defs><radialGradient id="pt" cx="65%" cy="12%" r="105%"><stop offset="0" stop-color="#009F96"/><stop offset=".55" stop-color="#007B76"/><stop offset="1" stop-color="#004C49"/></radialGradient></defs><rect width="1024" height="1024" rx="285" fill="url(#pt)"/><circle cx="512" cy="237" r="91" fill="#FF9C0A"/><path fill="#F7F6F0" fill-rule="evenodd" d="M462 348H562L846 785H706L512 486L318 785H178Z"/><path fill="#F7F6F0" d="M450 645H574L581 785H443Z"/></svg>
+          <span class="wm">allod</span><span class="sp"></span>
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </div>
+        <div class="bal"><span class="glow"><svg class="ghost" viewBox="178 348 668 437"><path d="M462 348H562L846 785H706L512 486L318 785H178ZM450 645H574L581 785H443Z"/></svg><b>184,210</b><small>sats</small></span><em>you@yourdomain.com</em></div>
+        <div class="btns"><span class="rx">↓ Receive</span><span class="tx">↑ Send</span></div>
+      </div></div>
+    </div>
+    </div>
   </div>
 </section>
 
