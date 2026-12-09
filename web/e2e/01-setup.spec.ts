@@ -17,7 +17,7 @@ test("owner sets up a new node through the wizard", async ({ page, request }) =>
   await expect(page.getByText("Allod trusts the machine it runs on")).toBeVisible();
   await page.getByRole("button", { name: "Get started" }).click();
 
-  await page.getByRole("button", { name: /Browser extension/ }).click();
+  await page.getByRole("button", { name: "Use extension" }).click();
   await expect(page.getByText("Owner key connected")).toBeVisible();
   await page.getByRole("button", { name: "Continue" }).click();
 
@@ -25,7 +25,7 @@ test("owner sets up a new node through the wizard", async ({ page, request }) =>
   await expect(page.getByRole("heading", { name: "Write down your recovery phrase" })).toBeVisible();
   await page.getByRole("button", { name: "Show words" }).click();
   const words = (await page.locator("ol li").allInnerTexts()).map((t) => t.split(/\s+/).pop()!.trim());
-  expect(words).toHaveLength(24);
+  expect(words).toHaveLength(12);
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Continue" }).click();
 
@@ -36,9 +36,17 @@ test("owner sets up a new node through the wizard", async ({ page, request }) =>
   }
   await page.getByRole("button", { name: "Confirm backup" }).click();
 
-  // Regtest has no fast sync, so the wizard goes straight to the end; USD is the default
-  // display currency (changed later in Settings).
-  await expect(page.getByRole("heading", { name: "Your node is set up" })).toBeVisible();
+  // The stack's bitcoind may still be in initial block download (no blocks mined before
+  // setup): the wizard then offers fast sync, which regtest has no snapshot for. Full
+  // validation, then the end; USD is the default display currency (changed in Settings).
+  const initialSync = page.getByRole("heading", { name: "Initial sync" });
+  const done = page.getByRole("heading", { name: "Your node is set up" });
+  await expect(initialSync.or(done)).toBeVisible();
+  if (await initialSync.isVisible()) {
+    await page.getByRole("button", { name: /Full validation/ }).click();
+    await page.getByRole("button", { name: "Continue" }).click();
+  }
+  await expect(done).toBeVisible();
   // ldk-server receives the phrase, starts, and Allod provisions its own macaroon.
   await expect(page.getByText(/running at \d+/)).toBeVisible({ timeout: 180_000 });
   await page.getByRole("button", { name: "Go to Allod" }).click();

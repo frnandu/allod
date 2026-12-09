@@ -98,7 +98,9 @@ fi
 # listen: loopback (private: nobody can connect), internal (Tor and gateway only, the
 # host port stays closed), all (also the host port). With "listen" its addresses replace
 # LDK_ANNOUNCE; an older file without it adds them in front. A change restarts
-# ldk-server (watch_settings).
+# ldk-server (watch_settings). LDK_PRIVATE_LISTEN replaces the loopback listener of a
+# private node: the regtest stack sets the internal one, so Bob and Carol, which run next
+# to it, can still open channels to it (development only).
 ANNOUNCE_REQUEST=$HANDOFF/lightning-announce.json
 announce_request_sum=$(cksum 2>/dev/null <"$ANNOUNCE_REQUEST" || true)
 ANNOUNCE=${LDK_ANNOUNCE:-}
@@ -120,7 +122,7 @@ if [ -s "$ANNOUNCE_REQUEST" ]; then
     loopback|internal|all)
       ANNOUNCE=$from_allod
       case "$listen_mode" in
-        loopback) LISTEN="127.0.0.1:${INTERNAL_LISTEN##*:}" ;;
+        loopback) LISTEN=${LDK_PRIVATE_LISTEN:-127.0.0.1:${INTERNAL_LISTEN##*:}} ;;
         internal) LISTEN=$INTERNAL_LISTEN ;;
       esac
       log "connectivity from Allod settings: listen $listen_mode, announce ${ANNOUNCE:-nothing}"
@@ -138,29 +140,38 @@ LSPS2_ACTIVE=$HANDOFF/lsps2.active.json
 lsps2_sig() { stat -c '%s %Y' "$LSPS2_REQUEST" 2>/dev/null; cksum 2>/dev/null <"$LSPS2_REQUEST" || true; }
 lsps2_request_sum=$(lsps2_sig)
 
-# A new choice in Allod (chain source, announced addresses, LSP) stops this script or
-# ldk-server ($$ is ldk-server after the exec at the end); the container's restart policy
-# starts it again with the new settings. Started before the waits below, so a node stuck
-# waiting for an unreachable or syncing bitcoind can be pointed elsewhere.
+# A new choice in Allod (chain source, announced addresses, LSP) stops this script and
+# ldk-server, and the container exits with RESTART_EXIT so the restart policy starts it
+# again with the new settings. Not 0: a node that shuts down cleanly exits 0, which
+# `restart: on-failure` (umbrelOS) would leave stopped. Started before the waits below, so
+# a node stuck waiting for an unreachable or syncing bitcoind can be pointed elsewhere.
+RESTART_EXIT=75
+RESTART_MARK=/tmp/ldk-restart-requested
+rm -f "$RESTART_MARK"
+request_restart() {
+  log "$1 changed in Allod settings; restarting ldk-server"
+  : >"$RESTART_MARK"
+  kill -TERM $$
+}
 watch_settings() {
   while sleep 5; do
     if [ "$(cksum 2>/dev/null <"$CHAIN_REQUEST" || true)" != "$chain_request_sum" ]; then
-      log "chain source changed in Allod settings; restarting ldk-server"
-      kill -TERM $$
+      request_restart "chain source"
       return
     fi
     if [ "$(cksum 2>/dev/null <"$ANNOUNCE_REQUEST" || true)" != "$announce_request_sum" ]; then
-      log "connectivity changed in Allod settings; restarting ldk-server"
-      kill -TERM $$
+      request_restart "connectivity"
       return
     fi
     if [ "$(lsps2_sig)" != "$lsps2_request_sum" ]; then
-      log "LSPS2 LSP changed in Allod settings; restarting ldk-server"
-      kill -TERM $$
+      request_restart "LSPS2 LSP"
       return
     fi
   done
 }
+# Until ldk-server runs, a TERM ends this script at once (still a restart when asked).
+trap 'if [ -e "$RESTART_MARK" ]; then exit "$RESTART_EXIT"; fi; exit 143' TERM
+trap 'exit 130' INT
 watch_settings &
 
 n=0
@@ -334,11 +345,29 @@ rgs_ready() {
   code=$(curl -sS -o /dev/null -w '%{http_code}' -I --max-time 5 "$RGS_URL" 2>/dev/null) || return 1
   [ "$code" != 000 ] && [ "$code" != 503 ]
 }
+# The local sidecar's /status (next to /snapshot) tells when it cannot get ready soon: its
+# funding check waits for a bitcoind still in initial block download, or its last scan
+# failed (it retries, but slowly). Waiting out RGS_WAIT then only delays the node, on every restart. Prints why;
+# other servers have no such page and are simply waited for.
+rgs_blocked() {
+  local status
+  status=$(curl -fsS --max-time 5 "${RGS_URL%/*}/status" 2>/dev/null) || return 1
+  jq -er 'if .verify.waiting_for_chain != null then
+            "its bitcoind is still syncing (funding check waits for it)"
+          elif .verify.last_error != null then
+            "its funding check failed: \(.verify.last_error)"
+          else empty end' <<<"$status" 2>/dev/null
+}
 if [ "$GOSSIP" = rgs ]; then
   waited=0
   until rgs_ready; do
     if [ "$waited" -ge "$RGS_WAIT" ]; then
       log "RGS server not ready at $RGS_URL after ${RGS_WAIT}s; falling back to p2p gossip"
+      GOSSIP=p2p
+      break
+    fi
+    if why=$(rgs_blocked); then
+      log "RGS server at $RGS_URL cannot get ready soon: $why; falling back to p2p gossip"
       GOSSIP=p2p
       break
     fi
@@ -536,8 +565,24 @@ seed_peers() {
 }
 seed_peers &
 
+# ldk-server runs as a child, not through exec: this script must outlive it to tell a
+# restart Allod asked for (RESTART_EXIT) from a stop (docker stop: 0 after a clean shutdown).
+run=(/usr/local/bin/ldk-server "$DATA/config.toml" "${extra_args[@]}")
 if [ -n "${LITESTREAM_REPLICA_URL:-}" ]; then
-  exec /usr/local/bin/ldk-restore-fence.sh \
-    /usr/local/bin/ldk-server "$DATA/config.toml" "${extra_args[@]}"
+  run=(/usr/local/bin/ldk-restore-fence.sh "${run[@]}")
 fi
-exec /usr/local/bin/ldk-server "$DATA/config.toml" "${extra_args[@]}"
+"${run[@]}" &
+node_pid=$!
+stop_node() { # signal -> waits for ldk-server's shutdown, then exits
+  kill "-$1" "$node_pid" 2>/dev/null || true
+  local rc=0
+  wait "$node_pid" 2>/dev/null || rc=$?
+  if [ -e "$RESTART_MARK" ]; then exit "$RESTART_EXIT"; fi
+  exit "$rc"
+}
+trap 'stop_node TERM' TERM
+trap 'stop_node INT' INT
+rc=0
+wait "$node_pid" || rc=$?
+if [ -e "$RESTART_MARK" ]; then exit "$RESTART_EXIT"; fi
+exit "$rc"

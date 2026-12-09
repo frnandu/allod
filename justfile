@@ -136,6 +136,9 @@ down:
 reset:
     #!/usr/bin/env bash
     set -euo pipefail
+    # The stack's own Allod publishes the same port: stop it first, so only a host
+    # `just run` still holds it.
+    {{compose}} stop allod >/dev/null 2>&1 || true
     if (ss -ltn 2>/dev/null || netstat -ltn) | grep -q '127\.0\.0\.1:18029'; then
       echo "Allod is still listening on 127.0.0.1:18029: stop 'just run' before 'just reset'." >&2
       exit 1

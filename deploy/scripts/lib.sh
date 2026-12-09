@@ -24,7 +24,7 @@ ldk_host() {
 ldk() (
   local name=$1; shift
   local dir=/dev-secrets/$name
-  local cli_home
+  # Not `local`: the EXIT trap runs after the function's locals are gone (set -u).
   cli_home=$(mktemp -d)
   trap 'rm -rf "$cli_home"' EXIT
   mkdir -p "$cli_home/.ldk-server/bitcoin/macaroons"

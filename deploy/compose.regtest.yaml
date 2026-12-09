@@ -70,6 +70,9 @@ services:
       LDK_LSPS2_LSP_TOKEN: ""
       LDK_CREDENTIALS_DIRS: /handoff /dev-secrets/alice
       LDK_CREDENTIALS_MODE: "0444"
+      # Allod's default connectivity is private (loopback only); Bob and Carol still need
+      # to reach Alice inside the stack to open the channel ring.
+      LDK_PRIVATE_LISTEN: 0.0.0.0:9735
     ports: !override
       - "127.0.0.1:3536:3536"
     volumes:
