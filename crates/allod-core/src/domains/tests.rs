@@ -2636,6 +2636,8 @@ struct ShcMock {
     hold_credit: bool,
     /// What a credit invoice asks, in msat (0: 7.32 USD at 100,000 USD/BTC).
     topup_msat: u64,
+    /// Catalog requests.
+    catalogs: usize,
     invoice_paid: bool,
     /// Renewal invoices made, and the renewal invoice paid.
     renewals: usize,
@@ -2691,6 +2693,7 @@ async fn shc_mock() -> (Arc<Mutex<ShcMock>>, String) {
             "/ordering/catalog",
             get(|State(m): State<S>, h: HeaderMap| async move {
                 assert!(basic(&m, &h));
+                m.lock().unwrap().catalogs += 1;
                 Json(json!({"data": {"items": [
                     {"package_id": 9, "name": "Kansas Starter", "cpu": 1, "memory_mb": 4096, "disk_gb": 8,
                      "ipv4": 1, "template": "debian13-cloud", "image": {"default_user": "debian"},
@@ -2855,6 +2858,9 @@ async fn an_shc_gateway_is_bought_through_account_credit_and_set_up() {
     assert_eq!(month["price"], json!({"amount": 732, "currency": "USD"}));
     assert_eq!(month["total_sats"], 7_320);
     assert_eq!(q["plans"].as_array().unwrap().len(), 2, "month and year");
+    // Asked once an hour: opening the dialog again uses the same list.
+    assert_eq!(t.svc.shc_quote().await.unwrap()["plans"], q["plans"]);
+    assert_eq!(m.lock().unwrap().catalogs, 1);
 
     // Over the cap: nothing is ordered.
     let e = t.svc.shc_buy(None, "month", 5_000, true, Some(8_000), None).await.unwrap_err();

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { CaretRight, CloudArrowUp, DownloadSimple, HardDrives, Plus, Spinner, Trash } from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
+import useSWR, { mutate as mutateKey } from "swr";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -104,80 +105,80 @@ function planText(g: GatewayEntry, p: Progress): string {
   return `${p.plan.image}, ${p.plan.region}`;
 }
 
-/** The invoice Main cannot pay (or the owner paid elsewhere), to pay from another wallet. */
-function waitingInvoice(p: Progress): { invoice: string; sats: number; paid: boolean } | null {
+/** Main is short, or the owner pays from another wallet: the invoice for that (once there is one). */
+function waitingInvoice(p: Progress): { invoice: string | null; sats: number; elsewhere: boolean } | null {
   if (!p.needs_funds && !p.pay_externally) return null;
+  if (p.step !== "pay" && p.step !== "renew") return null;
   const x = p.topup ?? p.payment;
-  if (!x?.invoice || x.tx) return null;
-  return { invoice: x.invoice, sats: "sats" in x ? x.sats : x.amount_sats, paid: !!p.pay_externally };
+  if (x?.tx) return null;
+  return {
+    invoice: x?.invoice ?? null,
+    sats: x ? ("sats" in x ? x.sats : x.amount_sats) : 0,
+    elsewhere: !!p.pay_externally,
+  };
 }
 
 const linkButton = "text-sm text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent";
 
 /**
- * Main is short: the provider's invoice as a QR code, to pay from another wallet. Once
- * the owner says it is paid, Main pays none of it and Allod waits for the provider.
+ * Main is short: the owner adds funds, or says they will pay from another wallet. Then
+ * Main pays none of it, and the provider's invoice shows as a QR code until it is paid.
  */
 function PayElsewhere({
   invoice,
   sats,
-  paid,
+  elsewhere,
   provider,
-  onPaid,
+  onElsewhere,
 }: {
-  invoice: string;
+  invoice: string | null;
   sats: number;
-  paid: boolean;
+  elsewhere: boolean;
   provider: string;
-  onPaid: (paid: boolean) => void;
+  onElsewhere: (on: boolean) => void;
 }) {
-  const [showAgain, setShowAgain] = useState(false);
-  const qr = (
-    <div className="flex flex-col items-center gap-2">
-      <a href={`lightning:${invoice}`} aria-label="Open the invoice in a wallet">
-        <QRCodeSVG value={invoice.toUpperCase()} size={220} level="L" marginSize={2} className="h-auto w-full max-w-[220px] rounded-lg bg-white" />
-      </a>
-      <div className="flex gap-2">
-        <CopyButton value={invoice} label="Copy invoice" />
-        <a href={`lightning:${invoice}`} className="inline-flex h-8 items-center rounded-full px-3 text-sm text-accent">
-          Open in wallet
-        </a>
-      </div>
-    </div>
-  );
-  if (paid) {
+  if (!elsewhere) {
     return (
-      <div className="space-y-2 rounded-lg border border-line p-3">
-        <p className="flex items-center gap-2">
-          <Spinner size={14} className="animate-spin" /> Paid from another wallet. Waiting for {provider} to confirm it…
+      <div className="space-y-2 rounded-lg border border-warn/60 p-3">
+        <p>
+          <span className="font-medium">Main does not have enough to pay {sats.toLocaleString()} sats.</span>{" "}
+          <span className="text-muted">Add funds to Main and Allod pays it by itself.</span>
         </p>
-        <p className="flex flex-wrap gap-x-4 gap-y-1">
-          <button type="button" className={linkButton} onClick={() => setShowAgain((v) => !v)}>
-            {showAgain ? "Hide the invoice" : "Show the invoice again"}
-          </button>
-          <button type="button" className={linkButton} onClick={() => onPaid(false)}>
-            Not paid? Let Allod pay it from Main
-          </button>
-        </p>
-        {showAgain && qr}
+        <button type="button" className={linkButton} onClick={() => onElsewhere(true)}>
+          I will pay it from another wallet
+        </button>
       </div>
     );
   }
   return (
-    <div className="space-y-3 rounded-lg border border-warn/60 p-3">
+    <div className="space-y-3 rounded-lg border border-line p-3">
       <p>
-        <span className="font-medium">Main does not have enough to pay {sats.toLocaleString()} sats.</span>{" "}
-        <span className="text-muted">
-          Pay this invoice from another wallet, or add funds to Main: Allod pays it by itself then.
-        </span>
+        <span className="font-medium">Pay {sats ? `${sats.toLocaleString()} sats ` : ""}from another wallet.</span>{" "}
+        <span className="text-muted">Main pays none of it; {provider} confirms the payment here.</span>
       </p>
-      {qr}
-      <p className="flex items-center justify-center gap-2 text-xs text-muted">
-        <Spinner size={12} className="animate-spin" /> Waiting for the payment…
-      </p>
+      {invoice ? (
+        <div className="flex flex-col items-center gap-2">
+          <a href={`lightning:${invoice}`} aria-label="Open the invoice in a wallet">
+            <QRCodeSVG value={invoice.toUpperCase()} size={220} level="L" marginSize={2} className="h-auto w-full max-w-[220px] rounded-lg bg-white" />
+          </a>
+          <div className="flex gap-2">
+            <CopyButton value={invoice} label="Copy invoice" />
+            <a href={`lightning:${invoice}`} className="inline-flex h-8 items-center rounded-full px-3 text-sm text-accent">
+              Open in wallet
+            </a>
+          </div>
+          <p className="flex items-center gap-2 text-xs text-muted">
+            <Spinner size={12} className="animate-spin" /> Waiting for the payment…
+          </p>
+        </div>
+      ) : (
+        <p className="flex items-center gap-2 text-muted">
+          <Spinner size={14} className="animate-spin" /> Getting an invoice from {provider}…
+        </p>
+      )}
       <p className="text-center">
-        <button type="button" className={linkButton} onClick={() => onPaid(true)}>
-          I paid it from another wallet
+        <button type="button" className={linkButton} onClick={() => onElsewhere(false)}>
+          Let Allod pay it from Main instead
         </button>
       </p>
     </div>
@@ -293,9 +294,9 @@ export function GatewaySettings() {
                       return (
                         w && (
                           <span className="block text-xs text-warn">
-                            {w.paid
-                              ? `Paid from another wallet; waiting for ${PROVIDER[g.provider]} to confirm it.`
-                              : `Waiting for ${w.sats.toLocaleString()} sats: Main is short. Open it to pay from another wallet.`}
+                            {w.elsewhere
+                              ? "Waiting for a payment from another wallet. Open it for the invoice."
+                              : `Waiting for ${w.sats.toLocaleString()} sats: Main is short.`}
                           </span>
                         )
                       );
@@ -512,6 +513,8 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
               auto_renew: autoRenew,
             }),
           );
+          // The account's credit may have changed: asked again next time.
+          void mutateKey(SHC_QUOTE_KEY, undefined, { revalidate: false });
         } catch (err) {
           setError(message(err));
         } finally {
@@ -568,6 +571,8 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
 }
 
 // ------------------------------------------------------------------ Sovereign Hybrid Compute
+
+const SHC_QUOTE_KEY = "/api/gateways/shc/quote";
 
 const TERM_LABEL: Record<ShcTerm, string> = { day: "Daily", week: "Weekly", month: "Monthly", year: "Yearly" };
 
@@ -641,6 +646,7 @@ function ShcProvider({ account, onChange }: { account?: ShcAccount; onChange: (v
                   setError(null);
                   try {
                     onChange(await api.shcForgetAccount());
+                    void mutateKey(SHC_QUOTE_KEY, undefined, { revalidate: false });
                   } catch (e) {
                     setError(message(e));
                   }
@@ -768,23 +774,19 @@ function ShcAccountForm({
 }
 
 function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domains) => void }) {
-  const [quote, setQuote] = useState<ShcQuote | null>(null);
-  const [quoteError, setQuoteError] = useState<string | null>(null);
-  const [term, setTerm] = useState<ShcTerm>("month");
+  // Kept for an hour (Allod keeps SHC's answer as long): reopening the dialog is instant.
+  const { data: quote, error: quoteFailure } = useSWR<ShcQuote>(SHC_QUOTE_KEY, () => api.shcQuote(), {
+    dedupingInterval: 3_600_000,
+    revalidateOnFocus: false,
+  });
+  const quoteError = quoteFailure ? message(quoteFailure) : null;
+  const [picked, setTerm] = useState<ShcTerm>("month");
+  const term = quote && !quote.plans.some((p) => p.term === picked) ? (quote.plans[0]?.term ?? picked) : picked;
   // The cap, in USD, converted to sats when SHC's invoice arrives. Empty: from the price.
   const [cap, setCap] = useState("");
   const [autoRenew, setAutoRenew] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    api
-      .shcQuote()
-      .then((q) => {
-        setQuote(q);
-        if (!q.plans.some((p) => p.term === "month") && q.plans[0]) setTerm(q.plans[0].term);
-      })
-      .catch((e) => setQuoteError(message(e)));
-  }, []);
   const chosen = quote?.plans.find((p) => p.term === term) ?? null;
   // A quarter above the price by default, in whole dollars: room for the rate to move.
   const suggested = chosen ? String(Math.ceil((chosen.price.amount * 1.25) / 100)) : "";
@@ -1036,9 +1038,9 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
                   <PayElsewhere
                     invoice={w.invoice}
                     sats={w.sats}
-                    paid={w.paid}
+                    elsewhere={w.elsewhere}
                     provider={PROVIDER[g.provider]}
-                    onPaid={(paid) => void run(() => api.payExternally(g.id, paid))}
+                    onElsewhere={(on) => void run(() => api.payExternally(g.id, on))}
                   />
                 )
               );

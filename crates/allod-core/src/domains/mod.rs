@@ -209,6 +209,8 @@ pub struct DomainService {
     fiat: OnceCell<Arc<crate::FiatService>>,
     /// LSPS2 fee menus asked of each LSP, until shortly before they expire.
     lsps2_offers: lsps2::OfferCache,
+    /// SHC's catalog and the account's credit, as last asked (for an hour).
+    shc_quote_cache: shc::QuoteCache,
 }
 
 pub(crate) fn now() -> i64 {
@@ -308,6 +310,7 @@ impl DomainService {
             test_mail: Mutex::new(None),
             fiat: OnceCell::new(),
             lsps2_offers: Default::default(),
+            shc_quote_cache: Default::default(),
         });
         svc.migrate_legacy().await?;
         svc.ensure_env_domain().await?;

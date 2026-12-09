@@ -2629,14 +2629,13 @@ describe("accounts", () => {
     expect(await screen.findByText(/Waiting for 1,464,000 sats: Main is short/)).toBeTruthy();
     fireEvent.click(screen.getByText("Kansas"));
     expect(await screen.findByText("Main does not have enough to pay 1,464,000 sats.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy invoice" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open in wallet" }).getAttribute("href")).toBe(`lightning:${invoice}`);
-    // Paid elsewhere: Main must not pay it; the owner can take that back.
-    fireEvent.click(screen.getByRole("button", { name: "I paid it from another wallet" }));
-    await waitFor(() => expect(marked).toEqual([true]));
-    expect(await screen.findByText(/Waiting for Sovereign Hybrid Compute to confirm it/)).toBeTruthy();
+    // No invoice until the owner says they pay from another wallet: then Main pays none of it.
     expect(screen.queryByRole("button", { name: "Copy invoice" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Not paid? Let Allod pay it from Main" }));
+    fireEvent.click(screen.getByRole("button", { name: "I will pay it from another wallet" }));
+    await waitFor(() => expect(marked).toEqual([true]));
+    expect(await screen.findByRole("button", { name: "Copy invoice" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open in wallet" }).getAttribute("href")).toBe(`lightning:${invoice}`);
+    fireEvent.click(screen.getByRole("button", { name: "Let Allod pay it from Main instead" }));
     await waitFor(() => expect(marked).toEqual([true, false]));
   });
 

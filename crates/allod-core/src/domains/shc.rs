@@ -39,8 +39,13 @@ pub const TERMS_URL: &str = "https://blesta.sovereignhybridcompute.com/tos";
 const ACCOUNT_SECRET: &str = "shc_account";
 /// The billing terms Allod offers, shortest first.
 pub const TERMS: [&str; 4] = ["day", "week", "month", "year"];
+/// How long SHC's catalog and the account's credit are reused for the price list.
+const QUOTE_CACHE_SECS: i64 = 3600;
 /// SHC said its REST API is going away: warned once per run.
 static SUNSET_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// SHC's catalog and the account's credit (USD cents), and when they were asked.
+pub(super) type QuoteCache = std::sync::Mutex<Option<(i64, Value, Option<u64>)>>;
 
 #[derive(Debug, Clone)]
 pub struct Shc {
@@ -526,6 +531,7 @@ impl DomainService {
         };
         self.secrets.write(ACCOUNT_SECRET, &serde_json::to_string(&account).unwrap_or_default())?;
         tracing::info!(%email, "SHC: account registered");
+        self.shc_forget_quote();
         Ok(())
     }
 
@@ -582,6 +588,7 @@ impl DomainService {
             ..account
         };
         self.secrets.write(ACCOUNT_SECRET, &serde_json::to_string(&account).unwrap_or_default())?;
+        self.shc_forget_quote();
         Ok(())
     }
 
@@ -593,6 +600,7 @@ impl DomainService {
             ));
         }
         self.secrets.remove(ACCOUNT_SECRET)?;
+        self.shc_forget_quote();
         Ok(())
     }
 
@@ -605,8 +613,26 @@ impl DomainService {
     /// What a gateway at SHC costs now, for each term it is sold for.
     pub async fn shc_quote(&self) -> Result<Value, DomainError> {
         let account = self.shc_require_account()?;
-        let catalog =
-            self.shc.catalog(&account).await.map_err(|e| DomainError::Upstream(e.into()))?;
+        let cached = self
+            .shc_quote_cache
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|(at, _, _)| now() - at < QUOTE_CACHE_SECS);
+        let (catalog, credit) = match cached {
+            Some((_, catalog, credit)) => (catalog, credit),
+            None => {
+                let catalog = self
+                    .shc
+                    .catalog(&account)
+                    .await
+                    .map_err(|e| DomainError::Upstream(e.into()))?;
+                let credit =
+                    self.shc.get(&account, "/account/balance").await.ok().map(|b| credit_cents(&b));
+                *self.shc_quote_cache.lock().unwrap() = Some((now(), catalog.clone(), credit));
+                (catalog, credit)
+            }
+        };
         let mut plans = Vec::new();
         for term in TERMS {
             if let Some(plan) = pick_plan(&catalog, term) {
@@ -624,9 +650,12 @@ impl DomainService {
                 "SHC sells no Debian or Ubuntu server right now".into(),
             ));
         }
-        let credit =
-            self.shc.get(&account, "/account/balance").await.ok().map(|b| credit_cents(&b));
         Ok(json!({"plans": plans, "credit": credit, "account": self.shc_view()}))
+    }
+
+    /// The price list is asked again next time (the account or its credit changed).
+    fn shc_forget_quote(&self) {
+        *self.shc_quote_cache.lock().unwrap() = None;
     }
 
     /// Starts buying a gateway at SHC for `term`, paying at most `max_sats` (or `cap`) for
@@ -688,6 +717,7 @@ impl DomainService {
         .bind(id)
         .execute(&self.pool)
         .await?;
+        self.shc_forget_quote();
         self.trigger();
         Ok(id)
     }
@@ -857,6 +887,7 @@ impl DomainService {
         match inv["invoice_status"].as_str() {
             Some("paid") => {
                 tracing::info!(invoice = invoice_id, "SHC: invoice paid");
+                self.shc_forget_quote();
                 p.topup = None;
                 p.needs_funds = false;
                 p.pay_externally = false;
@@ -951,6 +982,7 @@ impl DomainService {
                 .await?;
             if r["status"] == "paid" {
                 tracing::info!(invoice = invoice_id, credit = %r["applied_credit"], "SHC: invoice paid from account credit");
+                self.shc_forget_quote();
                 p.topup = None;
                 p.needs_funds = false;
                 p.pay_externally = false;
