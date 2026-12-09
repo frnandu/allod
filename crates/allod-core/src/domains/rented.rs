@@ -11,7 +11,7 @@ use std::future::Future;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 
-use super::{lnvps, now, ssh, store, DomainError, DomainService, Gateway};
+use super::{lnvps, now, shc, ssh, store, DomainError, DomainService, Gateway};
 use crate::wallet::{PayRequest, Tx, WalletError};
 
 /// The SSH key Allod logs in to its gateways with.
@@ -75,7 +75,7 @@ pub(super) enum Sent {
     /// Never started (or started but lost before Lightning saw it).
     No,
     /// In flight or settled; the provider records it shortly.
-    Yes(Tx),
+    Yes(Box<Tx>),
     /// Failed for good: the invoice may be replaced.
     Failed(String),
 }
@@ -89,6 +89,7 @@ impl DomainService {
         for g in gateways {
             active |= match g.provider.as_str() {
                 lnvps::PROVIDER => self.upkeep_one::<lnvps::Progress>(&g).await,
+                shc::PROVIDER => self.upkeep_one::<shc::Progress>(&g).await,
                 _ => false,
             };
         }
@@ -169,6 +170,7 @@ impl DomainService {
         let g = store::gateway(&self.pool, id).await?.ok_or_else(|| super::not_found("gateway"))?;
         let data = match g.provider.as_str() {
             lnvps::PROVIDER => with_cap::<lnvps::Progress>(&g, cap),
+            shc::PROVIDER => with_cap::<shc::Progress>(&g, cap),
             _ => {
                 return Err(DomainError::BadRequest(
                     "only gateways Allod rents are paid by Allod".into(),
@@ -312,7 +314,7 @@ impl DomainService {
             Some(t) if t.state == "FAILED" => {
                 Sent::Failed(t.failure_reason.unwrap_or_else(|| "payment failed".into()))
             }
-            Some(t) => Sent::Yes(t),
+            Some(t) => Sent::Yes(Box::new(t)),
             None => Sent::No,
         })
     }

@@ -162,6 +162,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/gateways", post(routes::domains::add_gateway))
         .route("/api/gateways/lnvps/quote", get(routes::domains::lnvps_quote))
         .route("/api/gateways/lnvps/email", put(routes::domains::lnvps_email))
+        .route("/api/gateways/shc/quote", get(routes::domains::shc_quote))
+        .route(
+            "/api/gateways/shc/account",
+            post(routes::domains::shc_create_account)
+                .put(routes::domains::shc_connect_account)
+                .delete(routes::domains::shc_forget_account),
+        )
         .route(
             "/api/gateways/{id}",
             patch(routes::domains::update_gateway).delete(routes::domains::remove_gateway),

@@ -449,6 +449,7 @@ async fn domain_service(
             env_announce: config.announce_addresses.clone(),
             ip_echo_urls: Vec::new(),
             lnvps_url: config.lnvps_url.clone(),
+            shc_url: config.shc_url.clone(),
             dns_resolver: Some(config.dns_resolver),
             env_lsps2: config.lsps2_lsp.clone(),
         },

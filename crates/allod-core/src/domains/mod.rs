@@ -25,6 +25,7 @@ mod njalla_buy;
 mod njalla_signup;
 pub mod prism;
 pub mod rented;
+pub mod shc;
 pub mod ssh;
 mod store;
 mod sync;
@@ -127,6 +128,8 @@ pub struct DomainConfig {
     pub ip_echo_urls: Vec<String>,
     /// LNVPS API base URL; `None`: `https://api.lnvps.net`.
     pub lnvps_url: Option<String>,
+    /// Sovereign Hybrid Compute user API base URL; `None`: [`shc::DEFAULT_URL`].
+    pub shc_url: Option<String>,
     /// The DNSSEC resolver (`ALLOD_DNS_RESOLVER`): asked for DS records, since the system
     /// stub may drop them.
     pub dns_resolver: Option<std::net::SocketAddr>,
@@ -173,6 +176,7 @@ pub struct DomainService {
     njalla: njalla::Njalla,
     desec: desec::Desec,
     lnvps: lnvps::Lnvps,
+    shc: shc::Shc,
     cfg: DomainConfig,
     wallet: Arc<OnceCell<Arc<Wallet>>>,
     apps: Arc<OnceCell<Arc<AppService>>>,
@@ -281,6 +285,7 @@ impl DomainService {
             njalla: njalla::Njalla::new(cfg.njalla_url.as_deref().unwrap_or(njalla::DEFAULT_URL)),
             desec: desec::Desec::new(cfg.desec_url.as_deref().unwrap_or(desec::DEFAULT_URL)),
             lnvps: lnvps::Lnvps::new(cfg.lnvps_url.as_deref().unwrap_or(lnvps::DEFAULT_URL)),
+            shc: shc::Shc::new(cfg.shc_url.as_deref().unwrap_or(shc::DEFAULT_URL)),
             pool,
             db,
             secrets,
@@ -1013,6 +1018,7 @@ impl DomainService {
             "gateways": gateways_json,
             "tunnel": self.cfg.tunnel_dir.is_some(),
             "lnvps": lnvps,
+            "shc": self.shc_view(),
             "desec_signup": desec_signup,
             "njalla_signup": njalla_signup,
             "njalla_purchase": njalla_purchase,

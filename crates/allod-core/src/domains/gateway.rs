@@ -192,6 +192,7 @@ fn check_mode(mode: &str) -> Result<(), DomainError> {
 
 /// The JSON a gateway is shown as.
 pub fn view(g: &Gateway, tunnel: Option<&Tunnel>, domains: &[Domain]) -> Value {
+    let progress = g.provider_data.as_deref().and_then(|d| serde_json::from_str::<Value>(d).ok());
     json!({
         "id": g.id,
         "label": g.label,
@@ -212,7 +213,10 @@ pub fn view(g: &Gateway, tunnel: Option<&Tunnel>, domains: &[Domain]) -> Value {
         "created_at": g.created_at,
         "domains": domains.iter().filter(|d| d.gateway_id == Some(g.id))
             .map(|d| d.name.clone()).collect::<Vec<_>>(),
-        "lnvps": g.provider_data.as_deref().and_then(|d| serde_json::from_str::<Value>(d).ok()),
+        // The purchase's progress at the provider Allod rents it from (any but `manual`);
+        // `lnvps` is the older name of the same field.
+        "progress": progress,
+        "lnvps": (g.provider == super::lnvps::PROVIDER).then_some(progress.clone()).flatten(),
     })
 }
 
