@@ -2627,6 +2627,10 @@ describe("accounts", () => {
     });
     renderAt("/settings/gateways");
     expect(await screen.findByText(/Waiting for 1,464,000 sats: Main is short/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sovereign Hybrid Compute" }).getAttribute("href")).toBe(
+      "https://blesta.sovereignhybridcompute.com/",
+    );
+    expect(screen.getByRole("link", { name: "LNVPS" }).getAttribute("href")).toBe("https://lnvps.net");
     fireEvent.click(screen.getByText("Kansas"));
     expect(await screen.findByText("Main does not have enough to pay 1,464,000 sats.")).toBeTruthy();
     // No invoice until the owner says they pay from another wallet: then Main pays none of it.

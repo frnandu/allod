@@ -65,6 +65,22 @@ function clock(secs: number): string {
 type Progress = RentedProgress;
 type Step = "order" | "pay" | "provision" | "setup" | "done";
 
+/** The rented providers' own websites. */
+const PROVIDER_SITE = { lnvps: "https://lnvps.net", shc: "https://blesta.sovereignhybridcompute.com/" } as const;
+
+function ProviderLink({ provider, children }: { provider: keyof typeof PROVIDER_SITE; children: ReactNode }) {
+  return (
+    <a
+      href={PROVIDER_SITE[provider]}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="underline decoration-line underline-offset-2 hover:decoration-current"
+    >
+      {children}
+    </a>
+  );
+}
+
 const PROVIDER: Record<GatewayProvider, string> = {
   manual: "Your server",
   lnvps: "LNVPS",
@@ -323,7 +339,7 @@ export function GatewaySettings() {
           <CardContent className="space-y-3 pt-6 text-sm">
             <div>
               <p className="flex items-center gap-2 font-medium">
-                <CloudArrowUp size={16} weight="duotone" /> LNVPS <Badge>paid in sats</Badge>
+                <CloudArrowUp size={16} weight="duotone" /> <ProviderLink provider="lnvps">LNVPS</ProviderLink> <Badge>paid in sats</Badge>
               </p>
               <p className="text-muted">
                 Allod signs in with its own Nostr key, buys the smallest monthly server, pays it from Main, sets it up over
@@ -622,7 +638,8 @@ function ShcProvider({ account, onChange }: { account?: ShcAccount; onChange: (v
   return (
     <div>
       <p className="flex items-center gap-2 font-medium">
-        <CloudArrowUp size={16} weight="duotone" /> Sovereign Hybrid Compute <Badge>paid in sats</Badge>
+        <CloudArrowUp size={16} weight="duotone" />{" "}
+        <ProviderLink provider="shc">Sovereign Hybrid Compute</ProviderLink> <Badge>paid in sats</Badge>
       </p>
       <p className="text-muted">
         KVM servers in Kansas and Texas, billed in US dollars by the day, week, month or year. Allod buys account credit
