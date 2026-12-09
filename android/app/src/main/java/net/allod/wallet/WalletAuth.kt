@@ -115,10 +115,13 @@ data class WalletAuthRequest(
             )
         }
 
-        /** NWC-07: `nostrnwc://connect?appname=…&appicon=…&callback=…`. */
+        /**
+         * NWC-07: `nostrnwc://connect?appname=…&appicon=…&callback=…`. The host is not
+         * checked: apps send others (Yana sends `nostrnwc://bla?…`) and wallets such as
+         * Alby Go accept them, since the scheme alone says what the link asks for.
+         */
         private fun parseDeepLink(s: String): WalletAuthRequest {
             val rest = s.substringAfter(':').removePrefix("//")
-            require(rest.substringBefore('?').trimEnd('/').lowercase() == "connect") { "not a nostrnwc://connect link" }
             val params = params(rest.substringAfter('?', ""))
             fun one(key: String) = params.firstOrNull { it.first == key }?.second?.trim()?.ifEmpty { null }
             val callback = one("callback") ?: throw IllegalArgumentException("the link has no callback")

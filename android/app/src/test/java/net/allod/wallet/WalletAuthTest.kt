@@ -86,7 +86,20 @@ class WalletAuthTest {
         assertTrue("pay_invoice" in r.optionalMethods)
         assertThrows(IllegalArgumentException::class.java) { WalletAuthRequest.parse("nostrnwc://connect?appname=x") }
         assertThrows(IllegalArgumentException::class.java) { WalletAuthRequest.parse("nostrnwc://connect?callback=javascript%3Aalert(1)") }
-        assertThrows(IllegalArgumentException::class.java) { WalletAuthRequest.parse("nostrnwc://other?callback=x%3A%2F%2Fy") }
+    }
+
+    @Test
+    fun deepLinkHostIsIgnored() {
+        // Yana's link, as it sends it: any host, an unencoded space in appname, callback `yana://`.
+        val yana = "nostrnwc://bla?appname=Yana Wallet&appicon=https%3A%2F%2Fyana.do%2Fimages%2Flogo-new.png&callback=yana%3A%2F%2F"
+        val r = WalletAuthRequest.parse(yana)
+        assertTrue(r.deepLink)
+        assertEquals("Yana Wallet", r.shownName)
+        assertEquals("https://yana.do/images/logo-new.png", r.icon)
+        assertEquals("yana://", r.returnTo)
+        // Yana looks for `yana://?value=` on return.
+        assertTrue(WalletAuthRequest.callbackLink(r.returnTo!!, "nostr+walletconnect://ab")!!.startsWith("yana://?value="))
+        assertTrue(WalletAuthRequest.parse("nostrnwc:?callback=x%3A%2F%2Fy").deepLink)
     }
 
     @Test
