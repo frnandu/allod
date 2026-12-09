@@ -313,6 +313,14 @@ cd web && corepack pnpm lint test build   # pnpm from web/: corepack needs web/p
 just compose-check               # when touching deploy/compose.yaml or .env.example
 ```
 
+## Releasing
+
+A server release (`vX.Y.Z`) follows `docs/releasing.md` step by step: CHANGELOG section,
+CI on the exact commit, tag to GitHub, `publish-nostr.sh --skip-android`, the umbrelOS
+bump, the served installer. It lists the traps met before (cancelled vs failed CI runs,
+yanked crates, tags that differ on Nostr, editing a script while it runs). The Android
+app has its own versions and is released only when asked.
+
 This repository's forge is Grasp (git over Nostr; ngit, gitworkshop.dev),
 not GitHub or GitLab. Use ngit for issues, pull requests, reviews, CI and
 releases. Before any of those tasks, including pushing a pull request
