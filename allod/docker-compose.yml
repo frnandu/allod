@@ -7,8 +7,11 @@
 # - Services talk to each other by Umbrel's injected container names
 #   (allod_<service>_1). Every Umbrel app shares umbrel_main_network, so short names
 #   such as `bitcoind` could resolve to another app's container.
-# - Umbrel's own Tor SOCKS proxy replaces the stack's tor-proxy service, and
-#   app_proxy (with Umbrel login) replaces the published web port.
+# - Umbrel's own Tor SOCKS proxy carries outbound Tor connections. The stack's
+#   tor-proxy service runs only for the node's onion service, which Umbrel's Tor cannot
+#   add at runtime (Settings > Lightning > Connectivity).
+# - app_proxy (with Umbrel login) replaces the published web port. Caddy publishes no
+#   port either: it serves HTTPS for the owner's domains only through a gateway tunnel.
 version: "3.7"
 
 services:
@@ -101,7 +104,12 @@ services:
       LDK_BITCOIND_RPC_USER: ${APP_ALLOD_BITCOIND_RPC_USER}
       LDK_BITCOIND_RPC_PASS: ${APP_ALLOD_BITCOIND_RPC_PASS}
       LDK_ALIAS: allod
+      # Two listeners (SPEC §12.7.2): 9735 inside the app (Tor's onion service and the
+      # gateway tunnel connect there), 9734 behind the host port below. Settings >
+      # Lightning > Connectivity closes 9734 unless the home IP option is on, so with Tor
+      # or a gateway the node is not reachable at the home IP.
       LDK_LISTEN: 0.0.0.0:9735
+      LDK_HOST_LISTEN: 0.0.0.0:9734
       LDK_ANCHOR_PER_CHANNEL_RESERVE_SATS: 0
       LDK_GRPC_ADDRESS: 0.0.0.0:3536
       # Allod reaches the gRPC API by container name, so the TLS cert must name it.
@@ -124,7 +132,7 @@ services:
       net.ipv4.ip_local_port_range: "10240 65000"
     ports:
       # 9736, not 9735, so it does not clash with Umbrel's Lightning Node (LND) app.
-      - "9736:9735"
+      - "9736:9734"
     volumes:
       - ${APP_DATA_DIR}/data/ldk:/data
       - ${APP_DATA_DIR}/data/handoff:/handoff
@@ -154,10 +162,97 @@ services:
       ALLOD_STANDBY_BITCOIND_RPC_PASS: ${APP_ALLOD_STANDBY_RPC_PASS}
       ALLOD_GOSSIP_SIDECAR_URL: http://allod_gossip_1:8090/status
       ALLOD_LSPS2_LSP: ${APP_ALLOD_LSPS2_LSP}
-      # The host port of ldk-server's Lightning port (below): the home IP option's default.
+      # Lightning connectivity: the host port of ldk-server's Lightning port (the home IP
+      # option's default), the node's onion service (shared with tor-proxy) and the
+      # gateway tunnel's WireGuard configuration (shared with tunnel). Onion reachability
+      # is checked through Umbrel's Tor, from outside this app.
       ALLOD_LIGHTNING_HOST_PORT: "9736"
+      ALLOD_TOR_DIR: /tor
+      ALLOD_TOR_PROXY: ${TOR_PROXY_IP}:${TOR_PROXY_PORT}
+      ALLOD_TUNNEL_DIR: /tunnel
+      # Public name check (SPEC §12.1): test a domain's HTTPS at Caddy inside the app.
+      ALLOD_TLS_CHECK_ADDR: allod_caddy_1:443
       ALLOD_LOG: info
     volumes:
       - ${APP_DATA_DIR}/data/allod:/data
       - ${APP_DATA_DIR}/data/handoff:/handoff
       - ${APP_DATA_DIR}/data/bitcoind-control:/control
+      - ${APP_DATA_DIR}/data/tor-control:/tor
+      - ${APP_DATA_DIR}/data/tunnel:/tunnel
+
+  # The node's onion service (Settings > Lightning > Connectivity > Over Tor): on while
+  # Allod keeps data/tor-control/lightning; the onion's host name comes back in
+  # data/tor-control/lightning.onion. Runs as the app's user (1000), which owns the
+  # Umbrel data directories, instead of the image's debian-tor.
+  tor-proxy:
+    image: docker.io/allodme/allod-tor:0.5.1@sha256:71d76ad3b1df8867a43fdfba241dff0a4ca8cd7fdfcc9bfdbd363e08fd2cfdf1
+    restart: on-failure
+    user: "1000:1000"
+    environment:
+      TOR_WEB_TARGET: none
+      TOR_LIGHTNING_TARGET: none
+      TOR_CONTROL_DIR: /control
+      TOR_NODE_TARGET: allod_ldk-server_1:9735
+    volumes:
+      - ${APP_DATA_DIR}/data/tor:/var/lib/tor
+      - ${APP_DATA_DIR}/data/tor-control:/control
+
+  # HTTPS for the owner's domains (SPEC §12.1: LNURL, Lightning addresses, NIP-05),
+  # reached only through a gateway tunnel: no host port, so umbrelOS and other apps keep
+  # 80 and 443. Certificates on demand, for the domains Allod serves; the gateway passes
+  # port 443 alone, so Let's Encrypt validates over TLS-ALPN (no HTTP challenge). Same
+  # site as deploy/Caddyfile's `https://` block; the web UI stays behind Umbrel's login.
+  caddy:
+    image: docker.io/library/caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    restart: on-failure
+    user: "1000:1000"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cat > /tmp/Caddyfile <<'EOF'
+        {
+          on_demand_tls {
+            ask http://allod_allod_1:8029/api/internal/tls-ask
+          }
+        }
+        https:// {
+          tls {
+            on_demand
+            issuer acme {
+              disable_http_challenge
+            }
+          }
+          # Allod's reachability check: answered here, nothing reaches Allod.
+          handle /.well-known/allod-reach {
+            respond "ok" 200
+          }
+          @identity path /.well-known/lnurlp/* /lnurlp/* /.well-known/nostr.json
+          handle @identity {
+            encode zstd gzip
+            reverse_proxy allod_allod_1:8029
+          }
+          handle {
+            respond "Not found" 404
+          }
+        }
+        EOF
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    volumes:
+      - ${APP_DATA_DIR}/data/caddy:/data
+      - ${APP_DATA_DIR}/data/caddy-config:/config
+
+  # Home end of the gateway tunnels (SPEC §12.7, Settings > Gateways): WireGuard out to
+  # each gateway, HTTPS arriving through it on to Caddy, Lightning on to ldk-server.
+  # Outbound only: no port forward needed. It idles until Allod writes a configuration
+  # with a gateway in it. NET_ADMIN creates and configures wg0 in this container's own
+  # network namespace only (no host networking); the host kernel's WireGuard module does
+  # the rest.
+  tunnel:
+    image: docker.io/allodme/allod-tunnel:0.5.1@sha256:f1beb5e5a020dcf6f188c96cd3cbcb86837ea71029a882156ca1f2f7dbbe662d
+    restart: on-failure
+    cap_add: [NET_ADMIN]
+    environment:
+      TUNNEL_TARGET: allod_caddy_1:443
+      TUNNEL_LIGHTNING_TARGET: allod_ldk-server_1:9735
+    volumes:
+      - ${APP_DATA_DIR}/data/tunnel:/tunnel

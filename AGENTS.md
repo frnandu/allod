@@ -73,7 +73,7 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   the first pass saves a starting choice (the older `lightning.gateway` as gateway mode,
   else `ALLOD_ANNOUNCE_ADDRESSES` as home IP plus Tor for an onion, else private), so the
   UI always shows the option in use. The `tunnel` and `tor-proxy` services always run, so
-  every option works on Compose without profiles. Allod writes
+  every option works on Compose without profiles, and on Umbrel (`allod/docker-compose.yml`). Allod writes
   `{handoff}/lightning-announce.json` (`addresses` replace `LDK_ANNOUNCE`; `listen`:
   `loopback`, `internal` = 9735 inside the stack only, `all` = also `LDK_HOST_LISTEN`, the
   container port behind the published host port), `{tunnel_dir}/lightning` +

@@ -48,6 +48,37 @@ Node app, wait for the banner, click "Start built-in node", then check
 The Bitcoin Node app can itself be pruned: its Settings > Optimization > Prune Old
 Blocks. Allod works with a pruned node.
 
+## Lightning connectivity
+
+Settings > Lightning > Connectivity offers the same options as the Compose bundle:
+
+| Option | How it works on Umbrel |
+|---|---|
+| Tor | `tor-proxy` publishes the node's onion service while Allod keeps `data/tor-control/lightning`, and writes the address back to `data/tor-control/lightning.onion`. Umbrel's own Tor cannot add a hidden service at runtime, so the app runs its own. Allod checks the onion through Umbrel's Tor proxy, and ldk-server's outbound Tor connections use it too. |
+| Gateway | `tunnel` connects out to the gateway over WireGuard and passes Lightning connections on to ldk-server; no port forward. It needs `NET_ADMIN` for `wg0` in its own network namespace, and WireGuard in the host kernel. |
+| Home IP | ldk-server's host port 9736 (router forward to it). |
+
+ldk-server has two listeners: 9735 inside the app (onion service and tunnel) and 9734
+behind host port 9736, which stays closed unless the home IP option is on. With Tor or a
+gateway alone, the node is not reachable at the home IP.
+
+## Own domains over HTTPS
+
+A gateway also carries HTTPS for the owner's domains (LNURL, Lightning addresses,
+NIP-05): it passes port 443 through the tunnel to the app's `caddy`, which gets
+certificates on demand for the domains Allod serves (`/api/internal/tls-ask`) and passes
+only those paths on to Allod. Caddy publishes no host port, so umbrelOS and other apps
+keep 80 and 443, and the web UI stays behind Umbrel's login. Let's Encrypt validates over
+TLS-ALPN on 443 (the HTTP challenge is off: the gateway does not pass port 80). Allod
+checks each domain's HTTPS at `allod_caddy_1:443` (`ALLOD_TLS_CHECK_ADDR`).
+
+Without a gateway, a domain answers BIP-353 wallets only: the "this machine's public IP"
+path would need a router forward to a host port 443, which the package does not publish.
+
+`hooks/pre-start` creates `data/tor`, `data/tor-control`, `data/tunnel`, `data/caddy` and
+`data/caddy-config` owned by uid 1000 on installs that predate them. `tor-proxy` and
+`caddy` run as 1000 for the same reason.
+
 ## Test on a umbrelOS VM
 
 1. Add `https://github.com/frnandu/allod` as a community app store (see Install). The
@@ -66,6 +97,9 @@ Blocks. Allod works with a pruned node.
    sudo cat /home/umbrel/umbrel/app-data/allod/data/umbrel-chain.env
    sudo docker ps --filter name=allod_
    sudo docker logs -f allod_ldk-server_1
+   sudo docker logs -f allod_tor-proxy_1     # "Lightning node onion: ..."
+   sudo docker logs -f allod_tunnel_1        # "configuration applied", Lightning forwarding
+   sudo docker logs -f allod_caddy_1         # certificates for your domains
    ```
 
 If image pulls hang with "TLS handshake timeout" while the host pulls fine, the host

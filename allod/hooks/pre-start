@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Saves the chain source and network that exports.sh picked on the first start, so
 # later starts keep them (see exports.sh). Runs after the app env is sourced.
+# Also creates the data directories that later versions added (tor-proxy, tunnel and
+# caddy), owned by the app's user: Docker would create a missing bind mount as root.
 set -euo pipefail
 
 APP_DIR="${APP_DATA_DIR:-$(readlink -f "$(dirname "${BASH_SOURCE[0]}")/..")}"
 DATA_DIR="${APP_DATA_ROOT:-${APP_DIR}/data}"
 CHAIN_FILE="${DATA_DIR}/umbrel-chain.env"
+
+for dir in tor tor-control tunnel caddy caddy-config; do
+	mkdir -p "${DATA_DIR}/${dir}"
+	chown 1000:1000 "${DATA_DIR}/${dir}" 2> /dev/null || true
+done
 
 if [[ -f "${CHAIN_FILE}" ]] || [[ -z "${APP_ALLOD_CHAIN_SOURCE:-}" ]] || [[ -z "${APP_ALLOD_NETWORK:-}" ]]; then
 	exit 0
