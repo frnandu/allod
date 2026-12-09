@@ -29,7 +29,8 @@ It can:
   screen; on approval the app calls `create_connection` on a wallet whose connection may
   create connections (Allod: the superuser permission), passing the app's `state` and relays
   on, then opens the app's `return_to` link with `relay_url`, `wallet_pubkey` and `state`.
-  NWC-07 deep links (`nostrnwc://connect`, `nostrnwc+allod://connect`) use the same screen:
+  NWC-07 deep links (`nostrnwc://connect`, `nostrnwc+allod://connect`; any host, as Yana sends
+  `nostrnwc://bla`) use the same screen:
   the phone makes the connection's key and opens the app's `callback` with the whole
   `nostr+walletconnect://` link in `value`. The user picks the budget (an app's own
   `max_amount` can only be lowered) and the expiry, and sees where Allod returns;
