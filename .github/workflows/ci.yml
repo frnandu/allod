@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [master, main]
+    paths-ignore: ["android/**"]
   pull_request:
+    paths-ignore: ["android/**"]
 
 concurrency:
   group: ci-${{ github.ref }}

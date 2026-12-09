@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: bitcoin
 name: Allod
-version: "0.5.1"
+version: "0.5.2"
 tagline: Lightning wallet service with Nostr Wallet Connect and sub-wallets
 icon: https://raw.githubusercontent.com/frnandu/allod/master/web/public/favicon.svg
 description: >-
@@ -24,9 +24,12 @@ description: >-
   creates your node and its 12-word recovery phrase. Write the phrase down: it restores
   on-chain funds only. Lightning channel state is not in the phrase.
 releaseNotes: >-
-  - Keep compact block filters option at setup
+  - Tor onion service and gateway (tunnel) support for the Lightning node, so Allod is
+  reachable without exposing your home IP
 
-  - Fix detection of Bitcoin Knots on umbrel as external Bitcoin node
+  - Lightning connectivity and domain settings work on umbrelOS
+
+  - Dependency updates and CI fixes
 
 developer: Allod
 website: https://allod.me
@@ -35,7 +38,12 @@ repo: https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd
 support: https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/allod/issues
 
 port: 8029
-gallery: []
+gallery:
+  - https://raw.githubusercontent.com/frnandu/allod/master/allod/gallery/1.jpg
+  - https://raw.githubusercontent.com/frnandu/allod/master/allod/gallery/2.jpg
+  - https://raw.githubusercontent.com/frnandu/allod/master/allod/gallery/3.jpg
+  - https://raw.githubusercontent.com/frnandu/allod/master/allod/gallery/4.jpg
+  - https://raw.githubusercontent.com/frnandu/allod/master/allod/gallery/5.jpg
 path: ""
 
 defaultUsername: ""

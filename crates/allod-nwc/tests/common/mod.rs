@@ -137,15 +137,26 @@ impl H {
 
     /// An account (SPEC §10) and a client for its connection.
     pub async fn account(&self, name: &str) -> (C, i64) {
-        self.connect_with(NewApp {
-            name: name.into(),
-            kind: Some("account".into()),
-            ..Default::default()
-        })
-        .await
+        let (c, id) = self
+            .connect_idle(NewApp {
+                name: name.into(),
+                kind: Some("account".into()),
+                ..Default::default()
+            })
+            .await;
+        c.wait_until_served().await;
+        (c, id)
     }
 
     pub async fn connect_with(&self, req: NewApp) -> (C, i64) {
+        let (c, id) = self.connect_idle(req).await;
+        // Let the service resubscribe after the change (1 s debounce).
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        (c, id)
+    }
+
+    /// A connection whose client is subscribed, without waiting for the service to listen.
+    pub async fn connect_idle(&self, req: NewApp) -> (C, i64) {
         let (app, uri) =
             self.apps.create(req, None, Timestamp::now().as_secs() as i64).await.unwrap();
         let uri = uri.unwrap();
@@ -168,13 +179,30 @@ impl H {
             )
             .await
             .unwrap();
-        // Let the service resubscribe after the change (1 s debounce).
-        tokio::time::sleep(Duration::from_millis(1600)).await;
         (C::new(client, keys, wallet), app.id)
     }
 }
 
 impl C {
+    /// Waits until the service answers this connection. It resubscribes after a change
+    /// (1 s debounce, then a refresh of machine-dependent length); a request sent before
+    /// that is never answered. Sends a request, so it is for connections whose tests do
+    /// not depend on having sent none (the service answers NIP-44 once one was sent).
+    pub async fn wait_until_served(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let n = self.client.notifications();
+            let e = self.send_raw(json!({"method": "get_info", "params": {}}), false, vec![]).await;
+            if self.wait_response_on(n, e.id, false, Duration::from_secs(2)).await.is_some() {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the NWC service never subscribed for this connection"
+            );
+        }
+    }
+
     pub async fn send_raw(&self, body: Value, nip04_mode: bool, extra: Vec<Tag>) -> Event {
         let text = body.to_string();
         let mut tags = vec![Tag::public_key(self.wallet)];
@@ -199,7 +227,18 @@ impl C {
         nip04_mode: bool,
         timeout: Duration,
     ) -> Option<Value> {
-        let mut n = self.client.notifications();
+        let n = self.client.notifications();
+        self.wait_response_on(n, request, nip04_mode, timeout).await
+    }
+
+    /// Like `wait_response`, on a receiver made before the request was sent.
+    pub async fn wait_response_on(
+        &self,
+        mut n: std::pin::Pin<Box<dyn futures_util::Stream<Item = ClientNotification> + Send>>,
+        request: EventId,
+        nip04_mode: bool,
+        timeout: Duration,
+    ) -> Option<Value> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let left = deadline.checked_duration_since(tokio::time::Instant::now())?;
@@ -232,9 +271,11 @@ impl C {
             } else {
                 vec![]
             };
+            // Listen before sending: a fast answer must not slip past the receiver.
+            let n = self.client.notifications();
             let e = self.send_raw(json!({"method": method, "params": params}), false, tags).await;
             let r = self
-                .wait_response(e.id, false, Duration::from_secs(10))
+                .wait_response_on(n, e.id, false, Duration::from_secs(10))
                 .await
                 .unwrap_or_else(|| panic!("no response to {method}"));
             if r["error"]["code"] != "RATE_LIMITED" {
