@@ -51,8 +51,8 @@ consistency() {
   # Zapstore lists the application ids the build files declare and flags an APK whose package
   # is not among them ("Differs from source"): Android's build files may name no other id.
   local other
-  other=$(find "$root/android" \( -path '*/build' -o -name .gradle \) -prune -o -type f \( -name '*.kts' -o -name '*.gradle' -o -name 'AndroidManifest.xml' -o -name '*.properties' \) -print \
-    | xargs grep -ohE "(applicationId|namespace|appId|package)[[:space:]]*[:=(]?[[:space:]]*[\"'][A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+[\"']" \
+  other=$(find "$root/android" \( -path '*/build' -o -name .gradle \) -prune -o -type f \( -name '*.kts' -o -name '*.gradle' -o -name 'AndroidManifest.xml' -o -name '*.properties' \) -print0 \
+    | xargs -0 grep -ohE "(applicationId|namespace|appId|package)[[:space:]]*[:=(]?[[:space:]]*[\"'][A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+[\"']" \
     | grep -oE "[\"'][^\"']+[\"']" | tr -d "\"'" | grep -vxF "$APP_ID" | sort -u || true)
   [ -z "$other" ] || die "Android build files declare ids other than $APP_ID: $other (Zapstore would flag the APK)"
   local version_file=$root/android/version.properties app_version
@@ -82,7 +82,7 @@ sdk_dir() {
   if [ -z "$d" ] && [ -f "$root/android/local.properties" ]; then
     d=$(sed -n 's/^sdk\.dir=//p' "$root/android/local.properties")
   fi
-  [ -n "$d" ] && [ -d "$d/build-tools" ] || die "no Android SDK with build-tools (set ANDROID_HOME)"
+  if [ -z "$d" ] || [ ! -d "$d/build-tools" ]; then die "no Android SDK with build-tools (set ANDROID_HOME)"; fi
   echo "$d"
 }
 
@@ -92,7 +92,7 @@ apk() {
   local sdk bt badging pin want_code got_cert
   sdk=$(sdk_dir)
   bt=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)
-  [ -x "$bt/aapt2" ] && [ -x "$bt/apksigner" ] || die "aapt2/apksigner missing in $bt"
+  if [ ! -x "$bt/aapt2" ] || [ ! -x "$bt/apksigner" ]; then die "aapt2/apksigner missing in $bt"; fi
 
   badging=$("$bt/aapt2" dump badging "$file") || die "aapt2 cannot read $file"
   local pkg name code

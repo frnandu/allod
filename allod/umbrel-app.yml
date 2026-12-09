@@ -41,10 +41,12 @@ path: ""
 defaultUsername: ""
 defaultPassword: ""
 
-# Redownloadable: the bundled node's blocks and the gossip graph.
+# Redownloadable: the bundled node's blocks, the gossip graph and Tor's directory cache
+# (data/tor/services keeps the onion's key, so the address survives a restore).
 backupIgnore:
   - data/bitcoind/*
   - data/gossip/*
+  - data/tor/data/*
 
 submitter: Allod
 submission: ""

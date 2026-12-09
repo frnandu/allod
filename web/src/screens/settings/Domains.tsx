@@ -21,6 +21,7 @@ import {
   type DomainRecord,
   type Domains,
   type GatewayEntry,
+  type InfoResponse,
   type ReachState,
 } from "../../lib/api";
 import { cn } from "../../lib/utils";
@@ -234,6 +235,9 @@ function servingBody(s: Serving): { gateway_id: number | null; direct: boolean }
 }
 
 function ServingSelect({ value, onChange, gateways }: { value: Serving; onChange: (v: Serving) => void; gateways: GatewayEntry[] }) {
+  // The Umbrel package publishes no host port 443: HTTPS reaches it through a gateway only.
+  const { data: info } = useSWR<InfoResponse>("/api/info", fetcher);
+  const noDirect = info?.deployment.platform === "umbrel";
   return (
     <Field
       label="Serve it over HTTPS (for every wallet)"
@@ -250,7 +254,11 @@ function ServingSelect({ value, onChange, gateways }: { value: Serving; onChange
             Through gateway {g.label} ({g.ipv4 ?? "being set up"}): home IP stays hidden
           </option>
         ))}
-        <option value="direct">From this machine's public IP (your IP becomes public)</option>
+        <option value="direct" disabled={noDirect}>
+          {noDirect
+            ? "From this machine's public IP (not on Umbrel: port 443 is not open, use a gateway)"
+            : "From this machine's public IP (your IP becomes public)"}
+        </option>
       </select>
     </Field>
   );

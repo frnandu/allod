@@ -118,8 +118,9 @@ if [ "$android" = 1 ]; then
     [ "$v_commit" = "$commit" ] \
       || die "tag v$version (server release) is on another commit than $ref; Zapstore would check the app against it: release the app as another version"
   fi
-  [ -n "${ALLOD_ANDROID_KEYSTORE:-}" ] && [ -f "$ALLOD_ANDROID_KEYSTORE" ] \
-    || die "ALLOD_ANDROID_KEYSTORE must name the Android release keystore (or --skip-android)"
+  if [ -z "${ALLOD_ANDROID_KEYSTORE:-}" ] || [ ! -f "$ALLOD_ANDROID_KEYSTORE" ]; then
+    die "ALLOD_ANDROID_KEYSTORE must name the Android release keystore (or --skip-android)"
+  fi
   [ -n "${ALLOD_ANDROID_KEYSTORE_PASSWORD:-}" ] || die "ALLOD_ANDROID_KEYSTORE_PASSWORD is not set"
   git cat-file -e "$commit:android/release-cert.sha256" 2>/dev/null \
     || die "android/release-cert.sha256 is missing at $ref: commit the release certificate's SHA-256 first"

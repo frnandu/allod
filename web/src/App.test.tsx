@@ -2558,6 +2558,19 @@ describe("accounts", () => {
     expect(await screen.findByText("Buy a domain: connect Njalla")).toBeTruthy();
   });
 
+  it("disables serving a domain from the public IP on Umbrel", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => ({ ...info(true), deployment: { mode: "managed", platform: "umbrel" } }),
+      "/api/domains": () => ({ domains: [], gateways: [], dns_providers: [], njalla_purchase: null, tunnel: true }),
+    });
+    renderAt("/settings/domains");
+    fireEvent.click(await screen.findByRole("button", { name: "Add a domain" }));
+    const direct = (await screen.findByRole("option", { name: /From this machine's public IP/ })) as HTMLOptionElement;
+    await waitFor(() => expect(direct.disabled).toBe(true));
+    expect(direct.textContent).toContain("not on Umbrel");
+  });
+
   it("splits an own address's payments with a prism and keeps the rest", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let put = "";
