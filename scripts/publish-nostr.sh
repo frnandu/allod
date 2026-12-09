@@ -25,6 +25,8 @@
 #   --notes TEXT     release notes instead of the "## <version>" section of CHANGELOG.md
 #                    (scripts/release-notes.sh: at the tag, else the working tree's, else
 #                    the commit titles since the previous release)
+#   --replace        the release exists already: replace its notes (it keeps its files);
+#                    with --skip-images --skip-android, nothing else is published
 #   --skip-images    do not publish the container images (step 4) and the Archipelago manifest
 #   --skip-android   server only: steps 1-4, no Android app (nightlies always skip it)
 #   --android-only   Android only: step 5 from git tag android-v<version> (or --ref TAG),
@@ -53,7 +55,7 @@ IMAGES=(allod allod-bitcoind allod-gossip allod-ldk-server allod-tunnel allod-to
 NCONTAINER=ncontainer.io/allod.me
 SKOPEO=quay.io/skopeo/stable:v1.18.0
 
-version='' channel=main ref='' registry=docker.io/allodme notes='' images=1 yes=0 android=1 android_notes='' server=1
+replace=() version='' channel=main ref='' registry=docker.io/allodme notes='' images=1 yes=0 android=1 android_notes='' server=1
 ANDROID_APP=me.allod
 ANDROID_ICON=https://allod.me/icon-512.png
 # Where Zapstore reads the app's source; same as repository in android/zapstore.yaml.
@@ -66,6 +68,7 @@ while [ $# -gt 0 ]; do
     --nightly) channel=nightly; shift ;;
     --ref) ref=${2:?--ref needs a value}; shift 2 ;;
     --registry) registry=${2:?--registry needs a value}; shift 2 ;;
+    --replace) replace=(--edit); shift ;;
     --notes) notes=${2:?--notes needs a value}; shift 2 ;;
     --skip-images) images=0; shift ;;
     --skip-android) android=0; shift ;;
@@ -234,13 +237,17 @@ fi
 if [ "$server" = 1 ]; then
 step "Publishing release allod@$version"
 tag_args=(); [ "$channel" = main ] && tag_args=(--tag "v$version")
+file_args=(
+  --platform-agnostic-file "$work/dist/allod-stack-$version.tar.gz"
+  --platform-agnostic-file "$work/dist/install.sh"
+  --platform-agnostic-file "$work/dist/SHA256SUMS"
+  "${archipelago_args[@]}"
+)
+# Replacing: the release keeps the files it has (ngit refuses them a second time); the
+# notes change.
+[ ${#replace[@]} = 0 ] || file_args=()
 ngit --signer "$SIGNER" release publish "$version" --app allod --channel "$channel" "${tag_args[@]}" \
-  --notes="$notes" \
-  --platform-agnostic-file "$work/dist/allod-stack-$version.tar.gz" \
-  --platform-agnostic-file "$work/dist/install.sh" \
-  --platform-agnostic-file "$work/dist/SHA256SUMS" \
-  "${archipelago_args[@]}" \
-  "${relay_args[@]}" </dev/null
+  "${replace[@]}" --notes="$notes" "${file_args[@]}" "${relay_args[@]}" </dev/null
 fi
 
 if [ "$images" = 1 ]; then
