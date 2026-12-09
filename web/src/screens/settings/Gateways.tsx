@@ -7,7 +7,18 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { CopyButton, Field, Modal } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
-import { domains as api, type Domains, type GatewayEntry, type GatewayState, type LnvpsQuote } from "../../lib/api";
+import {
+  domains as api,
+  type Domains,
+  type GatewayEntry,
+  type GatewayProvider,
+  type GatewayState,
+  type LnvpsQuote,
+  type RentedProgress,
+  type ShcAccount,
+  type ShcQuote,
+  type ShcTerm,
+} from "../../lib/api";
 import { useNow } from "../../lib/useNow";
 import { cn } from "../../lib/utils";
 import { Footer, message, useDomains } from "./Domains";
@@ -15,7 +26,7 @@ import { Footer, message, useDomains } from "./Domains";
 /**
  * Settings → Gateways (SPEC §12.7, §12.8): small public servers that pass HTTPS through
  * to this node over WireGuard, so domains answer every wallet without showing the home
- * IP. The owner's own server, or one Allod rents at LNVPS.
+ * IP. The owner's own server, or one Allod rents at LNVPS or Sovereign Hybrid Compute (SHC).
  */
 
 const STATE: Record<GatewayState, { tone: "ok" | "warn" | "danger" | "neutral"; label: string }> = {
@@ -49,20 +60,56 @@ function clock(secs: number): string {
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-type Lnvps = NonNullable<GatewayEntry["lnvps"]>;
+type Progress = RentedProgress;
 type Step = "order" | "pay" | "provision" | "setup" | "done";
 
-/** The LNVPS purchase steps, with how long each usually takes. */
-const STEPS: { step: Step; label: (g: GatewayEntry) => string; usually: string }[] = [
-  { step: "order", label: () => "Order the server", usually: "a few seconds (1–2 min if LNVPS wants an email)" },
-  { step: "pay", label: () => "Pay it from Main", usually: "a few seconds" },
-  { step: "provision", label: () => "Wait for its IP address", usually: "1–3 min" },
-  { step: "setup", label: () => "Set it up over SSH", usually: "1–5 min (longer while the new server installs its first updates)" },
-  { step: "done", label: (g) => (g.state === "active" ? "Running" : "Wait for the tunnel"), usually: "under 2 min" },
+const PROVIDER: Record<GatewayProvider, string> = {
+  manual: "Your server",
+  lnvps: "LNVPS",
+  shc: "Sovereign Hybrid Compute",
+};
+
+/** A rented gateway's purchase, under its current or older name. */
+function progressOf(g: GatewayEntry): Progress | null {
+  return g.progress ?? g.lnvps ?? null;
+}
+
+/** The purchase steps, with how long each usually takes. */
+const STEPS: { step: Step; label: (g: GatewayEntry) => string; usually: (g: GatewayEntry) => string }[] = [
+  {
+    step: "order",
+    label: () => "Order the server",
+    usually: (g) => (g.provider === "lnvps" ? "a few seconds (1–2 min if LNVPS wants an email)" : "a few seconds"),
+  },
+  {
+    step: "pay",
+    label: (g) => (g.provider === "shc" ? "Buy account credit from Main and pay with it" : "Pay it from Main"),
+    usually: (g) => (g.provider === "shc" ? "under a minute" : "a few seconds"),
+  },
+  { step: "provision", label: () => "Wait for its IP address", usually: () => "1–3 min" },
+  {
+    step: "setup",
+    label: () => "Set it up over SSH",
+    usually: () => "1–5 min (longer while the new server installs its first updates)",
+  },
+  { step: "done", label: (g) => (g.state === "active" ? "Running" : "Wait for the tunnel"), usually: () => "under 2 min" },
 ];
 
+/** What the rented server is, in a few words. */
+function planText(g: GatewayEntry, p: Progress): string {
+  if (g.provider === "shc") {
+    return `${p.plan.name ?? "Server"}, ${p.plan.template ?? "Debian"}, ${p.plan.region || "SHC"}, paid by the ${p.plan.term ?? "month"}`;
+  }
+  return `${p.plan.image}, ${p.plan.region}`;
+}
+
+/** The currency a rented gateway's cap is in by default. */
+function capCurrency(g: GatewayEntry, p: Progress): string {
+  return p.cap?.currency ?? (g.provider === "shc" ? "USD" : "EUR");
+}
+
 /** Waiting for a failed step to run again: its countdown. */
-function retryIn(p: Lnvps | null, error: string | null, now: number): string | null {
+function retryIn(p: Progress | null, error: string | null, now: number): string | null {
   if (!p?.next_try_at || !error) return null;
   const left = p.next_try_at - now;
   const times = (p.failures ?? 0) > 1 ? ` (failed ${p.failures} times in a row)` : "";
@@ -71,7 +118,8 @@ function retryIn(p: Lnvps | null, error: string | null, now: number): string | n
 
 /** The gateway is still being bought or set up (or waits to retry a step). */
 function inProgress(g: GatewayEntry): boolean {
-  return !!g.lnvps && (g.lnvps.step !== "done" || g.state === "setup" || !!g.lnvps.next_try_at);
+  const p = progressOf(g);
+  return !!p && (p.step !== "done" || g.state === "setup" || !!p.next_try_at);
 }
 
 export function GatewaySettings() {
@@ -113,7 +161,7 @@ export function GatewaySettings() {
               <p className="text-base font-semibold">No gateway yet</p>
               <p className="text-muted">
                 Without one, a domain answers BIP-353 wallets only, or every wallet from this machine's public IP. Use a
-                server you already have, or let Allod rent one at LNVPS and pay it in sats.
+                server you already have, or let Allod rent one at LNVPS or Sovereign Hybrid Compute and pay it in sats.
               </p>
               <Button onClick={() => setAdding(true)}>
                 <Plus size={16} weight="bold" /> Add a gateway
@@ -135,13 +183,13 @@ export function GatewaySettings() {
                 >
                   <span className="min-w-0 space-y-1">
                     <span className="flex flex-wrap items-center gap-2">
-                      {g.provider === "lnvps" ? <CloudArrowUp size={16} weight="duotone" /> : <HardDrives size={16} weight="duotone" />}
+                      {g.provider !== "manual" ? <CloudArrowUp size={16} weight="duotone" /> : <HardDrives size={16} weight="duotone" />}
                       <span className="font-medium">{g.label}</span>
                       <span className="font-mono text-xs text-muted">{g.ipv4 ?? "no IP yet"}</span>
                       <Badge tone={STATE[g.state].tone}>{STATE[g.state].label}</Badge>
                     </span>
                     <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
-                      <span>{g.provider === "lnvps" ? "LNVPS" : "Your server"}</span>
+                      <span>{PROVIDER[g.provider] ?? g.provider}</span>
                       <span aria-hidden>·</span>
                       <span>{g.domains.length ? g.domains.join(", ") : "no domain uses it"}</span>
                       {g.lightning_port && (
@@ -158,7 +206,7 @@ export function GatewaySettings() {
                       )}
                     </span>
                     {g.error && <span className="block text-xs text-danger">{g.error}</span>}
-                    {g.lnvps && <RetryNote p={g.lnvps} error={g.error} />}
+                    {progressOf(g) && <RetryNote p={progressOf(g)!} error={g.error} />}
                   </span>
                   <CaretRight size={16} className="text-muted" />
                 </button>
@@ -194,6 +242,7 @@ export function GatewaySettings() {
                 </p>
               )}
             </div>
+            <ShcProvider account={data.shc} onChange={update} />
             <div>
               <p className="flex items-center gap-2 font-medium">
                 <HardDrives size={16} weight="duotone" /> Your own server
@@ -206,7 +255,14 @@ export function GatewaySettings() {
           </CardContent>
         </Card>
       </section>
-      {adding && <AddGateway onClose={() => setAdding(false)} onDone={(v) => (update(v), setAdding(false))} />}
+      {adding && (
+        <AddGateway
+          account={data.shc}
+          onAccount={update}
+          onClose={() => setAdding(false)}
+          onDone={(v) => (update(v), setAdding(false))}
+        />
+      )}
       {current && <GatewayDetail g={current} onChange={update} onClose={() => setOpen(null)} />}
     </div>
   );
@@ -214,8 +270,18 @@ export function GatewaySettings() {
 
 // ------------------------------------------------------------------ adding
 
-function AddGateway({ onClose, onDone }: { onClose: () => void; onDone: (v: Domains) => void }) {
-  const [kind, setKind] = useState<"manual" | "lnvps" | null>(null);
+function AddGateway({
+  account,
+  onAccount,
+  onClose,
+  onDone,
+}: {
+  account?: ShcAccount;
+  onAccount: (v: Domains) => void;
+  onClose: () => void;
+  onDone: (v: Domains) => void;
+}) {
+  const [kind, setKind] = useState<GatewayProvider | null>(null);
   return (
     <Modal open onClose={onClose} title="Add a gateway">
       {kind === null && (
@@ -232,6 +298,12 @@ function AddGateway({ onClose, onDone }: { onClose: () => void; onDone: (v: Doma
               icon: CloudArrowUp,
               label: "Rent one at LNVPS",
               body: "Allod buys a small server, pays it in sats from Main, sets it up and renews it.",
+            },
+            {
+              id: "shc" as const,
+              icon: CloudArrowUp,
+              label: "Rent one at Sovereign Hybrid Compute",
+              body: "US servers paid by the day, week, month or year. Allod pays them in sats from Main, sets them up and renews them.",
             },
           ].map((o) => (
             <button
@@ -251,6 +323,12 @@ function AddGateway({ onClose, onDone }: { onClose: () => void; onDone: (v: Doma
       )}
       {kind === "manual" && <ManualForm onCancel={() => setKind(null)} onDone={onDone} />}
       {kind === "lnvps" && <LnvpsForm onCancel={() => setKind(null)} onDone={onDone} />}
+      {kind === "shc" &&
+        (account?.connected ? (
+          <ShcForm onCancel={() => setKind(null)} onDone={onDone} />
+        ) : (
+          <ShcAccountForm terms={account?.terms_url} onCancel={() => setKind(null)} onDone={onAccount} />
+        ))}
     </Modal>
   );
 }
@@ -395,10 +473,281 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
   );
 }
 
+// ------------------------------------------------------------------ Sovereign Hybrid Compute
+
+const TERM_LABEL: Record<ShcTerm, string> = { day: "Daily", week: "Weekly", month: "Monthly", year: "Yearly" };
+
+/** The SHC account Allod uses, in Gateway providers. */
+function ShcProvider({ account, onChange }: { account?: ShcAccount; onChange: (v: Domains) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [forgetting, setForgetting] = useState(false);
+  return (
+    <div>
+      <p className="flex items-center gap-2 font-medium">
+        <CloudArrowUp size={16} weight="duotone" /> Sovereign Hybrid Compute <Badge>paid in sats</Badge>
+      </p>
+      <p className="text-muted">
+        KVM servers in Kansas and Texas, billed in US dollars by the day, week, month or year. Allod buys account credit
+        over Lightning from Main, pays the server with it, sets it up over SSH and renews it within the limit you set. SHC
+        can see the server's traffic (encrypted) and could switch it off; it cannot read payments.
+      </p>
+      {account?.connected ? (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+          <span>
+            {account.auto ? "Account Allod made" : "Your account"}
+            {account.email ? `: ${account.email}` : ""}
+            {account.signs_in_with === "api_key" ? " (API key)" : ""}
+          </span>
+          {forgetting ? (
+            <>
+              <span>Forget it here?</span>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    onChange(await api.shcForgetAccount());
+                  } catch (e) {
+                    setError(message(e));
+                  }
+                  setForgetting(false);
+                }}
+              >
+                Forget
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setForgetting(false)}>
+                Cancel
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" variant="ghost" onClick={() => setForgetting(true)}>
+              Forget account
+            </Button>
+          )}
+        </p>
+      ) : (
+        <p className="mt-1 text-xs text-muted">
+          No account yet: Allod makes one when you rent a server there, or uses yours.
+        </p>
+      )}
+      {error && <p className="text-xs text-danger">{error}</p>}
+    </div>
+  );
+}
+
+/** Before the first server at SHC: Allod registers an account, or uses the owner's. */
+function ShcAccountForm({
+  terms,
+  onCancel,
+  onDone,
+}: {
+  terms?: string;
+  onCancel: () => void;
+  onDone: (v: Domains) => void;
+}) {
+  const [own, setOwn] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const [country, setCountry] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ready = own ? !!apiKey.trim() || (!!email.trim() && !!password) : accepted;
+  return (
+    <form
+      className="space-y-4 text-sm"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError(null);
+        try {
+          onDone(
+            own
+              ? await api.shcConnectAccount(
+                  apiKey.trim() ? { api_key: apiKey.trim() } : { email: email.trim(), password },
+                )
+              : await api.shcCreateAccount({ tos_accepted: accepted, country: country.trim() || undefined }),
+          );
+        } catch (err) {
+          setError(message(err));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <p className="text-muted">SHC sells servers to accounts. Its price list is shown once one is connected.</p>
+      <div className="flex gap-2" role="radiogroup" aria-label="SHC account">
+        <Button type="button" size="sm" variant={own ? "ghost" : "secondary"} onClick={() => setOwn(false)} aria-pressed={!own}>
+          Let Allod make one
+        </Button>
+        <Button type="button" size="sm" variant={own ? "secondary" : "ghost"} onClick={() => setOwn(true)} aria-pressed={own}>
+          Use my SHC account
+        </Button>
+      </div>
+      {own ? (
+        <>
+          <Field label="Email">
+            <Input value={email} onChange={(e) => setEmail(e.target.value)} type="email" autoComplete="off" />
+          </Field>
+          <Field label="Password">
+            <Input value={password} onChange={(e) => setPassword(e.target.value)} type="password" autoComplete="off" />
+          </Field>
+          <Field
+            label="Or a full-scope API key"
+            hint="Needed if the account signs in with a second factor. Create one in SHC's account settings (scope: full)."
+          >
+            <Input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="shc_live_…" autoComplete="off" />
+          </Field>
+          <p className="text-xs text-muted">Kept as a secret file on this node, never in its database.</p>
+        </>
+      ) : (
+        <>
+          <p className="text-muted">
+            Allod registers with its account key's own address at uid.ovh (email over Nostr) and a password it keeps as a
+            secret file. The account costs nothing until a server is bought.
+          </p>
+          <Field label="Country (optional)" hint="Two letters, e.g. DE. SHC uses US when left empty.">
+            <Input
+              value={country}
+              onChange={(e) => setCountry(e.target.value.replace(/[^a-zA-Z]/g, "").slice(0, 2).toUpperCase())}
+              placeholder="US"
+            />
+          </Field>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
+            <span>
+              I accept SHC's{" "}
+              <a className="underline" href={terms ?? "https://blesta.sovereignhybridcompute.com/tos"} target="_blank" rel="noreferrer">
+                terms of service
+              </a>
+              .
+            </span>
+          </label>
+        </>
+      )}
+      {error && <Alert tone="danger" title="SHC account">{error}</Alert>}
+      <Footer onCancel={onCancel} busy={busy} label={own ? "Connect" : "Make the account"} disabled={!ready} />
+    </form>
+  );
+}
+
+function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domains) => void }) {
+  const [quote, setQuote] = useState<ShcQuote | null>(null);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [term, setTerm] = useState<ShcTerm>("month");
+  // The cap, in USD, converted to sats when SHC's invoice arrives. Empty: from the price.
+  const [cap, setCap] = useState("");
+  const [autoRenew, setAutoRenew] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .shcQuote()
+      .then((q) => {
+        setQuote(q);
+        if (!q.plans.some((p) => p.term === "month") && q.plans[0]) setTerm(q.plans[0].term);
+      })
+      .catch((e) => setQuoteError(message(e)));
+  }, []);
+  const chosen = quote?.plans.find((p) => p.term === term) ?? null;
+  // A quarter above the price by default, in whole dollars: room for the rate to move.
+  const suggested = chosen ? String(Math.ceil((chosen.price.amount * 1.25) / 100)) : "";
+  const capText = cap || suggested;
+  const capAmount = Number(capText.replace(",", ".")) || 0;
+  const tooLow = !!chosen && capAmount * 100 < chosen.price.amount;
+  return (
+    <form
+      className="space-y-4 text-sm"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setError(null);
+        try {
+          onDone(
+            await api.addGateway({
+              provider: "shc",
+              term,
+              cap: { currency: "USD", amount: capAmount },
+              auto_renew: autoRenew,
+            }),
+          );
+        } catch (err) {
+          setError(message(err));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {quoteError && <Alert tone="danger" title="Sovereign Hybrid Compute">{quoteError}</Alert>}
+      {!quote && !quoteError && <p className="text-muted">Asking SHC for its prices…</p>}
+      {quote && (
+        <div className="space-y-2" role="radiogroup" aria-label="Billing term">
+          {quote.plans.map((p) => (
+            <label
+              key={p.term}
+              className={cn(
+                "flex cursor-pointer items-start gap-3 rounded-lg border p-3",
+                p.term === term ? "border-accent" : "border-line",
+              )}
+            >
+              <input type="radio" className="mt-1" name="term" checked={p.term === term} onChange={() => setTerm(p.term)} />
+              <span>
+                <span className="block font-medium">
+                  {TERM_LABEL[p.term]}: {fiat(p.price.amount, p.price.currency)} a {p.term}
+                  {p.total_sats != null && (
+                    <span className="font-normal text-muted"> (about {p.total_sats.toLocaleString()} sats)</span>
+                  )}
+                </span>
+                <span className="block text-xs text-muted">
+                  {p.plan.name}: {p.plan.cpu} CPU, {Math.round(p.plan.memory_mb / 1024)} GiB memory, {p.plan.disk_gb} GB disk,{" "}
+                  {p.plan.template}
+                  {p.plan.region ? `, in ${p.plan.region}` : ""}.
+                </span>
+              </span>
+            </label>
+          ))}
+          {!!quote.credit && (
+            <p className="text-xs text-muted">The account has {fiat(quote.credit, "USD")} of credit: Allod uses it first.</p>
+          )}
+        </div>
+      )}
+      <Field
+        label={`Pay at most per ${term} (USD)`}
+        hint="Converted to sats when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it."
+      >
+        <Input value={capText} onChange={(e) => setCap(e.target.value.replace(/[^\d.,]/g, ""))} inputMode="decimal" required />
+      </Field>
+      {tooLow && <p className="text-xs text-danger">Below the price: Allod would refuse the invoice.</p>}
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-1" checked={autoRenew} onChange={(e) => setAutoRenew(e.target.checked)} />
+        <span>
+          Renew every {term} automatically, shortly before it ends, if it costs at most this.
+          <span className="block text-xs text-muted">
+            Without renewal SHC suspends the server 7 days after the paid time ends.
+          </span>
+        </span>
+      </label>
+      <p className="text-xs text-muted">
+        Buying and each automatic renewal are your approval for SHC's payment confirmations: Allod confirms them only up
+        to this limit.
+      </p>
+      {error && <Alert tone="danger" title="Could not buy it">{error}</Alert>}
+      <Footer
+        onCancel={onCancel}
+        busy={busy}
+        label={chosen ? `Buy for ${fiat(chosen.price.amount, chosen.price.currency)}` : "Buy"}
+        disabled={!chosen || tooLow || capAmount <= 0}
+      />
+    </form>
+  );
+}
+
 // ------------------------------------------------------------------ one gateway
 
 /** "Allod tries again in 0:42", counting down each second. */
-function RetryNote({ p, error }: { p: Lnvps; error: string | null }) {
+function RetryNote({ p, error }: { p: Progress; error: string | null }) {
   const now = useNow(1000);
   const text = retryIn(p, error, now);
   if (!text) return null;
@@ -406,7 +755,7 @@ function RetryNote({ p, error }: { p: Lnvps; error: string | null }) {
 }
 
 /** The purchase steps: done, the current one (with a spinner, time so far and the usual time) and those to come. */
-function LnvpsSteps({ g, p }: { g: GatewayEntry; p: Lnvps }) {
+function PurchaseSteps({ g, p }: { g: GatewayEntry; p: Progress }) {
   const now = useNow(1000);
   const at = STEPS.findIndex((x) => x.step === (p.step === "renew" ? "done" : p.step));
   const failing = !!g.error && !!p.next_try_at;
@@ -434,11 +783,11 @@ function LnvpsSteps({ g, p }: { g: GatewayEntry; p: Lnvps }) {
                 {failing
                   ? retryIn(p, g.error, now)
                   : p.step_since
-                    ? `${clock(now - (x.step === "done" ? Math.max(p.step_since, g.created_at) : p.step_since))} so far; usually ${x.usually}.`
-                    : `Usually ${x.usually}.`}
+                    ? `${clock(now - (x.step === "done" ? Math.max(p.step_since, g.created_at) : p.step_since))} so far; usually ${x.usually(g)}.`
+                    : `Usually ${x.usually(g)}.`}
               </span>
             )}
-            {i > at && <span className="pl-1 text-muted"> · usually {x.usually}</span>}
+            {i > at && <span className="pl-1 text-muted"> · usually {x.usually(g)}</span>}
           </li>
         );
       })}
@@ -463,7 +812,7 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
   });
   const user = sshUser.trim() || "root";
   const sshCommand = `ssh ${user}@${g.ipv4} '${user === "root" ? "sh -s" : "sudo sh -s"}' < allod-gateway.sh`;
-  const [capInput, setCapInput] = useState(String(g.lnvps?.cap?.amount ?? ""));
+  const [capInput, setCapInput] = useState(String(progressOf(g)?.cap?.amount ?? ""));
   const run = async (f: () => Promise<Domains>, after?: () => void) => {
     setError(null);
     try {
@@ -490,7 +839,7 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
     a.click();
     URL.revokeObjectURL(url);
   };
-  const p = g.lnvps;
+  const p = progressOf(g);
   return (
     <Modal open onClose={onClose} title={g.label} wide>
       <div className="space-y-5 text-sm">
@@ -533,13 +882,22 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
 
         {p && (
           <section className="space-y-2 rounded-lg bg-surface-2 p-3">
-            <h3 className="font-medium">LNVPS</h3>
-            <LnvpsSteps g={g} p={p} />
+            <h3 className="font-medium">{PROVIDER[g.provider]}</h3>
+            <PurchaseSteps g={g} p={p} />
             <p className="text-xs text-muted">
-              {p.plan.image}, {p.plan.region}. Paid so far: {(p.paid_sats ?? 0).toLocaleString()} sats. Paid until{" "}
-              {date(g.expires_at)}.
+              {planText(g, p)}. Paid so far: {(p.paid_sats ?? 0).toLocaleString()} sats. Paid until {date(g.expires_at)}.
             </p>
-            {p.email_needed && (
+            {p.topup && (p.step === "pay" || p.step === "renew") && (
+              <p className="text-xs text-muted">
+                {p.topup.tx
+                  ? `Paid ${p.topup.sats.toLocaleString()} sats for ${fiat(p.topup.amount_cents, "USD")} of credit; waiting for SHC to add it.`
+                  : `Paying ${p.topup.sats.toLocaleString()} sats for ${fiat(p.topup.amount_cents, "USD")} of SHC credit.`}
+              </p>
+            )}
+            {p.manual_review && p.step === "provision" && (
+              <p className="text-xs text-muted">SHC reviews this order by hand before it starts the server.</p>
+            )}
+            {g.provider === "lnvps" && p.email_needed && (
               <p className="text-xs text-muted">
                 {p.email?.endsWith("@uid.ovh")
                   ? `Verifying the email LNVPS asked for: ${p.email} (email over Nostr). This takes a minute or two.`
@@ -548,7 +906,7 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
                     : "LNVPS asked for a verified email; Allod is setting one up."}
               </p>
             )}
-            {p.email_needed && (
+            {g.provider === "lnvps" && p.email_needed && (
               <form
                 className="flex flex-wrap items-end gap-2"
                 onSubmit={(e) => {
@@ -576,20 +934,20 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
               />
               Renew automatically
             </label>
-<form
+            <form
               className="flex flex-wrap items-end gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 const amount = Number(capInput.replace(",", ".")) || 0;
                 void run(() =>
                   api.updateGateway(g.id, {
-                    cap: amount > 0 ? { currency: p.cap?.currency ?? "EUR", amount } : null,
+                    cap: amount > 0 ? { currency: capCurrency(g, p), amount } : null,
                   }),
                 );
               }}
             >
               <Field
-                label={`Pay at most per ${p.plan.interval} (${p.cap?.currency ?? "EUR"}, VAT and fees included)`}
+                label={`Pay at most per ${p.plan.interval ?? p.plan.term ?? "month"} (${capCurrency(g, p)}${g.provider === "lnvps" ? ", VAT and fees included" : ""})`}
                 hint={
                   p.cap
                     ? "Converted to sats when each invoice arrives."
@@ -663,7 +1021,9 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
           <p>
             {g.provider === "lnvps"
               ? "Allod stops renewing it and forgets it; LNVPS deletes the server a week after the paid time ends."
-              : "Allod forgets it and closes its tunnel. Remove the setup from the server yourself if you no longer need it."}{" "}
+              : g.provider === "shc"
+                ? "Allod stops renewing it and forgets it; SHC suspends the server 7 days after the paid time ends and deletes it 30 days after that."
+                : "Allod forgets it and closes its tunnel. Remove the setup from the server yourself if you no longer need it."}{" "}
             Domains it serves must be moved first
             {g.lightning_port ? ", and Lightning connections must stop coming through it (Settings → Lightning)" : ""}.
           </p>

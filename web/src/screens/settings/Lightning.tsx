@@ -79,7 +79,7 @@ function NoGateway() {
           </li>
           <li className="flex gap-2">
             <CloudArrowUp size={16} weight="duotone" className="mt-0.5 shrink-0" />
-            <span>or let Allod rent one at LNVPS, paid in sats from Main, set up and renewed by itself.</span>
+            <span>or let Allod rent one at LNVPS or Sovereign Hybrid Compute, paid in sats from Main, set up and renewed by itself.</span>
           </li>
         </ul>
         <p>The same gateway can also serve your domains over HTTPS.</p>

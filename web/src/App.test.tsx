@@ -2589,6 +2589,79 @@ describe("accounts", () => {
     expect(direct.textContent).toContain("not on Umbrel");
   });
 
+  it("rents a gateway at Sovereign Hybrid Compute after making its account", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const terms = "https://blesta.sovereignhybridcompute.com/tos";
+    let shc: Record<string, unknown> = { connected: false, terms_url: terms };
+    let gateways: unknown[] = [];
+    const bodies: Record<string, unknown>[] = [];
+    const domainsView = () => ({
+      domains: [],
+      gateways,
+      dns_providers: [],
+      njalla_purchase: null,
+      tunnel: true,
+      lnvps: { account_pubkey: null },
+      shc,
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => domainsView(),
+      "/api/gateways/shc/account": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        shc = { connected: true, email: "npub1x@uid.ovh", auto: true, signs_in_with: "password", terms_url: terms };
+        return domainsView();
+      },
+      "/api/gateways/shc/quote": () => ({
+        plans: [
+          {
+            term: "month",
+            plan: { name: "Kansas Starter", cpu: 1, memory_mb: 4096, disk_gb: 8, region: "Cherryvale, KS", template: "debian13-cloud" },
+            price: { amount: 732, currency: "USD" },
+            total_sats: 7320,
+          },
+          {
+            term: "year",
+            plan: { name: "Kansas Starter", cpu: 1, memory_mb: 4096, disk_gb: 8, region: "Cherryvale, KS", template: "debian13-cloud" },
+            price: { amount: 6145, currency: "USD" },
+            total_sats: 61450,
+          },
+        ],
+        credit: 0,
+        account: shc,
+      }),
+      "/api/gateways": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        gateways = [
+          {
+            id: 1, label: "SHC", provider: "shc", ipv4: null, ipv6: null, mode: "dedicated", state: "ordering", tunnel: null,
+            last_handshake_at: null, expires_at: null, auto_renew: true, renew_max_sats: null, error: null, created_at: 1,
+            domains: [], lnvps: null,
+            progress: { step: "order", plan: { name: "Kansas Starter", region: "Cherryvale, KS", term: "year" } },
+          },
+        ];
+        return domainsView();
+      },
+    });
+    renderAt("/settings/gateways");
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add a gateway" }))[0]!);
+    fireEvent.click(screen.getByText("Rent one at Sovereign Hybrid Compute"));
+    // No account yet: SHC's terms must be accepted before Allod registers one.
+    const make = screen.getByRole("button", { name: "Make the account" }) as HTMLButtonElement;
+    expect(make.disabled).toBe(true);
+    expect(screen.getByRole("link", { name: "terms of service" }).getAttribute("href")).toBe(terms);
+    fireEvent.click(screen.getByLabelText(/I accept SHC's/));
+    fireEvent.click(make);
+    // Then its prices, per term; a year is picked and bought within a dollar cap.
+    fireEvent.click(await screen.findByLabelText(/Yearly: /));
+    expect(screen.getByText(/about 61,450 sats/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Buy for/ }));
+    await waitFor(() => expect(bodies.length).toBe(2));
+    expect(bodies[0]).toEqual({ tos_accepted: true });
+    expect(bodies[1]).toEqual({ provider: "shc", term: "year", cap: { currency: "USD", amount: 77 }, auto_renew: true });
+    expect(await screen.findByText("Sovereign Hybrid Compute", { selector: "span" })).toBeTruthy();
+  });
+
   it("splits an own address's payments with a prism and keeps the rest", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let put = "";

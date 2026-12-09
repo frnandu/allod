@@ -1255,10 +1255,45 @@ export interface DnsProviderEntry {
 
 export type GatewayState = "ordering" | "setup" | "active" | "offline" | "expired" | "error";
 
+/** Where a rented gateway's purchase stands (`progress` on a gateway; LNVPS or SHC). */
+export interface RentedProgress {
+  step: "order" | "pay" | "provision" | "setup" | "done" | "renew";
+  /** LNVPS: `{region, image, price_msat, interval}`; SHC: `{name, region, template, term, price_cents, currency}`. */
+  plan: {
+    region: string;
+    image?: string;
+    price_msat?: number;
+    interval?: string;
+    name?: string;
+    template?: string;
+    term?: ShcTerm;
+    price_cents?: number;
+    currency?: string;
+  };
+  email_needed?: boolean;
+  /** A cap in a fiat currency (VAT and fees included), converted when an invoice arrives. */
+  cap?: { currency: string; amount: number } | null;
+  /** The address LNVPS was given (Allod's own `npub…@uid.ovh`, or the owner's). */
+  email?: string | null;
+  paid_sats?: number;
+  /** When the current step started (unix seconds). */
+  step_since?: number;
+  /** Failures of the current step in a row, and when it runs again (0: not waiting). */
+  failures?: number;
+  next_try_at?: number;
+  /** SHC: account credit being bought for the invoice (paid once `tx` is set). */
+  topup?: { amount_cents: number; sats: number; tx: string | null } | null;
+  /** SHC: the order waits for a review by hand. */
+  manual_review?: boolean;
+}
+
+export type GatewayProvider = "manual" | "lnvps" | "shc";
+export type ShcTerm = "day" | "week" | "month" | "year";
+
 export interface GatewayEntry {
   id: number;
   label: string;
-  provider: "manual" | "lnvps";
+  provider: GatewayProvider;
   ipv4: string | null;
   ipv6: string | null;
   mode: "dedicated" | "shared";
@@ -1274,22 +1309,34 @@ export interface GatewayEntry {
   domains: string[];
   /** Public port Lightning connections arrive on, when this gateway carries them. */
   lightning_port?: number | null;
-  /** LNVPS purchase progress. */
-  lnvps: {
-    step: "order" | "pay" | "provision" | "setup" | "done" | "renew";
-    plan: { region: string; image: string; price_msat: number; interval: string };
-    email_needed?: boolean;
-    /** A cap in a fiat currency (VAT and fees included), converted when an invoice arrives. */
-    cap?: { currency: string; amount: number } | null;
-    /** The address LNVPS was given (Allod's own `npub…@uid.ovh`, or the owner's). */
-    email?: string | null;
-    paid_sats?: number;
-    /** When the current step started (unix seconds). */
-    step_since?: number;
-    /** Failures of the current step in a row, and when it runs again (0: not waiting). */
-    failures?: number;
-    next_try_at?: number;
-  } | null;
+  /** The purchase's progress, for a gateway Allod rents (LNVPS or SHC). */
+  progress?: RentedProgress | null;
+  /** LNVPS purchase progress (older name of `progress`, LNVPS only). */
+  lnvps: RentedProgress | null;
+}
+
+/** The Sovereign Hybrid Compute account Allod uses (no secrets). */
+export interface ShcAccount {
+  connected: boolean;
+  email?: string | null;
+  /** Registered by Allod (else the owner's own). */
+  auto?: boolean;
+  signs_in_with?: "password" | "api_key";
+  terms_url: string;
+}
+
+export interface ShcQuote {
+  plans: {
+    term: ShcTerm;
+    plan: { name: string; cpu: number; memory_mb: number; disk_gb: number; region: string; template: string };
+    /** One term's price, in cents. */
+    price: { amount: number; currency: string };
+    /** The same in sats at the owner's rate source (null without one). */
+    total_sats: number | null;
+  }[];
+  /** USD credit on the account, in cents. */
+  credit: number | null;
+  account: ShcAccount;
 }
 
 export interface Domains {
@@ -1299,6 +1346,7 @@ export interface Domains {
   /** The tunnel service is configured (gateways can reach this node). */
   tunnel: boolean;
   lnvps: { account_pubkey: string | null };
+  shc?: ShcAccount;
   /** A deSEC account Allod made (or is making) with its uid.ovh address. */
   desec_signup: DesecSignup | null;
   /** A Njalla account Allod made (or is making) with its uid.ovh address. */
@@ -1425,6 +1473,15 @@ export const domains = {
           auto_renew: boolean;
           renew_max_sats?: number;
           label?: string;
+        }
+      | {
+          provider: "shc";
+          term: ShcTerm;
+          max_sats?: number;
+          cap?: { currency: string; amount: number };
+          auto_renew: boolean;
+          renew_max_sats?: number;
+          label?: string;
         },
   ) => api.post<Domains>("/api/gateways", body),
   updateGateway: (
@@ -1442,6 +1499,14 @@ export const domains = {
   setupScript: (id: number) => fetchText(`/api/gateways/${id}/setup`),
   lnvpsQuote: () => api.get<LnvpsQuote>("/api/gateways/lnvps/quote"),
   lnvpsEmail: (email: string) => api.put<Domains>("/api/gateways/lnvps/email", { email }),
+  shcQuote: () => api.get<ShcQuote>("/api/gateways/shc/quote"),
+  /** Allod registers an SHC account; the owner accepted SHC's terms. */
+  shcCreateAccount: (body: { tos_accepted: boolean; country?: string }) =>
+    api.post<Domains>("/api/gateways/shc/account", body),
+  /** The owner's own SHC account: email and password, or a full-scope API key. */
+  shcConnectAccount: (body: { email?: string; password?: string; api_key?: string }) =>
+    api.put<Domains>("/api/gateways/shc/account", body),
+  shcForgetAccount: () => api.del<Domains>("/api/gateways/shc/account"),
 };
 
 // ---------------------------------------------------------------- services (SPEC §12.3–§12.6)

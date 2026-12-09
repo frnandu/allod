@@ -40,7 +40,7 @@ export function message(e: unknown): string {
 export function domainsWaiting(d: Domains): boolean {
   return (
     d.domains.some((x) => x.addresses.some((a) => !a.verified) || x.reach?.state === "waiting_for_certificate") ||
-    d.gateways.some((g) => g.state === "ordering" || g.state === "setup" || !!g.lnvps?.next_try_at) ||
+    d.gateways.some((g) => g.state === "ordering" || g.state === "setup" || !!(g.progress ?? g.lnvps)?.next_try_at) ||
     d.desec_signup?.state === "activating" ||
     d.njalla_purchase?.state === "topup" ||
     d.njalla_purchase?.state === "registering" ||
