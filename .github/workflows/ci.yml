@@ -58,6 +58,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: extractions/setup-just@v4
       - run: just compose-check
+      - name: Umbrel release notes match CHANGELOG.md
+        run: scripts/release-notes.sh --check-umbrel
       - name: shellcheck
         # -P: where to look for files pulled in with `source` (the scripts ship next to
         # each other inside the images, so the paths only exist there).

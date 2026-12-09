@@ -22,7 +22,9 @@
 #   --nightly        nightly channel: no git tag push
 #   --ref REF        git ref to render from (default v<version>; with --nightly, HEAD)
 #   --registry REG   where the images are (default docker.io/allodme)
-#   --notes TEXT     release notes
+#   --notes TEXT     release notes instead of the "## <version>" section of CHANGELOG.md
+#                    (scripts/release-notes.sh: at the tag, else the working tree's, else
+#                    the commit titles since the previous release)
 #   --skip-images    do not publish the container images (step 4) and the Archipelago manifest
 #   --skip-android   server only: steps 1-4, no Android app (nightlies always skip it)
 #   --android-only   Android only: step 5 from git tag android-v<version> (or --ref TAG),
@@ -82,8 +84,7 @@ if [ "$server" = 0 ]; then
   ref=${ref:-android-v$version}
 fi
 case $channel in
-  main) ref=${ref:-v$version}
-        notes=${notes:-"Allod $version: Compose bundle for VPS installs. Images on ncontainer.io/allod.me and $registry, pinned by digest."} ;;
+  main) ref=${ref:-v$version} ;; # notes: CHANGELOG.md, below
   nightly) ref=${ref:-HEAD}; android=0
         notes=${notes:-"Nightly build $version: untested, for signet/testnet4, not for real funds. Images on $registry, pinned by digest."} ;;
 esac
@@ -94,6 +95,14 @@ tools=(git ngit); [ "$server" = 1 ] && tools+=(docker jq curl)
 for t in "${tools[@]}"; do command -v "$t" >/dev/null || die "missing $t"; done
 git remote get-url nostr >/dev/null 2>&1 || die "no git remote named nostr"
 commit=$(git rev-parse --verify -q "$ref^{commit}") || die "unknown git ref $ref"
+if [ "$channel" = main ] && [ "$server" = 1 ] && [ -z "$notes" ]; then
+  # The "## <version>" section of CHANGELOG.md (scripts/release-notes.sh), then what the
+  # release holds.
+  changes=$(scripts/release-notes.sh "$version" --ref "$commit") || die "no release notes for $version"
+  notes="$changes
+
+Compose bundle for VPS installs. Images on ncontainer.io/allod.me and $registry, pinned by digest."
+fi
 # The git tag the release names: v<version>, or for --android-only the tag given as ref.
 release_tag=''
 if [ "$channel" = main ]; then
@@ -201,6 +210,10 @@ About to publish on Nostr, signed by the "$SIGNER" account (public, hard to retr
   android   $([ "$android" = 1 ] && echo "$ANDROID_APP@$version (${android_platform_args[*]//--platform /}), also on relay.zapstore.dev" || echo "skipped")
   app       $([ "$android" = 1 ] && [ "${android_app_new:-0}" = 1 ] && echo "create NIP-82 app $ANDROID_APP (first Android release)" || echo "-")
 EOF
+if [ "$server" = 1 ]; then
+  echo "  notes:" >&2
+  while IFS= read -r line; do echo "    $line"; done <<<"$notes" >&2
+fi
 if [ "$android" = 1 ]; then
   echo "  android notes:" >&2
   while IFS= read -r line; do echo "    $line"; done <<<"$android_notes" >&2

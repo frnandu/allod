@@ -310,6 +310,20 @@ android-version version:
     scripts/android-release-check.sh consistency
     echo "android version $v: write its notes under \"## $v\" in android/CHANGELOG.md"
 
+# Start the "## <version>" section of CHANGELOG.md with the commit titles since the last
+# release, e.g. just release-notes 0.5.4. Rewrite them for users, copy the bullets into
+# allod/umbrel-app.yml releaseNotes (CI checks they match), commit, then tag v<version>:
+# the GitHub and Nostr releases publish that section.
+release-notes version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v={{version}}; v=${v#v}
+    if grep -qx "## $v" CHANGELOG.md; then echo "CHANGELOG.md has \"## $v\" already"; exit 0; fi
+    draft=$(scripts/release-notes.sh "$v" --draft --ref HEAD)
+    V="## $v" D="$draft" awk '!done && /^## / {print ENVIRON["V"] "\n\n" ENVIRON["D"] "\n"; done=1} {print}' CHANGELOG.md > CHANGELOG.md.tmp
+    mv CHANGELOG.md.tmp CHANGELOG.md
+    echo "CHANGELOG.md: edit the \"## $v\" section, then the same bullets in allod/umbrel-app.yml"
+
 # Publish a GitHub + Docker Hub release on Nostr, e.g. just publish-nostr 0.3.1
 publish-nostr version *args:
     scripts/publish-nostr.sh {{version}} {{args}}
