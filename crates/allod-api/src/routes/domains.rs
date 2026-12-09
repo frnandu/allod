@@ -647,6 +647,27 @@ pub async fn lnvps_quote(
     Ok(Json(service(&state)?.lnvps_quote().await?))
 }
 
+#[derive(Deserialize)]
+pub struct PayExternally {
+    paid: bool,
+}
+
+/// `PUT /api/gateways/{id}/pay-externally {paid}`: the owner paid the waiting invoice
+/// from another wallet (`true`: Main pays none of this step), or wants Main to pay it
+/// after all (`false`).
+pub async fn pay_externally(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(req): Json<PayExternally>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    svc.gateway_pay_externally(id, req.paid).await?;
+    audit(&state, "gateway_pay_externally", json!({"id": id, "paid": req.paid}), unix_now()).await;
+    view(svc).await
+}
+
 /// `GET /api/gateways/shc/quote`: what a gateway at SHC costs now, per term.
 pub async fn shc_quote(
     State(state): State<AppState>,

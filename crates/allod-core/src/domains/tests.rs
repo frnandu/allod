@@ -3023,3 +3023,57 @@ async fn an_shc_invoice_main_cannot_pay_waits_for_another_wallet() {
     let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
     assert!(txs.iter().all(|x| x.direction != "outgoing"), "still nothing from Main");
 }
+
+/// The owner says the waiting invoice was paid from another wallet: Main pays nothing of
+/// the step, even with funds, and the purchase goes on once SHC sees the payment.
+#[tokio::test]
+async fn an_shc_invoice_marked_paid_elsewhere_is_never_paid_from_main() {
+    let (m, url) = shc_mock().await;
+    let t = harness(
+        DomainConfig { shc_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 100_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    m.lock().unwrap().hold_credit = true;
+    t.svc.shc_create_account(true, None).await.unwrap();
+    let g = t.svc.shc_buy(None, "month", 8_000, false, None, None).await.unwrap();
+    // Order, then record the credit invoice (paid from Main on the pass after).
+    let progress = |t: &T| {
+        let pool = t.svc.pool.clone();
+        async move {
+            let row = store::gateway(&pool, g).await.unwrap().unwrap();
+            serde_json::from_str::<Value>(row.provider_data.as_deref().unwrap()).unwrap()
+        }
+    };
+    for _ in 0..4 {
+        if !progress(&t).await["topup"].is_null() {
+            break;
+        }
+        t.svc.rented_upkeep().await;
+    }
+    assert!(progress(&t).await["topup"]["invoice"].is_string());
+    t.svc.gateway_pay_externally(g, true).await.unwrap();
+    for _ in 0..4 {
+        t.svc.rented_upkeep().await;
+    }
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"), "Main paid nothing");
+    assert_eq!(progress(&t).await["step"], "pay");
+    assert_eq!(m.lock().unwrap().topups, 1);
+
+    // SHC sees the payment: settled from the credit; the flag ends with the step.
+    m.lock().unwrap().hold_credit = false;
+    for _ in 0..3 {
+        t.svc.rented_upkeep().await;
+    }
+    let p = progress(&t).await;
+    assert!(m.lock().unwrap().invoice_paid);
+    assert_eq!(p["pay_externally"], false);
+    assert_ne!(p["step"], "pay");
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"));
+}

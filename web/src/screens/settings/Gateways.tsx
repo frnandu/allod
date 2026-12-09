@@ -104,16 +104,65 @@ function planText(g: GatewayEntry, p: Progress): string {
   return `${p.plan.image}, ${p.plan.region}`;
 }
 
-/** The invoice Main cannot pay, to pay from another wallet. */
-function waitingInvoice(p: Progress): { invoice: string; sats: number } | null {
-  if (!p.needs_funds) return null;
+/** The invoice Main cannot pay (or the owner paid elsewhere), to pay from another wallet. */
+function waitingInvoice(p: Progress): { invoice: string; sats: number; paid: boolean } | null {
+  if (!p.needs_funds && !p.pay_externally) return null;
   const x = p.topup ?? p.payment;
   if (!x?.invoice || x.tx) return null;
-  return { invoice: x.invoice, sats: "sats" in x ? x.sats : x.amount_sats };
+  return { invoice: x.invoice, sats: "sats" in x ? x.sats : x.amount_sats, paid: !!p.pay_externally };
 }
 
-/** Main is short: the provider's invoice as a QR code, to pay from another wallet. */
-function PayElsewhere({ invoice, sats }: { invoice: string; sats: number }) {
+const linkButton = "text-sm text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent";
+
+/**
+ * Main is short: the provider's invoice as a QR code, to pay from another wallet. Once
+ * the owner says it is paid, Main pays none of it and Allod waits for the provider.
+ */
+function PayElsewhere({
+  invoice,
+  sats,
+  paid,
+  provider,
+  onPaid,
+}: {
+  invoice: string;
+  sats: number;
+  paid: boolean;
+  provider: string;
+  onPaid: (paid: boolean) => void;
+}) {
+  const [showAgain, setShowAgain] = useState(false);
+  const qr = (
+    <div className="flex flex-col items-center gap-2">
+      <a href={`lightning:${invoice}`} aria-label="Open the invoice in a wallet">
+        <QRCodeSVG value={invoice.toUpperCase()} size={220} level="L" marginSize={2} className="h-auto w-full max-w-[220px] rounded-lg bg-white" />
+      </a>
+      <div className="flex gap-2">
+        <CopyButton value={invoice} label="Copy invoice" />
+        <a href={`lightning:${invoice}`} className="inline-flex h-8 items-center rounded-full px-3 text-sm text-accent">
+          Open in wallet
+        </a>
+      </div>
+    </div>
+  );
+  if (paid) {
+    return (
+      <div className="space-y-2 rounded-lg border border-line p-3">
+        <p className="flex items-center gap-2">
+          <Spinner size={14} className="animate-spin" /> Paid from another wallet. Waiting for {provider} to confirm it…
+        </p>
+        <p className="flex flex-wrap gap-x-4 gap-y-1">
+          <button type="button" className={linkButton} onClick={() => setShowAgain((v) => !v)}>
+            {showAgain ? "Hide the invoice" : "Show the invoice again"}
+          </button>
+          <button type="button" className={linkButton} onClick={() => onPaid(false)}>
+            Not paid? Let Allod pay it from Main
+          </button>
+        </p>
+        {showAgain && qr}
+      </div>
+    );
+  }
   return (
     <div className="space-y-3 rounded-lg border border-warn/60 p-3">
       <p>
@@ -122,20 +171,15 @@ function PayElsewhere({ invoice, sats }: { invoice: string; sats: number }) {
           Pay this invoice from another wallet, or add funds to Main: Allod pays it by itself then.
         </span>
       </p>
-      <div className="flex flex-col items-center gap-2">
-        <a href={`lightning:${invoice}`} aria-label="Open the invoice in a wallet">
-          <QRCodeSVG value={invoice.toUpperCase()} size={220} level="L" marginSize={2} className="h-auto w-full max-w-[220px] rounded-lg bg-white" />
-        </a>
-        <div className="flex gap-2">
-          <CopyButton value={invoice} label="Copy invoice" />
-          <a href={`lightning:${invoice}`} className="inline-flex h-8 items-center rounded-full px-3 text-sm text-accent">
-            Open in wallet
-          </a>
-        </div>
-        <p className="flex items-center gap-2 text-xs text-muted">
-          <Spinner size={12} className="animate-spin" /> Waiting for the payment…
-        </p>
-      </div>
+      {qr}
+      <p className="flex items-center justify-center gap-2 text-xs text-muted">
+        <Spinner size={12} className="animate-spin" /> Waiting for the payment…
+      </p>
+      <p className="text-center">
+        <button type="button" className={linkButton} onClick={() => onPaid(true)}>
+          I paid it from another wallet
+        </button>
+      </p>
     </div>
   );
 }
@@ -249,7 +293,9 @@ export function GatewaySettings() {
                       return (
                         w && (
                           <span className="block text-xs text-warn">
-                            Waiting for {w.sats.toLocaleString()} sats: Main is short. Open it to pay from another wallet.
+                            {w.paid
+                              ? `Paid from another wallet; waiting for ${PROVIDER[g.provider]} to confirm it.`
+                              : `Waiting for ${w.sats.toLocaleString()} sats: Main is short. Open it to pay from another wallet.`}
                           </span>
                         )
                       );
@@ -985,12 +1031,22 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
             <PurchaseSteps g={g} p={p} />
             {(() => {
               const w = waitingInvoice(p);
-              return w && <PayElsewhere invoice={w.invoice} sats={w.sats} />;
+              return (
+                w && (
+                  <PayElsewhere
+                    invoice={w.invoice}
+                    sats={w.sats}
+                    paid={w.paid}
+                    provider={PROVIDER[g.provider]}
+                    onPaid={(paid) => void run(() => api.payExternally(g.id, paid))}
+                  />
+                )
+              );
             })()}
             <p className="text-xs text-muted">
               {planText(g, p)}. Paid so far: {(p.paid_sats ?? 0).toLocaleString()} sats. Paid until {date(g.expires_at)}.
             </p>
-            {p.topup && !p.needs_funds && (p.step === "pay" || p.step === "renew") && (
+            {p.topup && !p.needs_funds && !p.pay_externally && (p.step === "pay" || p.step === "renew") && (
               <p className="text-xs text-muted">
                 {p.topup.tx
                   ? `Paid ${p.topup.sats.toLocaleString()} sats for ${fiat(p.topup.amount_cents, "USD")} of credit; waiting for SHC to add it.`

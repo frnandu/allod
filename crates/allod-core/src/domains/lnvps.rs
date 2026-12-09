@@ -122,6 +122,9 @@ pub(super) struct Progress {
     /// for Main to have enough).
     #[serde(default)]
     needs_funds: bool,
+    /// The owner paid this step's invoice from another wallet: Main pays none of it.
+    #[serde(default)]
+    pay_externally: bool,
     /// LNVPS asked for a verified email before ordering.
     #[serde(default)]
     email_needed: bool,
@@ -158,7 +161,14 @@ impl Rented for Progress {
     }
 
     fn needs_funds(&self) -> Option<u64> {
-        self.payment.as_ref().filter(|_| self.needs_funds).map(|p| p.amount_sats)
+        self.payment
+            .as_ref()
+            .filter(|_| self.needs_funds && !self.pay_externally)
+            .map(|p| p.amount_sats)
+    }
+
+    fn set_pay_externally(&mut self, on: bool) {
+        self.pay_externally = on;
     }
 
     fn advance<'a>(
@@ -725,6 +735,7 @@ impl DomainService {
                 p.paid_sats += pay.amount_sats;
                 p.payment = None;
                 p.needs_funds = false;
+                p.pay_externally = false;
                 return Ok(true);
             }
             // Our side: the payment we started, or one started before a restart.
@@ -744,12 +755,14 @@ impl DomainService {
                 }
                 Sent::No if now() > pay.expires_at => {
                     p.payment = None;
-                    // Waiting for funds: a fresh invoice to show at once.
-                    if !p.needs_funds {
+                    // Waiting for funds or another wallet: a fresh invoice to show at once.
+                    if !p.needs_funds && !p.pay_externally {
                         p.retry_at = now() + PAY_RETRY_SECS;
                     }
                 }
                 Sent::No if now() < p.retry_at => return Ok(false),
+                // Paid from another wallet: LNVPS's answer above says when it arrived.
+                Sent::No if p.pay_externally => return Ok(false),
                 Sent::No => {
                     // Main cannot pay it: shown to be paid from another wallet; LNVPS's
                     // answer above says when that happened.

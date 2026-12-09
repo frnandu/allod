@@ -2592,9 +2592,9 @@ describe("accounts", () => {
   it("shows a rented gateway's invoice to pay from another wallet when Main is short", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const invoice = "lnbc14640000n1pexample";
-    mockApi({
-      "/api/info": () => info(true),
-      "/api/domains": () => ({
+    const marked: boolean[] = [];
+    let external = false;
+    const view = () => ({
         domains: [],
         dns_providers: [],
         njalla_purchase: null,
@@ -2610,11 +2610,20 @@ describe("accounts", () => {
               step: "pay",
               plan: { name: "Kansas Starter", region: "Cherryvale, KS", term: "month", template: "debian13-cloud" },
               needs_funds: true,
+              pay_externally: external,
               topup: { amount_cents: 732, sats: 1464000, invoice, tx: null },
             },
           },
         ],
-      }),
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => view(),
+      "/api/gateways/1/pay-externally": (init) => {
+        external = JSON.parse(String(init?.body)).paid;
+        marked.push(external);
+        return view();
+      },
     });
     renderAt("/settings/gateways");
     expect(await screen.findByText(/Waiting for 1,464,000 sats: Main is short/)).toBeTruthy();
@@ -2622,6 +2631,13 @@ describe("accounts", () => {
     expect(await screen.findByText("Main does not have enough to pay 1,464,000 sats.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy invoice" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open in wallet" }).getAttribute("href")).toBe(`lightning:${invoice}`);
+    // Paid elsewhere: Main must not pay it; the owner can take that back.
+    fireEvent.click(screen.getByRole("button", { name: "I paid it from another wallet" }));
+    await waitFor(() => expect(marked).toEqual([true]));
+    expect(await screen.findByText(/Waiting for Sovereign Hybrid Compute to confirm it/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy invoice" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Not paid? Let Allod pay it from Main" }));
+    await waitFor(() => expect(marked).toEqual([true, false]));
   });
 
   it("rents a gateway at Sovereign Hybrid Compute after making its account", async () => {

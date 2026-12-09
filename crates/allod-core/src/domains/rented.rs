@@ -65,6 +65,9 @@ pub(super) trait Rented: Serialize + DeserializeOwned + Default + Send + Sync {
     /// Sats a recorded invoice asks that Main cannot pay: the owner pays it from another
     /// wallet, or adds funds to Main.
     fn needs_funds(&self) -> Option<u64>;
+    /// The owner paid (or will pay) this step's invoices from another wallet: Main must
+    /// not pay them. Cleared once the provider has the payment.
+    fn set_pay_externally(&mut self, on: bool);
     /// Runs the steps that can run now.
     fn advance<'a>(
         svc: &'a DomainService,
@@ -179,21 +182,49 @@ impl DomainService {
             }
             None => None,
         };
+        self.change_progress(id, true, |p| {
+            p.set_cap(cap.clone());
+            p.run().next_try_at = 0;
+        })
+        .await
+    }
+
+    /// The owner paid the waiting invoice from another wallet (`on`), or wants Main to pay
+    /// after all (`!on`). While on, Allod pays nothing of this step from Main and waits for
+    /// the provider to see the payment.
+    pub async fn gateway_pay_externally(&self, id: i64, on: bool) -> Result<(), DomainError> {
+        self.change_progress(id, false, |p| {
+            p.set_pay_externally(on);
+            p.run().next_try_at = 0;
+        })
+        .await
+    }
+
+    /// Changes a rented gateway's stored progress, between upkeep passes (which hold
+    /// `buying` and write the whole progress back).
+    async fn change_progress(
+        &self,
+        id: i64,
+        clear_error: bool,
+        f: impl Fn(&mut dyn RentedChange),
+    ) -> Result<(), DomainError> {
+        let _buying = self.buying.lock().await;
         let g = store::gateway(&self.pool, id).await?.ok_or_else(|| super::not_found("gateway"))?;
         let data = match g.provider.as_str() {
-            lnvps::PROVIDER => with_cap::<lnvps::Progress>(&g, cap),
-            shc::PROVIDER => with_cap::<shc::Progress>(&g, cap),
+            lnvps::PROVIDER => changed::<lnvps::Progress>(&g, &f),
+            shc::PROVIDER => changed::<shc::Progress>(&g, &f),
             _ => {
                 return Err(DomainError::BadRequest(
                     "only gateways Allod rents are paid by Allod".into(),
                 ))
             }
         };
-        sqlx::query("UPDATE gateways SET provider_data = $1, error = NULL WHERE id = $2")
-            .bind(data)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        let sql = if clear_error {
+            "UPDATE gateways SET provider_data = $1, error = NULL WHERE id = $2"
+        } else {
+            "UPDATE gateways SET provider_data = $1 WHERE id = $2"
+        };
+        sqlx::query(sql).bind(data).bind(id).execute(&self.pool).await?;
         self.trigger();
         Ok(())
     }
@@ -456,11 +487,29 @@ impl DomainService {
     }
 }
 
-fn with_cap<P: Rented>(g: &Gateway, cap: Option<FiatCap>) -> String {
+/// What an owner's change may touch in any provider's progress.
+pub(super) trait RentedChange {
+    fn run(&mut self) -> &mut Run;
+    fn set_cap(&mut self, cap: Option<FiatCap>);
+    fn set_pay_externally(&mut self, on: bool);
+}
+
+impl<P: Rented> RentedChange for P {
+    fn run(&mut self) -> &mut Run {
+        Rented::run(self)
+    }
+    fn set_cap(&mut self, cap: Option<FiatCap>) {
+        Rented::set_cap(self, cap)
+    }
+    fn set_pay_externally(&mut self, on: bool) {
+        Rented::set_pay_externally(self, on)
+    }
+}
+
+fn changed<P: Rented>(g: &Gateway, f: &dyn Fn(&mut dyn RentedChange)) -> String {
     let mut p: P =
         g.provider_data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
-    p.set_cap(cap);
-    p.run().next_try_at = 0;
+    f(&mut p);
     serde_json::to_string(&p).unwrap_or_default()
 }
 

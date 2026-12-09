@@ -174,6 +174,7 @@ pub fn router(state: AppState) -> Router {
             patch(routes::domains::update_gateway).delete(routes::domains::remove_gateway),
         )
         .route("/api/gateways/{id}/setup", get(routes::domains::setup_script))
+        .route("/api/gateways/{id}/pay-externally", put(routes::domains::pay_externally))
         .route("/api/public-name/refresh", post(routes::public_name::refresh))
         .route("/api/public-name/twelve-cash", post(routes::public_name::twelve_add))
         .route("/api/public-name/twelve-cash/offer", get(routes::public_name::twelve_offer))

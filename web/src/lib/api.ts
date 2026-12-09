@@ -1287,6 +1287,8 @@ export interface RentedProgress {
   payment?: { invoice: string; amount_sats: number; tx: string | null } | null;
   /** Main cannot pay the recorded invoice: it waits to be paid from another wallet. */
   needs_funds?: boolean;
+  /** The owner paid this step's invoice from another wallet: Main pays none of it. */
+  pay_externally?: boolean;
   /** SHC: the order waits for a review by hand. */
   manual_review?: boolean;
 }
@@ -1500,6 +1502,8 @@ export const domains = {
     },
   ) => api.patch<Domains>(`/api/gateways/${id}`, body),
   removeGateway: (id: number) => api.del<Domains>(`/api/gateways/${id}`),
+  /** The waiting invoice was paid from another wallet (Main pays none of it), or not. */
+  payExternally: (id: number, paid: boolean) => api.put<Domains>(`/api/gateways/${id}/pay-externally`, { paid }),
   setupScript: (id: number) => fetchText(`/api/gateways/${id}/setup`),
   lnvpsQuote: () => api.get<LnvpsQuote>("/api/gateways/lnvps/quote"),
   lnvpsEmail: (email: string) => api.put<Domains>("/api/gateways/lnvps/email", { email }),

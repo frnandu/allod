@@ -158,6 +158,9 @@ pub(super) struct Progress {
     /// for Main to have enough).
     #[serde(default)]
     needs_funds: bool,
+    /// The owner paid this step's credit invoice from another wallet: Main pays none of it.
+    #[serde(default)]
+    pay_externally: bool,
     /// SHC holds the order for a manual review before it provisions.
     #[serde(default)]
     manual_review: bool,
@@ -188,7 +191,11 @@ impl Rented for Progress {
     }
 
     fn needs_funds(&self) -> Option<u64> {
-        self.topup.as_ref().filter(|_| self.needs_funds).map(|t| t.sats)
+        self.topup.as_ref().filter(|_| self.needs_funds && !self.pay_externally).map(|t| t.sats)
+    }
+
+    fn set_pay_externally(&mut self, on: bool) {
+        self.pay_externally = on;
     }
 
     fn advance<'a>(
@@ -852,6 +859,7 @@ impl DomainService {
                 tracing::info!(invoice = invoice_id, "SHC: invoice paid");
                 p.topup = None;
                 p.needs_funds = false;
+                p.pay_externally = false;
                 return Ok(true);
             }
             Some("voided") => {
@@ -881,6 +889,8 @@ impl DomainService {
                     p.topup = None;
                 }
                 Sent::No if now() < p.retry_at => return Ok(false),
+                // Paid from another wallet: the credit check below sees it arrive.
+                Sent::No if p.pay_externally => waiting_for_credit = true,
                 // Main cannot pay it: shown to be paid from another wallet, and the credit
                 // check below sees when that happened.
                 Sent::No if self.main_short(top.sats * 1000).await? => {
@@ -943,6 +953,7 @@ impl DomainService {
                 tracing::info!(invoice = invoice_id, credit = %r["applied_credit"], "SHC: invoice paid from account credit");
                 p.topup = None;
                 p.needs_funds = false;
+                p.pay_externally = false;
                 return Ok(true);
             }
             return Err(format!(
