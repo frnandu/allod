@@ -573,6 +573,8 @@ if [ -n "${LITESTREAM_REPLICA_URL:-}" ]; then
 fi
 "${run[@]}" &
 node_pid=$!
+# Runs from the TERM/INT traps below, which shellcheck cannot follow.
+# shellcheck disable=SC2317
 stop_node() { # signal -> waits for ldk-server's shutdown, then exits
   kill "-$1" "$node_pid" 2>/dev/null || true
   local rc=0
