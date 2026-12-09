@@ -43,9 +43,13 @@ while :; do
     sum=$(md5sum "$conf" | cut -d' ' -f1)
     if [ "$sum" != "$applied" ]; then
       ip link show "$IF" >/dev/null 2>&1 || ip link add "$IF" type wireguard
-      # `wg` takes only keys and peers; addresses are set with ip(8).
-      grep -v '^Address' "$conf" >/tmp/wg.conf
-      if wg syncconf "$IF" /tmp/wg.conf; then
+      # `wg` takes only keys and peers; addresses are set with ip(8). The copy lives in
+      # /etc/wireguard: on hosts with AppArmor and rootless Docker, the host's own profile
+      # for /usr/bin/wg (Ubuntu 25.04 and later) confines it inside the container too, and
+      # lets it open files only there ("fopen: Permission denied" anywhere else).
+      mkdir -p /etc/wireguard
+      (umask 077 && grep -v '^Address' "$conf" >/etc/wireguard/wg.conf)
+      if wg syncconf "$IF" /etc/wireguard/wg.conf; then
         ip -4 addr flush dev "$IF"
         for a in $(sed -n 's/^Address *= *//p' "$conf" | tr ',' ' '); do
           ip addr add "$a" dev "$IF"
