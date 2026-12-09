@@ -8,12 +8,13 @@
 //!   recovery phrase (SPEC §4.3).
 
 mod derive;
+pub mod entropy;
 mod phrase;
 mod secrets;
 mod vault;
 
 pub use derive::{KeyPair, NostrKeys};
-pub use phrase::RecoveryPhrase;
+pub use phrase::{RecoveryPhrase, ENTROPY_SOURCE_LEN, SEED_MIX_TAG};
 pub use secrets::{create_private_dir, names as secret_names, write_file_with_mode, SecretStore};
 pub use vault::{Vault, VaultParams, ENCRYPTED_PREFIX};
 
@@ -35,6 +36,12 @@ pub enum KeyError {
     /// The stored value is not in a format this version understands.
     #[error("unsupported encrypted value format")]
     Format,
+    /// The OS random number generator failed.
+    #[error("random number generator failed: {0}")]
+    Entropy(String),
+    /// Dice or coin throws typed by the owner are not valid.
+    #[error("{0}")]
+    InvalidThrows(String),
     /// Key derivation from a user secret failed (invalid parameters).
     #[error("key derivation failed: {0}")]
     Kdf(String),

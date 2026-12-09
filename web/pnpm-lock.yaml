@@ -181,6 +181,9 @@ importers:
       '@phosphor-icons/react':
         specifier: 2.1.10
         version: 2.1.10(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      '@scure/bip39':
+        specifier: 2.0.1
+        version: 2.0.1
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1

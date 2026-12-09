@@ -6,6 +6,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent, typ
 import { routes } from "./App";
 import { _test, nip98Header } from "./lib/nip98";
 import { _resetProgress } from "./lib/eta";
+import { phraseFromSources } from "./lib/entropy";
 import { clearSession, setSession } from "./lib/session";
 import { versionLabel } from "./screens/settings/SettingsLayout";
 
@@ -28,7 +29,7 @@ function mockApi(handlers: Record<string, (init?: RequestInit) => unknown>) {
     const h = handlers[path];
     if (!h && path === "/api/setup/claim") return new Response(null, { status: 204 });
     if (!h) return new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: path } }), { status: 404 });
-    const value = h(init);
+    const value = await h(init);
     return value instanceof Response ? value : new Response(JSON.stringify(value), { status: 200 });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -1101,6 +1102,48 @@ describe("setup wizard", () => {
     const words = JSON.parse(verifyBody).words as Record<string, string>;
     expect(Object.keys(words)).toHaveLength(3);
     for (const [i, w] of Object.entries(words)) expect(w).toBe(`word${Number(i) + 1}`);
+  });
+
+  it("mixes the browser's randomness and the owner's dice into a new phrase", async () => {
+    let body: { mode: string; client_entropy?: string } = { mode: "" };
+    const os = "01".repeat(32);
+    mockApi({
+      "/api/sync/fast": () => ({ available: false }),
+      "/api/info": () => info(false),
+      "/api/setup/progress": () => ({ setup_completed: true, mode: "managed", seed_handoff: "done", credentials: { state: "done" } }),
+      "/api/setup": async (init) => {
+        body = JSON.parse(String(init?.body));
+        const sources = { os, client: body.client_entropy };
+        const recovery_phrase = await phraseFromSources(sources);
+        return { token: "tok", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk, recovery_phrase, seed_sources: sources };
+      },
+    });
+    renderAt("/");
+    fireEvent.click(await screen.findByText("Get started"));
+    fireEvent.click(await screen.findByText("Use extension"));
+    fireEvent.click(await screen.findByText("Continue"));
+    fireEvent.click(await screen.findByText("Add your own randomness (optional)"));
+    const throws = screen.getByLabelText(/Throw a die 50 times/);
+    fireEvent.change(throws, { target: { value: "1 7" } });
+    expect(screen.getByText("Not a throw")).toBeTruthy();
+    expect(screen.getByText("Create my node").closest("button")!.disabled).toBe(true);
+    fireEvent.change(throws, { target: { value: "1".repeat(20) } });
+    expect(screen.getByText("These throws do not look random")).toBeTruthy();
+    fireEvent.change(throws, { target: { value: "162534".repeat(9) } });
+    expect(screen.queryByText("These throws do not look random")).toBeNull();
+    expect(screen.getByText(/54 of 50 throws · 128 of 128 bits/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Create my node"));
+
+    expect(await screen.findByText("Write down your recovery phrase")).toBeTruthy();
+    expect(body.mode).toBe("create");
+    expect(body.client_entropy).toMatch(/^[0-9a-f]{64}$/);
+    // The check and its commands appear with the words, and the phrase matches its inputs.
+    expect(screen.queryByText("How this phrase was made")).toBeNull();
+    fireEvent.click(screen.getByText("Show words"));
+    fireEvent.click(screen.getByText("How this phrase was made"));
+    expect(await screen.findByText("Checked")).toBeTruthy();
+    expect(screen.getByText(/printf '%s' 'd6:162534/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`echo ${os}${body.client_entropy}`))).toBeTruthy();
   });
 
   it("skips the backup check only when the node allows it", async () => {
