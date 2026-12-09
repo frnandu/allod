@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { CaretRight, CloudArrowUp, DownloadSimple, HardDrives, Plus, Spinner, Trash } from "@phosphor-icons/react";
+import { CaretRight, DownloadSimple, HardDrives, Plus, Spinner, Trash } from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
+import { LnvpsLogo, ShcLogo } from "../../components/ProviderLogos";
 import useSWR, { mutate as mutateKey } from "swr";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
@@ -281,7 +282,13 @@ export function GatewaySettings() {
                 >
                   <span className="min-w-0 space-y-1">
                     <span className="flex flex-wrap items-center gap-2">
-                      {g.provider !== "manual" ? <CloudArrowUp size={16} weight="duotone" /> : <HardDrives size={16} weight="duotone" />}
+                      {g.provider === "lnvps" ? (
+                        <LnvpsLogo size={16} />
+                      ) : g.provider === "shc" ? (
+                        <ShcLogo size={16} />
+                      ) : (
+                        <HardDrives size={16} weight="duotone" />
+                      )}
                       <span className="font-medium">{g.label}</span>
                       <span className="font-mono text-xs text-muted">{g.ipv4 ?? "no IP yet"}</span>
                       <Badge tone={STATE[g.state].tone}>{STATE[g.state].label}</Badge>
@@ -339,7 +346,7 @@ export function GatewaySettings() {
           <CardContent className="space-y-3 pt-6 text-sm">
             <div>
               <p className="flex items-center gap-2 font-medium">
-                <CloudArrowUp size={16} weight="duotone" /> <ProviderLink provider="lnvps">LNVPS</ProviderLink> <Badge>paid in sats</Badge>
+                <LnvpsLogo /> <ProviderLink provider="lnvps">LNVPS</ProviderLink> <Badge>paid in sats</Badge>
               </p>
               <p className="text-muted">
                 Allod signs in with its own Nostr key, buys the smallest monthly server, pays it from Main, sets it up over
@@ -400,19 +407,19 @@ function AddGateway({
           {[
             {
               id: "manual" as const,
-              icon: HardDrives,
+              icon: ({ size }: { size: number }) => <HardDrives size={size} weight="duotone" className="shrink-0" />,
               label: "A server I already have",
               body: "Debian or Ubuntu with a public IPv4. You run Allod's setup script on it once.",
             },
             {
               id: "lnvps" as const,
-              icon: CloudArrowUp,
+              icon: ({ size }: { size: number }) => <LnvpsLogo size={size} />,
               label: "Rent one at LNVPS",
               body: "Allod buys a small server, pays it in sats from Main, sets it up and renews it.",
             },
             {
               id: "shc" as const,
-              icon: CloudArrowUp,
+              icon: ({ size }: { size: number }) => <ShcLogo size={size} />,
               label: "Rent one at Sovereign Hybrid Compute",
               body: "US servers paid by the day, week, month or year. Allod pays them in sats from Main, sets them up and renews them.",
             },
@@ -423,7 +430,7 @@ function AddGateway({
               onClick={() => setKind(o.id)}
               className="flex w-full items-center gap-3 rounded-lg border border-line p-4 text-left transition hover:border-accent"
             >
-              <o.icon size={22} weight="duotone" className="shrink-0" />
+              <o.icon size={22} />
               <span>
                 <span className="block font-medium">{o.label}</span>
                 <span className="block text-muted">{o.body}</span>
@@ -638,8 +645,7 @@ function ShcProvider({ account, onChange }: { account?: ShcAccount; onChange: (v
   return (
     <div>
       <p className="flex items-center gap-2 font-medium">
-        <CloudArrowUp size={16} weight="duotone" />{" "}
-        <ProviderLink provider="shc">Sovereign Hybrid Compute</ProviderLink> <Badge>paid in sats</Badge>
+        <ShcLogo /> <ProviderLink provider="shc">Sovereign Hybrid Compute</ProviderLink> <Badge>paid in sats</Badge>
       </p>
       <p className="text-muted">
         KVM servers in Kansas and Texas, billed in US dollars by the day, week, month or year. Allod buys account credit
