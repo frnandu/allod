@@ -31,6 +31,18 @@ die() { echo "allod-relay: $*" >&2; exit 1; }
 
 need_root() { [ "$(id -u)" = 0 ] || die "run as root (sudo allod-relay …)"; }
 
+# A new server runs cloud-init and unattended upgrades on first boot, which hold apt's
+# lock for minutes: wait for it (saying so every minute) instead of failing.
+apt_get() {
+  n=0
+  until DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 "$@"; do
+    n=$((n + 1))
+    [ "$n" -lt 5 ] || die "apt-get $1 kept failing; is another install running?"
+    echo "allod-relay: apt is busy (often first-boot updates); trying again ($n/5)" >&2
+    sleep 10
+  done
+}
+
 valid_domain() {
   printf '%s' "$1" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
 }
@@ -95,7 +107,7 @@ cmd_install() {
     esac
   done
   command -v nginx >/dev/null || {
-    apt-get update -qq && apt-get install -y -qq nginx libnginx-mod-stream >/dev/null
+    apt_get update -qq && apt_get install -y -qq nginx libnginx-mod-stream >/dev/null
   }
   mkdir -p "$DIR"
   [ -e "$ROUTES" ] || : >"$ROUTES"

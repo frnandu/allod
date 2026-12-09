@@ -214,3 +214,16 @@ impl H {
         (status, v)
     }
 }
+
+/// Marks a gateway's tunnel as just connected, so it can be chosen for domains and Lightning.
+#[allow(dead_code)]
+pub async fn connect_gateway(h: &H, id: i64) {
+    let url = format!("sqlite://{}/t.db", h.dir.path().display());
+    let pool = allod_db::Db::any_pool(&url).await.unwrap();
+    sqlx::query("UPDATE gateways SET state = 'active', last_handshake_at = $1 WHERE id = $2")
+        .bind(now())
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

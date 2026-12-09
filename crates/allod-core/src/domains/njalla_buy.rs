@@ -161,7 +161,9 @@ impl DomainService {
             ));
         }
         if let Some(g) = gateway_id {
-            store::gateway(&self.pool, g).await?.ok_or_else(|| super::not_found("gateway"))?;
+            let g =
+                store::gateway(&self.pool, g).await?.ok_or_else(|| super::not_found("gateway"))?;
+            super::gateway::check_ready(&g)?;
         }
         if store::list_domains(&self.pool).await?.iter().any(|d| d.name == domain) {
             return Err(DomainError::Conflict(format!("{domain} is in Allod already")));

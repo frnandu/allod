@@ -496,7 +496,7 @@ impl DomainService {
         direct: bool,
     ) -> Result<i64, DomainError> {
         let name = normalize_domain(name).map_err(|e| DomainError::BadRequest(e.to_string()))?;
-        self.check_serving(dns_provider_id, gateway_id, direct).await?;
+        self.check_serving(dns_provider_id, gateway_id, direct, None).await?;
         if store::domain_by_name(&self.pool, &name).await?.is_some() {
             return Err(DomainError::Conflict(format!("{name} is already in the list")));
         }
@@ -512,6 +512,7 @@ impl DomainService {
         dns_provider_id: Option<i64>,
         gateway_id: Option<i64>,
         direct: bool,
+        keep: Option<i64>,
     ) -> Result<(), DomainError> {
         if gateway_id.is_some() && direct {
             return Err(DomainError::BadRequest(
@@ -521,8 +522,9 @@ impl DomainService {
         if let Some(p) = dns_provider_id {
             store::provider(&self.pool, p).await?.ok_or_else(|| not_found("DNS provider"))?;
         }
-        if let Some(g) = gateway_id {
-            store::gateway(&self.pool, g).await?.ok_or_else(|| not_found("gateway"))?;
+        if let Some(g) = gateway_id.filter(|g| Some(*g) != keep) {
+            let g = store::gateway(&self.pool, g).await?.ok_or_else(|| not_found("gateway"))?;
+            gateway::check_ready(&g)?;
         }
         Ok(())
     }
@@ -549,7 +551,7 @@ impl DomainService {
         } else if direct && !d.direct {
             gateway = None;
         }
-        self.check_serving(provider, gateway, direct).await?;
+        self.check_serving(provider, gateway, direct, d.gateway_id).await?;
         // Leaving a provider: remove Allod's records there first.
         if provider != d.dns_provider_id && d.dns_provider_id.is_some() {
             self.remove_managed(&d).await;

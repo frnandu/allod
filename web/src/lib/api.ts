@@ -1284,6 +1284,11 @@ export interface GatewayEntry {
     /** The address LNVPS was given (Allod's own `npub…@uid.ovh`, or the owner's). */
     email?: string | null;
     paid_sats?: number;
+    /** When the current step started (unix seconds). */
+    step_since?: number;
+    /** Failures of the current step in a row, and when it runs again (0: not waiting). */
+    failures?: number;
+    next_try_at?: number;
   } | null;
 }
 

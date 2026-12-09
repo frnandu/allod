@@ -348,6 +348,16 @@ where
     T { svc, apps, wallet, node, db, _dir: dir }
 }
 
+/// Marks a gateway's tunnel as just connected, so it can be chosen for domains and Lightning.
+async fn connect(svc: &DomainService, id: i64) {
+    sqlx::query("UPDATE gateways SET state = 'active', last_handshake_at = $1 WHERE id = $2")
+        .bind(now())
+        .bind(id)
+        .execute(&svc.pool)
+        .await
+        .unwrap();
+}
+
 async fn account(apps: &AppService, name: &str, user: Option<&str>) -> i64 {
     let (a, _) = apps
         .create(
@@ -701,6 +711,11 @@ async fn njalla_keeps_the_records_of_a_domain_behind_a_gateway() {
     let p = t.svc.add_provider("njalla", Some("Mine"), "good-token").await.unwrap();
     let g = t.svc.add_gateway(Some("Dublin"), "203.0.113.10", "dedicated").await.unwrap();
     assert!(t.svc.add_gateway(None, "not-an-ip", "dedicated").await.is_err());
+    assert!(
+        t.svc.add_domain("pay.example.net", Some(p), Some(g), false).await.is_err(),
+        "a gateway without a tunnel connection yet cannot be chosen"
+    );
+    connect(&t.svc, g).await;
     let d = t.svc.add_domain("pay.example.net", Some(p), Some(g), false).await.unwrap();
     t.svc.add_address(d, "sats", None).await.unwrap();
     t.svc.reconcile().await;
@@ -745,7 +760,16 @@ async fn njalla_keeps_the_records_of_a_domain_behind_a_gateway() {
     // Moved to a gateway still being bought (no IP yet): the A record stays.
     let pending =
         store::insert_gateway(&t.svc.pool, "LNVPS", "lnvps", None, "dedicated", 9).await.unwrap();
-    t.svc.update_domain(d, None, Some(Some(pending)), None).await.unwrap();
+    assert!(
+        t.svc.update_domain(d, None, Some(Some(pending)), None).await.is_err(),
+        "a gateway being bought cannot be chosen"
+    );
+    sqlx::query("UPDATE domains SET gateway_id = $1 WHERE id = $2")
+        .bind(pending)
+        .bind(d)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
     t.svc.reconcile().await;
     assert!(
         names(&recs).iter().any(|r| r.0 == "A" && r.2 == "203.0.113.10"),
@@ -781,6 +805,7 @@ async fn desec_keeps_the_records_of_a_domain_delegated_to_it() {
     assert!(t.svc.add_provider("desec", None, "bad-token").await.is_err(), "token checked");
     let p = t.svc.add_provider("desec", None, "good-token").await.unwrap();
     let g = t.svc.add_gateway(None, "203.0.113.10", "dedicated").await.unwrap();
+    connect(&t.svc, g).await;
     let d = t.svc.add_domain("pay.example.org", Some(p), Some(g), false).await.unwrap();
     t.svc.add_address(d, "sats", None).await.unwrap();
     t.svc.reconcile().await;
@@ -924,6 +949,8 @@ async fn a_domain_is_bought_at_njalla_once_the_wallet_is_topped_up() {
     let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
     let p = t.svc.add_provider("njalla", None, "good-token").await.unwrap();
     let g = t.svc.add_gateway(None, "203.0.113.10", "dedicated").await.unwrap();
+    assert!(t.svc.njalla_buy(p, "mynode.com", 1, Some(g), false).await.is_err(), "not active yet");
+    connect(&t.svc, g).await;
 
     let found = t.svc.njalla_search(p, "mynode.com").await.unwrap();
     assert_eq!(found["domains"][0]["name"], "mynode.com", "the exact name first");
@@ -969,6 +996,7 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
         store::insert_gateway(&t.svc.pool, "Dublin", "lnvps", Some("203.0.113.10"), "dedicated", 9)
             .await
             .unwrap();
+    connect(&t.svc, g).await;
     t.svc.add_domain("pay.example.com", None, Some(g), false).await.unwrap();
     let set_exp = |exp: i64| {
         let pool = t.svc.pool.clone();
@@ -1032,6 +1060,7 @@ async fn gateways_get_a_tunnel_and_a_setup_script() {
     let g1 = t.svc.add_gateway(None, "203.0.113.10", "dedicated").await.unwrap();
     let g2 = t.svc.add_gateway(Some("Shared"), "198.51.100.4", "shared").await.unwrap();
     assert!(t.svc.add_gateway(None, "198.51.100.4", "weird").await.is_err());
+    connect(&t.svc, g2).await;
     t.svc.add_domain("pay.example.com", None, Some(g2), false).await.unwrap();
     t.svc.reconcile().await;
 
@@ -1137,7 +1166,10 @@ async fn lightning_connectivity() {
     t.svc.set_connectivity(Connectivity::default()).await.unwrap();
     assert_eq!(announced(), json!({"addresses": [], "listen": "loopback"}));
 
-    // Through a gateway.
+    // Through a gateway, once its tunnel is up.
+    assert!(t.svc.set_connectivity(gateway(g1, None)).await.is_err(), "not active yet");
+    connect(&t.svc, g1).await;
+    connect(&t.svc, g2).await;
     assert!(t.svc.set_connectivity(gateway(g1, Some(443))).await.is_err(), "HTTPS port");
     assert!(t.svc.set_connectivity(gateway(999, None)).await.is_err(), "no such gateway");
     t.svc.set_connectivity(gateway(g1, None)).await.unwrap();

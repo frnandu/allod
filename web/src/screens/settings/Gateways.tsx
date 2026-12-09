@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { CaretRight, CloudArrowUp, DownloadSimple, HardDrives, Plus, Trash } from "@phosphor-icons/react";
+import { CaretRight, CloudArrowUp, DownloadSimple, HardDrives, Plus, Spinner, Trash } from "@phosphor-icons/react";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -8,6 +8,7 @@ import { Card, CardContent } from "../../components/ui/card";
 import { CopyButton, Field, Modal } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { domains as api, type Domains, type GatewayEntry, type GatewayState, type LnvpsQuote } from "../../lib/api";
+import { useNow } from "../../lib/useNow";
 import { cn } from "../../lib/utils";
 import { Footer, message, useDomains } from "./Domains";
 
@@ -37,6 +38,40 @@ function ago(t: number | null): string {
 
 function date(t: number | null): string {
   return t ? new Date(t * 1000).toLocaleDateString() : "—";
+}
+
+/** `m:ss` (or `h:mm:ss`) for a number of seconds. */
+function clock(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+type Lnvps = NonNullable<GatewayEntry["lnvps"]>;
+type Step = "order" | "pay" | "provision" | "setup" | "done";
+
+/** The LNVPS purchase steps, with how long each usually takes. */
+const STEPS: { step: Step; label: (g: GatewayEntry) => string; usually: string }[] = [
+  { step: "order", label: () => "Order the server", usually: "a few seconds (1–2 min if LNVPS wants an email)" },
+  { step: "pay", label: () => "Pay it from Main", usually: "a few seconds" },
+  { step: "provision", label: () => "Wait for its IP address", usually: "1–3 min" },
+  { step: "setup", label: () => "Set it up over SSH", usually: "1–5 min (longer while the new server installs its first updates)" },
+  { step: "done", label: (g) => (g.state === "active" ? "Running" : "Wait for the tunnel"), usually: "under 2 min" },
+];
+
+/** Waiting for a failed step to run again: its countdown. */
+function retryIn(p: Lnvps | null, error: string | null, now: number): string | null {
+  if (!p?.next_try_at || !error) return null;
+  const left = p.next_try_at - now;
+  const times = (p.failures ?? 0) > 1 ? ` (failed ${p.failures} times in a row)` : "";
+  return left > 0 ? `Allod tries again in ${clock(left)}${times}.` : `Allod is trying again now${times}…`;
+}
+
+/** The gateway is still being bought or set up (or waits to retry a step). */
+function inProgress(g: GatewayEntry): boolean {
+  return !!g.lnvps && (g.lnvps.step !== "done" || g.state === "setup" || !!g.lnvps.next_try_at);
 }
 
 export function GatewaySettings() {
@@ -123,6 +158,7 @@ export function GatewaySettings() {
                       )}
                     </span>
                     {g.error && <span className="block text-xs text-danger">{g.error}</span>}
+                    {g.lnvps && <RetryNote p={g.lnvps} error={g.error} />}
                   </span>
                   <CaretRight size={16} className="text-muted" />
                 </button>
@@ -361,6 +397,55 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
 
 // ------------------------------------------------------------------ one gateway
 
+/** "Allod tries again in 0:42", counting down each second. */
+function RetryNote({ p, error }: { p: Lnvps; error: string | null }) {
+  const now = useNow(1000);
+  const text = retryIn(p, error, now);
+  if (!text) return null;
+  return <span className="block text-xs text-muted">{text}</span>;
+}
+
+/** The purchase steps: done, the current one (with a spinner, time so far and the usual time) and those to come. */
+function LnvpsSteps({ g, p }: { g: GatewayEntry; p: Lnvps }) {
+  const now = useNow(1000);
+  const at = STEPS.findIndex((x) => x.step === (p.step === "renew" ? "done" : p.step));
+  const failing = !!g.error && !!p.next_try_at;
+  const busy = inProgress(g);
+  return (
+    <ol className="space-y-1 text-xs">
+      {STEPS.map((x, i) => {
+        const current = i === at && (x.step !== "done" || g.state !== "active");
+        return (
+          <li key={x.step} className={i < at || (i === at && !current) ? "text-ok" : current ? "font-medium" : "text-muted"}>
+            <span className="inline-flex items-center gap-1.5">
+              {i < at || (i === at && !current) ? (
+                "✓"
+              ) : current && failing ? (
+                <span className="text-danger">✕</span>
+              ) : current && busy ? (
+                <Spinner size={12} className="animate-spin" aria-label="In progress" />
+              ) : (
+                "·"
+              )}
+              {x.label(g)}
+            </span>
+            {current && (
+              <span className="block pl-5 font-normal text-muted">
+                {failing
+                  ? retryIn(p, g.error, now)
+                  : p.step_since
+                    ? `${clock(now - (x.step === "done" ? Math.max(p.step_since, g.created_at) : p.step_since))} so far; usually ${x.usually}.`
+                    : `Usually ${x.usually}.`}
+              </span>
+            )}
+            {i > at && <span className="pl-1 text-muted"> · usually {x.usually}</span>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v: Domains) => void; onClose: () => void }) {
   const [script, setScript] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -417,7 +502,12 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
           <span aria-hidden>·</span>
           <span>{g.mode === "shared" ? "port 443 shared, routed by name" : "port 443 only for Allod"}</span>
         </div>
-        {g.error && <Alert tone="danger" title="Problem">{g.error}</Alert>}
+        {g.error && (
+          <Alert tone="danger" title="Problem">
+            {g.error}
+            {p && <RetryNote p={p} error={g.error} />}
+          </Alert>
+        )}
         <form
           className="flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
@@ -444,25 +534,7 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
         {p && (
           <section className="space-y-2 rounded-lg bg-surface-2 p-3">
             <h3 className="font-medium">LNVPS</h3>
-            <ol className="space-y-1 text-xs">
-              {(["order", "pay", "provision", "setup", "done"] as const).map((s, i, all) => {
-                const at = all.indexOf(p.step === "renew" ? "done" : p.step);
-                return (
-                  <li key={s} className={i < at ? "text-ok" : i === at ? "font-medium" : "text-muted"}>
-                    {i < at ? "✓" : i === at ? "→" : "·"}{" "}
-                    {
-                      {
-                        order: "Order the server",
-                        pay: "Pay it from Main",
-                        provision: "Wait for its IP address",
-                        setup: "Set it up over SSH",
-                        done: g.state === "active" ? "Running" : "Wait for the tunnel",
-                      }[s]
-                    }
-                  </li>
-                );
-              })}
-            </ol>
+            <LnvpsSteps g={g} p={p} />
             <p className="text-xs text-muted">
               {p.plan.image}, {p.plan.region}. Paid so far: {(p.paid_sats ?? 0).toLocaleString()} sats. Paid until{" "}
               {date(g.expires_at)}.

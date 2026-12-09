@@ -26,6 +26,7 @@ import {
 import { useAccounts } from "../../lib/account";
 import { sats } from "../../lib/format";
 import { prismFailureLabel } from "../../lib/prism";
+import { gatewayNotReady, gatewayReady } from "../../lib/gateways";
 import { cn } from "../../lib/utils";
 import { ladder, SignalLegend, SignalList, Signals, type LadderStep } from "./AddressLadder";
 import { fromBps, PrismSplits } from "./PrismSplits";
@@ -816,7 +817,8 @@ function NatureEditor({
   const gateways = doms?.gateways ?? [];
   const current: Wallets = a.bip353 && a.lnurl_enabled && d.served ? "both" : a.bip353 ? "bip353" : "lnurl";
   const [choice, setChoice] = useState<Wallets>(current);
-  const [serving, setServing] = useState<string>(gateways[0] ? `gateway:${gateways[0].id}` : "direct");
+  const ready = gateways.find(gatewayReady);
+  const [serving, setServing] = useState<string>(ready ? `gateway:${ready.id}` : "direct");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const needsServing = choice !== "bip353" && !d.served;
@@ -884,11 +886,14 @@ function NatureEditor({
               value={serving}
               onChange={(e) => setServing(e.target.value)}
             >
-              {gateways.map((g) => (
-                <option key={g.id} value={`gateway:${g.id}`}>
-                  Through gateway {g.label} ({g.ipv4 ?? "being set up"}): home IP stays hidden
-                </option>
-              ))}
+              {gateways.map((g) => {
+                const why = gatewayNotReady(g);
+                return (
+                  <option key={g.id} value={`gateway:${g.id}`} disabled={!!why}>
+                    Through gateway {g.label} ({g.ipv4 ?? "no IP yet"}){why ? `: ${why}, not usable yet` : ": home IP stays hidden"}
+                  </option>
+                );
+              })}
               <option value="direct">From my home IP (your IP becomes public)</option>
             </select>
           </Field>

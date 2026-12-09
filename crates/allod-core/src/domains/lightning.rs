@@ -420,6 +420,9 @@ impl DomainService {
         {
             {
                 let prev = self.connectivity().await?.unwrap_or_default();
+                // The gateway Lightning goes through now stays usable while it is down.
+                let in_use =
+                    (prev.clearnet == Clearnet::Gateway).then_some(prev.gateway_id).flatten();
                 c.gateway_id = c.gateway_id.or(prev.gateway_id);
                 c.gateway_port = c.gateway_port.or(prev.gateway_port);
                 c.host = c.host.or(prev.host);
@@ -443,6 +446,9 @@ impl DomainService {
                                 "{} has expired; renew it or pick another gateway",
                                 g.label
                             )));
+                        }
+                        if in_use != Some(id) {
+                            super::gateway::check_ready(&g)?;
                         }
                         let port = c.gateway_port.unwrap_or(NODE_PORT);
                         check_gateway_port(port)?;

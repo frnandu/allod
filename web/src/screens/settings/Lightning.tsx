@@ -17,6 +17,7 @@ import {
   type LightningConnectivityRequest,
   type LightningSettings,
 } from "../../lib/api";
+import { gatewayNotReady, gatewayReady } from "../../lib/gateways";
 import { cn } from "../../lib/utils";
 import { Liquidity } from "./Liquidity";
 import { SettingsGroup } from "./SettingsLayout";
@@ -101,7 +102,8 @@ interface Draft {
 }
 
 function draftOf(d: LightningSettings): Draft {
-  const usable = d.gateways.filter((g) => g.state !== "expired");
+  // The gateway in use stays listed; another must be active to be picked.
+  const usable = d.gateways.filter((g) => g.id === d.gateway_id || gatewayReady(g));
   return {
     tor: !!d.tor,
     clearnet: d.clearnet ?? "none",
@@ -265,6 +267,7 @@ function Body({ data, mutate }: { data: LightningSettings; mutate: KeyedMutator<
 
   const saved = draftOf(data);
   const usable = data.gateways.filter((g) => g.state !== "expired");
+  const pickable = (g: LightningSettings["gateways"][number]) => (g.id === data.gateway_id && data.clearnet === "gateway") || gatewayReady(g);
   const torAvailable = !!data.tor_available;
   const defaultHostPort = data.default_host_port ?? 9735;
   const dirty =
@@ -409,9 +412,9 @@ function Body({ data, mutate }: { data: LightningSettings; mutate: KeyedMutator<
                         aria-label="Gateway"
                       >
                         {usable.map((g) => (
-                          <option key={g.id} value={g.id}>
+                          <option key={g.id} value={g.id} disabled={!pickable(g)}>
                             {g.label} — {g.ipv4 ?? "no IP yet"}
-                            {g.state !== "active" ? ` (${g.state})` : ""}
+                            {gatewayNotReady(g) ? ` (${gatewayNotReady(g)}${pickable(g) ? "" : ", not usable yet"})` : ""}
                           </option>
                         ))}
                       </select>

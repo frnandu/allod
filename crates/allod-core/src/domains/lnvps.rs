@@ -26,6 +26,16 @@ const RENEW_BEFORE_SECS: i64 = 3 * 86_400;
 const PAY_RETRY_SECS: i64 = 600;
 /// How often a running gateway's expiry is read again from LNVPS.
 const REFRESH_SECS: i64 = 6 * 3600;
+/// After a failed step, wait this long before running it again; doubled after every
+/// further failure, up to [`STEP_RETRY_MAX_SECS`].
+const STEP_RETRY_SECS: i64 = 60;
+const STEP_RETRY_MAX_SECS: i64 = 900;
+
+/// How long to wait before the next try after `failures` failures in a row.
+fn step_backoff(failures: u32) -> i64 {
+    let n = failures.saturating_sub(1).min(10);
+    (STEP_RETRY_SECS << n).min(STEP_RETRY_MAX_SECS)
+}
 
 #[derive(Debug, Clone)]
 pub struct Lnvps {
@@ -139,6 +149,14 @@ struct Progress {
     /// versions were kept).
     #[serde(default)]
     script_version: u32,
+    /// When the current step started (shown with how long it usually takes).
+    #[serde(default)]
+    step_since: i64,
+    /// Failures of the current step in a row, and when it runs again after the last one.
+    #[serde(default)]
+    failures: u32,
+    #[serde(default)]
+    next_try_at: i64,
 }
 
 /// At most `amount` of `currency` per payment.
@@ -424,7 +442,14 @@ impl DomainService {
         let id =
             store::insert_gateway(&self.pool, &label, "lnvps", None, "dedicated", index).await?;
         self.new_gateway_key(id).await?;
-        let progress = Progress { step: "order".into(), plan, max_sats, cap, ..Default::default() };
+        let progress = Progress {
+            step: "order".into(),
+            plan,
+            max_sats,
+            cap,
+            step_since: now(),
+            ..Default::default()
+        };
         sqlx::query(
             "UPDATE gateways SET state = 'ordering', provider_data = $1, auto_renew = $2, \
              renew_max_sats = $3 WHERE id = $4",
@@ -463,6 +488,7 @@ impl DomainService {
             };
             p.email = Some(email.to_string());
             p.email_since = now();
+            p.next_try_at = 0;
             sqlx::query("UPDATE gateways SET provider_data = $1 WHERE id = $2")
                 .bind(serde_json::to_string(&p).unwrap_or_default())
                 .bind(g.id)
@@ -492,16 +518,36 @@ impl DomainService {
                 .unwrap_or_default();
             let before = serde_json::to_string(&p).unwrap_or_default();
             let step_before = p.step.clone();
-            let result = self.lnvps_step(&g, &mut p).await;
-            let error = result.err();
-            if let Some(e) = &error {
-                tracing::warn!(gateway = g.id, error = %e, "LNVPS gateway");
+            let t = now();
+            if p.step_since == 0 {
+                p.step_since = t;
             }
-            // Mid-purchase and not failing: the next step comes soon (waiting on LNVPS,
-            // the payment or the server).
-            active |= error.is_none() && p.step != "done";
+            // A failed step waits for its retry time; the last error stays shown meanwhile.
+            let error = if p.next_try_at > t {
+                g.error.clone()
+            } else {
+                match self.lnvps_step(&g, &mut p).await {
+                    Ok(()) => {
+                        p.failures = 0;
+                        p.next_try_at = 0;
+                        None
+                    }
+                    Err(e) => {
+                        p.failures += 1;
+                        p.next_try_at = now() + step_backoff(p.failures);
+                        tracing::warn!(gateway = g.id, error = %e, failures = p.failures, retry_in = p.next_try_at - now(), "LNVPS gateway");
+                        Some(e)
+                    }
+                }
+            };
+            // Mid-purchase: the next step (or the retry of a failed one) comes soon
+            // (waiting on LNVPS, the payment or the server).
+            active |= p.step != "done";
             if p.step != step_before {
                 tracing::info!(gateway = g.id, from = %step_before, to = %p.step, "LNVPS gateway: next step");
+                p.step_since = now();
+                p.failures = 0;
+                p.next_try_at = 0;
                 self.trigger();
             }
             let after = serde_json::to_string(&p).unwrap_or_default();
@@ -686,6 +732,7 @@ impl DomainService {
         });
         // A new cap is worth trying at once.
         p.retry_at = 0;
+        p.next_try_at = 0;
         sqlx::query("UPDATE gateways SET provider_data = $1, error = NULL WHERE id = $2")
             .bind(serde_json::to_string(&p).unwrap_or_default())
             .bind(id)
@@ -822,10 +869,14 @@ impl DomainService {
                         p.host_key = out.host_key.clone();
                     }
                     if out.exit != Some(0) {
+                        let code = out.exit.map_or("no exit code".into(), |c| format!("exit {c}"));
                         return Err(format!(
-                            "the setup script failed ({:?}): {}",
-                            out.exit,
-                            out.output.lines().last().unwrap_or_default()
+                            "the setup script failed ({code}): {}",
+                            out.output
+                                .lines()
+                                .rev()
+                                .find(|l| !l.trim().is_empty())
+                                .unwrap_or_default()
                         ));
                     }
                     let _ = sqlx::query("UPDATE gateways SET state = 'setup' WHERE id = $1")
@@ -1103,6 +1154,13 @@ fn wants_email(e: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_step_waits_longer_each_time() {
+        let waits: Vec<i64> = (1..=6).map(step_backoff).collect();
+        assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
+        assert_eq!(step_backoff(u32::MAX), STEP_RETRY_MAX_SECS);
+    }
 
     #[test]
     fn images_and_ips() {

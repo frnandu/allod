@@ -40,6 +40,23 @@ pub fn tunnel_of(gateway_public: &str) -> Tunnel {
         home_ip: format!("10.{a}.{b}.2"),
     }
 }
+/// Refuses a gateway that cannot carry traffic yet: only an active one (its tunnel is up)
+/// can be newly chosen for a domain or for Lightning. One already in use stays chosen.
+pub(super) fn check_ready(g: &Gateway) -> Result<(), DomainError> {
+    let why = match g.state.as_str() {
+        "active" => return Ok(()),
+        "ordering" => "is still being bought",
+        "setup" => "is not set up yet (no tunnel connection so far)",
+        "offline" => "is offline (no tunnel connection for a while)",
+        "expired" => "has expired; renew it",
+        _ => "has a problem",
+    };
+    Err(DomainError::BadRequest(format!(
+        "gateway {} {why}; pick it once it is active (Settings → Gateways)",
+        g.label
+    )))
+}
+
 /// A handshake this recent means the tunnel is up.
 const ACTIVE_SECS: i64 = 180;
 /// No handshake for this long: offline.
@@ -59,7 +76,7 @@ const LIGHTNING_SYNC: &str = r#"
 # Lightning (SPEC §12.7.2): when Allod sends Lightning connections through this gateway,
 # one public TCP port here is passed to the node's port @NODE_PORT@. Allod says which (if
 # any) over the tunnel; this follows it every minute.
-need curl || apt-get install -y -qq curl >/dev/null
+need curl || apt_get install -y -qq curl >/dev/null
 cat >/usr/local/sbin/allod-gateway-lightning-@ID@ <<'LN_EOF'
 #!/bin/sh
 # Passes the public Lightning port Allod asks for on to the node (SPEC §12.7.2).
@@ -500,9 +517,20 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 [ "$(id -u)" = 0 ] || {{ echo "run as root (sudo sh)" >&2; exit 1; }}
 need() {{ command -v "$1" >/dev/null 2>&1; }}
+# A new server runs cloud-init and unattended upgrades on first boot, which hold apt's
+# lock for minutes: wait for it (saying so every minute) instead of failing.
+apt_get() {{
+  n=0
+  until apt-get -o DPkg::Lock::Timeout=60 "$@"; do
+    n=$((n + 1))
+    [ "$n" -lt 5 ] || {{ echo "apt-get $1 kept failing; is another install running?" >&2; return 1; }}
+    echo "apt is busy (often first-boot updates); trying again ($n/5)" >&2
+    sleep 10
+  done
+}}
 if ! need wg || ! need nft; then
-  apt-get update -qq
-  apt-get install -y -qq wireguard-tools nftables iproute2 >/dev/null
+  apt_get update -qq
+  apt_get install -y -qq wireguard-tools nftables iproute2 >/dev/null
 fi
 
 umask 077
@@ -562,7 +590,7 @@ for d in $WANT; do /usr/local/sbin/allod-relay route add "$d" {home}:443; done
 done
 # Later changes: every minute, the domains this gateway serves are fetched from the
 # node over the tunnel and the routes follow (nothing to run here again).
-need curl || apt-get install -y -qq curl >/dev/null
+need curl || apt_get install -y -qq curl >/dev/null
 cat >/usr/local/sbin/allod-gateway-sync-{id} <<'SYNC_EOF'
 #!/bin/sh
 # Keeps the routes of the domains Allod serves through this gateway (SPEC §12.7).

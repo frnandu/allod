@@ -24,6 +24,7 @@ import {
   type InfoResponse,
   type ReachState,
 } from "../../lib/api";
+import { gatewayNotReady, gatewayReady } from "../../lib/gateways";
 import { cn } from "../../lib/utils";
 
 /**
@@ -39,7 +40,7 @@ export function message(e: unknown): string {
 export function domainsWaiting(d: Domains): boolean {
   return (
     d.domains.some((x) => x.addresses.some((a) => !a.verified) || x.reach?.state === "waiting_for_certificate") ||
-    d.gateways.some((g) => g.state === "ordering" || g.state === "setup") ||
+    d.gateways.some((g) => g.state === "ordering" || g.state === "setup" || !!g.lnvps?.next_try_at) ||
     d.desec_signup?.state === "activating" ||
     d.njalla_purchase?.state === "topup" ||
     d.njalla_purchase?.state === "registering" ||
@@ -249,11 +250,14 @@ function ServingSelect({ value, onChange, gateways }: { value: Serving; onChange
         onChange={(e) => onChange(e.target.value as Serving)}
       >
         <option value="none">No: BIP-353 only (nothing connects to this machine)</option>
-        {gateways.map((g) => (
-          <option key={g.id} value={`gateway:${g.id}`}>
-            Through gateway {g.label} ({g.ipv4 ?? "being set up"}): home IP stays hidden
-          </option>
-        ))}
+        {gateways.map((g) => {
+          const why = value === `gateway:${g.id}` ? null : gatewayNotReady(g);
+          return (
+            <option key={g.id} value={`gateway:${g.id}`} disabled={!!why}>
+              Through gateway {g.label} ({g.ipv4 ?? "no IP yet"}){why ? `: ${why}, not usable yet` : ": home IP stays hidden"}
+            </option>
+          );
+        })}
         <option value="direct" disabled={noDirect}>
           {noDirect
             ? "From this machine's public IP (not on Umbrel: port 443 is not open, use a gateway)"
@@ -305,7 +309,10 @@ function DirectWarning() {
 function AddDomain({ data, onClose, onDone }: { data: Domains; onClose: () => void; onDone: (v: Domains) => void }) {
   const [name, setName] = useState("");
   const [provider, setProvider] = useState<number | null>(data.dns_providers[0]?.id ?? null);
-  const [serving, setServing] = useState<Serving>(data.gateways[0] ? `gateway:${data.gateways[0].id}` : "none");
+  const [serving, setServing] = useState<Serving>(() => {
+    const g = data.gateways.find(gatewayReady);
+    return g ? `gateway:${g.id}` : "none";
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -572,7 +579,10 @@ export function BuyDomain({
   const [results, setResults] = useState<NjallaName[] | null>(null);
   const [chosen, setChosen] = useState<NjallaName | null>(null);
   const [years, setYears] = useState(1);
-  const [serving, setServing] = useState<Serving>(data.gateways[0] ? `gateway:${data.gateways[0].id}` : "none");
+  const [serving, setServing] = useState<Serving>(() => {
+    const g = data.gateways.find(gatewayReady);
+    return g ? `gateway:${g.id}` : "none";
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = async (f: () => Promise<void>) => {

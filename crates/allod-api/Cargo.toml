@@ -42,6 +42,7 @@ allod-keys = { workspace = true }
 allod-ln = { workspace = true, features = ["mock"] }
 tower = { workspace = true }
 tempfile = { workspace = true }
+sqlx = { workspace = true }
 
 [lints]
 workspace = true

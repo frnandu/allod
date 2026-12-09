@@ -274,6 +274,9 @@ async fn certificates_only_for_served_domains() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let g = v["gateways"][0]["id"].as_i64().unwrap();
     assert_eq!(v["gateways"][0]["mode"], "dedicated");
+    let (s, _) = h.req("PATCH", &format!("/api/domains/{d}"), Some(json!({"gateway_id": g}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "no tunnel connection yet");
+    connect_gateway(&h, g).await;
     let (_, v) = h.req("PATCH", &format!("/api/domains/{d}"), Some(json!({"gateway_id": g}))).await;
     assert_eq!(
         (v["domains"][0]["direct"].clone(), v["domains"][0]["gateway_id"].clone()),
@@ -468,6 +471,10 @@ async fn lightning_connectivity() {
         .req("POST", "/api/gateways", Some(json!({"provider": "manual", "ipv4": "127.0.0.1"})))
         .await;
     let g = v["gateways"][0]["id"].as_i64().unwrap();
+    let (s, _) =
+        h.req("PUT", "/api/settings/lightning", Some(json!({"gateway_id": g, "port": 9}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "no tunnel connection yet");
+    connect_gateway(&h, g).await;
     let (s, _) =
         h.req("PUT", "/api/settings/lightning", Some(json!({"gateway_id": g, "port": 22}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "SSH port");
