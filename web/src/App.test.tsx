@@ -2655,6 +2655,8 @@ describe("accounts", () => {
     // Then its prices, per term; a year is picked and bought within a dollar cap.
     fireEvent.click(await screen.findByLabelText(/Yearly: /));
     expect(screen.getByText(/about 61,450 sats/)).toBeTruthy();
+    // A year against 12 months of $7.32: $87.84 − $61.45.
+    expect(screen.getByText("Saves $26.39 (30%) vs 12 monthly payments")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Buy for/ }));
     await waitFor(() => expect(bodies.length).toBe(2));
     expect(bodies[0]).toEqual({ tos_accepted: true });

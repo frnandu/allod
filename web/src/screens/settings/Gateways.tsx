@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { CaretRight, CloudArrowUp, DownloadSimple, HardDrives, Plus, Spinner, Trash } from "@phosphor-icons/react";
 import { Alert } from "../../components/ui/alert";
@@ -477,6 +477,45 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
 
 const TERM_LABEL: Record<ShcTerm, string> = { day: "Daily", week: "Weekly", month: "Monthly", year: "Yearly" };
 
+/** Days in each term, to compare prices across terms. */
+const TERM_DAYS: Record<ShcTerm, number> = { day: 1, week: 7, month: 365 / 12, year: 365 };
+
+/** How the next shorter term's payments read, as in "saves $26 vs 12 monthly payments". */
+function shorterPayments(longer: ShcTerm, shorter: ShcTerm): string {
+  const n = TERM_DAYS[longer] / TERM_DAYS[shorter];
+  const word = { day: "daily", week: "weekly", month: "monthly", year: "yearly" }[shorter];
+  return Number.isInteger(n) ? `${n} ${word} payments` : `paying ${word}`;
+}
+
+type ShcPlanPrice = ShcQuote["plans"][number];
+
+/**
+ * What a term saves against paying the next shorter term (same server) for as long, in
+ * cents and percent; null when it saves nothing or the servers differ.
+ */
+function termSaving(plans: ShcPlanPrice[], p: ShcPlanPrice): { cents: number; percent: number; than: string } | null {
+  const order: ShcTerm[] = ["day", "week", "month", "year"];
+  const shorter = order
+    .slice(0, order.indexOf(p.term))
+    .reverse()
+    .map((t) => plans.find((x) => x.term === t))
+    .find((x) => !!x);
+  if (!shorter || shorter.plan.name !== p.plan.name || shorter.price.currency !== p.price.currency) return null;
+  const asShorter = (shorter.price.amount * TERM_DAYS[p.term]) / TERM_DAYS[shorter.term];
+  const cents = Math.round(asShorter - p.price.amount);
+  if (cents < 1) return null;
+  return { cents, percent: Math.round((cents / asShorter) * 100), than: shorterPayments(p.term, shorter.term) };
+}
+
+/** A line with a spinner, while Allod waits for SHC. */
+function Waiting({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex items-center gap-2 text-muted" role="status">
+      <Spinner size={16} className="animate-spin" /> {children}
+    </p>
+  );
+}
+
 /** The SHC account Allod uses, in Gateway providers. */
 function ShcProvider({ account, onChange }: { account?: ShcAccount; onChange: (v: Domains) => void }) {
   const [error, setError] = useState<string | null>(null);
@@ -627,6 +666,7 @@ function ShcAccountForm({
           </label>
         </>
       )}
+      {busy && <Waiting>{own ? "Checking the account with SHC…" : "Making the account at SHC…"}</Waiting>}
       {error && <Alert tone="danger" title="SHC account">{error}</Alert>}
       <Footer onCancel={onCancel} busy={busy} label={own ? "Connect" : "Make the account"} disabled={!ready} />
     </form>
@@ -681,7 +721,7 @@ function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domai
       }}
     >
       {quoteError && <Alert tone="danger" title="Sovereign Hybrid Compute">{quoteError}</Alert>}
-      {!quote && !quoteError && <p className="text-muted">Asking SHC for its prices…</p>}
+      {!quote && !quoteError && <Waiting>Asking SHC for its prices…</Waiting>}
       {quote && (
         <div className="space-y-2" role="radiogroup" aria-label="Billing term">
           {quote.plans.map((p) => (
@@ -700,6 +740,16 @@ function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domai
                     <span className="font-normal text-muted"> (about {p.total_sats.toLocaleString()} sats)</span>
                   )}
                 </span>
+                {(() => {
+                  const saving = termSaving(quote.plans, p);
+                  return (
+                    saving && (
+                      <span className="block text-xs font-medium text-ok">
+                        Saves {fiat(saving.cents, p.price.currency)} ({saving.percent}%) vs {saving.than}
+                      </span>
+                    )
+                  );
+                })()}
                 <span className="block text-xs text-muted">
                   {p.plan.name}: {p.plan.cpu} CPU, {Math.round(p.plan.memory_mb / 1024)} GiB memory, {p.plan.disk_gb} GB disk,{" "}
                   {p.plan.template}
@@ -733,6 +783,7 @@ function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domai
         Buying and each automatic renewal are your approval for SHC's payment confirmations: Allod confirms them only up
         to this limit.
       </p>
+      {busy && <Waiting>Checking SHC's price and starting the purchase…</Waiting>}
       {error && <Alert tone="danger" title="Could not buy it">{error}</Alert>}
       <Footer
         onCancel={onCancel}
