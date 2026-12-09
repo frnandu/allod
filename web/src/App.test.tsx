@@ -1382,6 +1382,24 @@ describe("setup wizard", () => {
       expect((screen.getByLabelText("Not over the internet") as HTMLInputElement).checked).toBe(true);
     });
 
+    it("says that a node without an alias announces no address, with no restart pending", async () => {
+      session();
+      mockApi({
+        "/api/info": () => info(true),
+        "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+        "/api/settings/lightning": () => ({
+          ...both,
+          announced: null,
+          node: { pubkey: PUB, alias: null, announcement_addresses: [] },
+        }),
+      });
+      renderAt("/settings/lightning");
+      expect(await screen.findByText("Your node has no public name")).toBeTruthy();
+      expect(screen.getByText(/announces no address/)).toBeTruthy();
+      expect(screen.getByText(`${PUB}@${ONION}`)).toBeTruthy();
+      expect(screen.queryByText(/Not announced yet/)).toBeNull();
+    });
+
     it("picks the LSPs for just-in-time channels, asking before it restarts the node", async () => {
       session();
       const DEFAULT = `02${"ab".repeat(32)}@203.0.113.9:9735`;

@@ -14,6 +14,19 @@ use crate::error::ApiError;
 use crate::routes::auth::audit;
 use crate::AppState;
 
+/// Whether the node announces exactly what was chosen (it restarts to pick a change up).
+/// `None` when there is nothing to wait for: a node without an alias never announces its
+/// addresses (ldk-server's entrypoint leaves them out, ldk-node would not start).
+fn announced(mut want: Vec<&str>, mut have: Vec<&str>, alias: Option<&str>) -> Option<bool> {
+    want.sort_unstable();
+    have.sort_unstable();
+    let nameless = alias.is_none_or(|a| a.trim_matches(['\0', ' ']).is_empty());
+    if nameless && have.is_empty() && !want.is_empty() {
+        return None;
+    }
+    Some(want == have)
+}
+
 /// The settings plus what the node itself reports (alias, announced addresses).
 async fn view(state: &AppState) -> Result<Json<Value>, ApiError> {
     let Some(svc) = state.domains.as_ref() else {
@@ -24,15 +37,12 @@ async fn view(state: &AppState) -> Result<Json<Value>, ApiError> {
         Ok(n) => n.node_info().await.ok(),
         Err(_) => None,
     };
-    // Whether the node announces exactly what was chosen (it restarts to pick a change up).
     let announced = match (v["addresses"].as_array(), &info) {
-        (Some(want), Some(i)) => {
-            let mut want: Vec<&str> = want.iter().filter_map(|a| a.as_str()).collect();
-            let mut have: Vec<&str> = i.announcement_addresses.iter().map(|a| a.as_str()).collect();
-            want.sort_unstable();
-            have.sort_unstable();
-            Some(want == have)
-        }
+        (Some(want), Some(i)) => announced(
+            want.iter().filter_map(|a| a.as_str()).collect(),
+            i.announcement_addresses.iter().map(|a| a.as_str()).collect(),
+            i.alias.as_deref(),
+        ),
         _ => None,
     };
     v["available"] = json!(true);
@@ -253,4 +263,21 @@ pub async fn jit_quote(
         }
     }
     Ok(Json(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::announced;
+
+    #[test]
+    fn announced_needs_an_alias() {
+        let (a, b) = ("203.0.113.10:9735", "198.51.100.4:9735");
+        assert_eq!(announced(vec![a, b], vec![b, a], Some("alice")), Some(true));
+        assert_eq!(announced(vec![a], vec![], Some("alice")), Some(false), "restart pending");
+        // Without an alias the addresses are never announced: no restart to wait for.
+        assert_eq!(announced(vec![a], vec![], None), None);
+        assert_eq!(announced(vec![a], vec![], Some("")), None);
+        assert_eq!(announced(vec![a], vec![b], None), Some(false));
+        assert_eq!(announced(vec![], vec![], None), Some(true));
+    }
 }

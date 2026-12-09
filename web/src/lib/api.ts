@@ -513,7 +513,7 @@ export interface LightningSettings {
   tor_checked?: boolean;
   /** The last checks, connecting as a peer would. */
   reach?: { clearnet?: LightningReach | null; tor?: LightningReach | null } | null;
-  /** The node announces exactly `addresses` (null: unknown, node not ready). */
+  /** The node announces exactly `addresses` (null: unknown, node not ready, or it has no alias and so announces none). */
   announced?: boolean | null;
   node?: { pubkey: string; alias?: string | null; announcement_addresses: string[] } | null;
   gateways: {
