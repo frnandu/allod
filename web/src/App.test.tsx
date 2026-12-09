@@ -2589,6 +2589,41 @@ describe("accounts", () => {
     expect(direct.textContent).toContain("not on Umbrel");
   });
 
+  it("shows a rented gateway's invoice to pay from another wallet when Main is short", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const invoice = "lnbc14640000n1pexample";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => ({
+        domains: [],
+        dns_providers: [],
+        njalla_purchase: null,
+        tunnel: true,
+        lnvps: { account_pubkey: null },
+        shc: { connected: true, email: "npub1x@uid.ovh", auto: true, terms_url: "https://example.com/tos" },
+        gateways: [
+          {
+            id: 1, label: "Kansas", provider: "shc", ipv4: null, ipv6: null, mode: "dedicated", state: "ordering", tunnel: null,
+            last_handshake_at: null, expires_at: null, auto_renew: false, renew_max_sats: null, error: null, created_at: 1,
+            domains: [], lnvps: null,
+            progress: {
+              step: "pay",
+              plan: { name: "Kansas Starter", region: "Cherryvale, KS", term: "month", template: "debian13-cloud" },
+              needs_funds: true,
+              topup: { amount_cents: 732, sats: 1464000, invoice, tx: null },
+            },
+          },
+        ],
+      }),
+    });
+    renderAt("/settings/gateways");
+    expect(await screen.findByText(/Waiting for 1,464,000 sats: Main is short/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Kansas"));
+    expect(await screen.findByText("Main does not have enough to pay 1,464,000 sats.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy invoice" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open in wallet" }).getAttribute("href")).toBe(`lightning:${invoice}`);
+  });
+
   it("rents a gateway at Sovereign Hybrid Compute after making its account", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const terms = "https://blesta.sovereignhybridcompute.com/tos";

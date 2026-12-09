@@ -154,6 +154,10 @@ pub(super) struct Progress {
     invoice_id: Option<u64>,
     #[serde(default)]
     topup: Option<Topup>,
+    /// Main cannot pay the recorded top-up: it waits to be paid from another wallet (or
+    /// for Main to have enough).
+    #[serde(default)]
+    needs_funds: bool,
     /// SHC holds the order for a manual review before it provisions.
     #[serde(default)]
     manual_review: bool,
@@ -181,6 +185,10 @@ impl Rented for Progress {
     fn set_cap(&mut self, cap: Option<FiatCap>) {
         self.cap = cap;
         self.retry_at = 0;
+    }
+
+    fn needs_funds(&self) -> Option<u64> {
+        self.topup.as_ref().filter(|_| self.needs_funds).map(|t| t.sats)
     }
 
     fn advance<'a>(
@@ -843,6 +851,7 @@ impl DomainService {
             Some("paid") => {
                 tracing::info!(invoice = invoice_id, "SHC: invoice paid");
                 p.topup = None;
+                p.needs_funds = false;
                 return Ok(true);
             }
             Some("voided") => {
@@ -872,7 +881,20 @@ impl DomainService {
                     p.topup = None;
                 }
                 Sent::No if now() < p.retry_at => return Ok(false),
+                // Main cannot pay it: shown to be paid from another wallet, and the credit
+                // check below sees when that happened.
+                Sent::No if self.main_short(top.sats * 1000).await? => {
+                    if !p.needs_funds {
+                        tracing::info!(
+                            sats = top.sats,
+                            "SHC: Main is short; the credit invoice waits for another wallet"
+                        );
+                    }
+                    p.needs_funds = true;
+                    waiting_for_credit = true;
+                }
                 Sent::No => {
+                    p.needs_funds = false;
                     tracing::info!(sats = top.sats, usd = %dollars(top.amount_cents), "SHC: paying for account credit from Main");
                     match self.send_invoice(&top.invoice, "SHC", "Allod gateway server (SHC)").await
                     {
@@ -883,10 +905,15 @@ impl DomainService {
                             p.paid_sats += top.sats;
                             return Ok(false);
                         }
+                        // Refused before anything was sent: shown to be paid elsewhere.
+                        Err(crate::wallet::WalletError::InsufficientBalance) => {
+                            p.needs_funds = true;
+                            return Ok(false);
+                        }
                         Err(e) => {
                             // Kept: submission may have reached Lightning first.
                             p.retry_at = now() + PAY_RETRY_SECS;
-                            return Err(e);
+                            return Err(format!("paying SHC failed: {e}"));
                         }
                     }
                 }
@@ -915,6 +942,7 @@ impl DomainService {
             if r["status"] == "paid" {
                 tracing::info!(invoice = invoice_id, credit = %r["applied_credit"], "SHC: invoice paid from account credit");
                 p.topup = None;
+                p.needs_funds = false;
                 return Ok(true);
             }
             return Err(format!(

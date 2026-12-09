@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { CaretRight, CloudArrowUp, DownloadSimple, HardDrives, Plus, Spinner, Trash } from "@phosphor-icons/react";
+import { QRCodeSVG } from "qrcode.react";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -101,6 +102,42 @@ function planText(g: GatewayEntry, p: Progress): string {
     return `${p.plan.name ?? "Server"}, ${p.plan.template ?? "Debian"}, ${p.plan.region || "SHC"}, paid by the ${p.plan.term ?? "month"}`;
   }
   return `${p.plan.image}, ${p.plan.region}`;
+}
+
+/** The invoice Main cannot pay, to pay from another wallet. */
+function waitingInvoice(p: Progress): { invoice: string; sats: number } | null {
+  if (!p.needs_funds) return null;
+  const x = p.topup ?? p.payment;
+  if (!x?.invoice || x.tx) return null;
+  return { invoice: x.invoice, sats: "sats" in x ? x.sats : x.amount_sats };
+}
+
+/** Main is short: the provider's invoice as a QR code, to pay from another wallet. */
+function PayElsewhere({ invoice, sats }: { invoice: string; sats: number }) {
+  return (
+    <div className="space-y-3 rounded-lg border border-warn/60 p-3">
+      <p>
+        <span className="font-medium">Main does not have enough to pay {sats.toLocaleString()} sats.</span>{" "}
+        <span className="text-muted">
+          Pay this invoice from another wallet, or add funds to Main: Allod pays it by itself then.
+        </span>
+      </p>
+      <div className="flex flex-col items-center gap-2">
+        <a href={`lightning:${invoice}`} aria-label="Open the invoice in a wallet">
+          <QRCodeSVG value={invoice.toUpperCase()} size={220} level="L" marginSize={2} className="h-auto w-full max-w-[220px] rounded-lg bg-white" />
+        </a>
+        <div className="flex gap-2">
+          <CopyButton value={invoice} label="Copy invoice" />
+          <a href={`lightning:${invoice}`} className="inline-flex h-8 items-center rounded-full px-3 text-sm text-accent">
+            Open in wallet
+          </a>
+        </div>
+        <p className="flex items-center gap-2 text-xs text-muted">
+          <Spinner size={12} className="animate-spin" /> Waiting for the payment…
+        </p>
+      </div>
+    </div>
+  );
 }
 
 /** The currency a rented gateway's cap is in by default. */
@@ -206,6 +243,17 @@ export function GatewaySettings() {
                       )}
                     </span>
                     {g.error && <span className="block text-xs text-danger">{g.error}</span>}
+                    {(() => {
+                      const p = progressOf(g);
+                      const w = p && waitingInvoice(p);
+                      return (
+                        w && (
+                          <span className="block text-xs text-warn">
+                            Waiting for {w.sats.toLocaleString()} sats: Main is short. Open it to pay from another wallet.
+                          </span>
+                        )
+                      );
+                    })()}
                     {progressOf(g) && <RetryNote p={progressOf(g)!} error={g.error} />}
                   </span>
                   <CaretRight size={16} className="text-muted" />
@@ -935,10 +983,14 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
           <section className="space-y-2 rounded-lg bg-surface-2 p-3">
             <h3 className="font-medium">{PROVIDER[g.provider]}</h3>
             <PurchaseSteps g={g} p={p} />
+            {(() => {
+              const w = waitingInvoice(p);
+              return w && <PayElsewhere invoice={w.invoice} sats={w.sats} />;
+            })()}
             <p className="text-xs text-muted">
               {planText(g, p)}. Paid so far: {(p.paid_sats ?? 0).toLocaleString()} sats. Paid until {date(g.expires_at)}.
             </p>
-            {p.topup && (p.step === "pay" || p.step === "renew") && (
+            {p.topup && !p.needs_funds && (p.step === "pay" || p.step === "renew") && (
               <p className="text-xs text-muted">
                 {p.topup.tx
                   ? `Paid ${p.topup.sats.toLocaleString()} sats for ${fiat(p.topup.amount_cents, "USD")} of credit; waiting for SHC to add it.`

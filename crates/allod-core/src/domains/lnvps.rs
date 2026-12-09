@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::rented::{Rented, Run, Sent, PAY_RETRY_SECS, REFRESH_SECS, RENEW_BEFORE_SECS};
 use super::{mailbox, now, ssh, store, DomainError, DomainService, Gateway};
+use crate::wallet::WalletError;
 
 pub use super::rented::FiatCap;
 
@@ -117,6 +118,10 @@ pub(super) struct Progress {
     retry_at: i64,
     #[serde(default)]
     refreshed_at: i64,
+    /// Main cannot pay the recorded invoice: it waits to be paid from another wallet (or
+    /// for Main to have enough).
+    #[serde(default)]
+    needs_funds: bool,
     /// LNVPS asked for a verified email before ordering.
     #[serde(default)]
     email_needed: bool,
@@ -150,6 +155,10 @@ impl Rented for Progress {
         self.cap = cap;
         // A new cap is worth trying at once.
         self.retry_at = 0;
+    }
+
+    fn needs_funds(&self) -> Option<u64> {
+        self.payment.as_ref().filter(|_| self.needs_funds).map(|p| p.amount_sats)
     }
 
     fn advance<'a>(
@@ -715,6 +724,7 @@ impl DomainService {
                 tracing::info!(sats = pay.amount_sats, "LNVPS: payment confirmed by LNVPS");
                 p.paid_sats += pay.amount_sats;
                 p.payment = None;
+                p.needs_funds = false;
                 return Ok(true);
             }
             // Our side: the payment we started, or one started before a restart.
@@ -734,10 +744,25 @@ impl DomainService {
                 }
                 Sent::No if now() > pay.expires_at => {
                     p.payment = None;
-                    p.retry_at = now() + PAY_RETRY_SECS;
+                    // Waiting for funds: a fresh invoice to show at once.
+                    if !p.needs_funds {
+                        p.retry_at = now() + PAY_RETRY_SECS;
+                    }
                 }
                 Sent::No if now() < p.retry_at => return Ok(false),
-                Sent::No => return self.lnvps_send(p).await,
+                Sent::No => {
+                    // Main cannot pay it: shown to be paid from another wallet; LNVPS's
+                    // answer above says when that happened.
+                    p.needs_funds = self.main_short(pay.amount_sats * 1000).await?;
+                    if p.needs_funds {
+                        tracing::info!(
+                            sats = pay.amount_sats,
+                            "LNVPS: Main is short; the invoice waits for another wallet"
+                        );
+                        return Ok(false);
+                    }
+                    return self.lnvps_send(p).await;
+                }
             }
         }
         if now() < p.retry_at {
@@ -790,7 +815,12 @@ impl DomainService {
             amount_sats: sats,
             time: inv["time"].as_i64().unwrap_or(0),
             tx: None,
-            expires_at: now() + 600,
+            // Long enough to pay from another wallet, never past the invoice itself.
+            expires_at: d
+                .expires_at
+                .filter(|e| *e > now())
+                .unwrap_or(now() + 600)
+                .min(now() + 3600),
         });
         // Recorded before paying: saved by the caller, then paid on the next pass.
         Ok(false)
@@ -805,12 +835,17 @@ impl DomainService {
                 pay.tx = Some(tx);
                 Ok(false)
             }
+            // Refused before anything was sent: shown to be paid from another wallet.
+            Err(WalletError::InsufficientBalance) => {
+                p.needs_funds = true;
+                Ok(false)
+            }
             Err(e) => {
                 // Submission may have reached Lightning before wallet persistence failed.
                 // Keep provider id and exact invoice until reconciliation proves failure or
                 // an unsubmitted invoice expires.
                 p.retry_at = now() + PAY_RETRY_SECS;
-                Err(e)
+                Err(format!("paying LNVPS failed: {e}"))
             }
         }
     }

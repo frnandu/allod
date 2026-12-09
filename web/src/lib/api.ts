@@ -1282,7 +1282,11 @@ export interface RentedProgress {
   failures?: number;
   next_try_at?: number;
   /** SHC: account credit being bought for the invoice (paid once `tx` is set). */
-  topup?: { amount_cents: number; sats: number; tx: string | null } | null;
+  topup?: { amount_cents: number; sats: number; invoice: string; tx: string | null } | null;
+  /** LNVPS: the invoice being paid. */
+  payment?: { invoice: string; amount_sats: number; tx: string | null } | null;
+  /** Main cannot pay the recorded invoice: it waits to be paid from another wallet. */
+  needs_funds?: boolean;
   /** SHC: the order waits for a review by hand. */
   manual_review?: boolean;
 }

@@ -12,7 +12,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 
 use super::{lnvps, now, shc, ssh, store, DomainError, DomainService, Gateway};
-use crate::wallet::{PayRequest, Tx, WalletError};
+use crate::wallet::{fee_reserve_msat, PayRequest, Tx, WalletError};
 
 /// The SSH key Allod logs in to its gateways with.
 const SSH_SECRET: &str = "gateway_ssh";
@@ -62,6 +62,9 @@ pub(super) trait Rented: Serialize + DeserializeOwned + Default + Send + Sync {
     fn run(&mut self) -> &mut Run;
     /// Sets the fiat cap, and makes a payment that waited on the old one try again now.
     fn set_cap(&mut self, cap: Option<FiatCap>);
+    /// Sats a recorded invoice asks that Main cannot pay: the owner pays it from another
+    /// wallet, or adds funds to Main.
+    fn needs_funds(&self) -> Option<u64>;
     /// Runs the steps that can run now.
     fn advance<'a>(
         svc: &'a DomainService,
@@ -147,7 +150,16 @@ impl DomainService {
                 .await;
         }
         if step == "done" || step == "renew" {
-            self.gateway_alerts(g.id, P::NAME, &step, error.as_deref()).await;
+            // A renewal Main cannot pay is no error (the invoice waits for another wallet),
+            // but the owner must hear about it like one.
+            let alert = error.clone().or_else(|| {
+                p.needs_funds().map(|sats| {
+                    format!(
+                        "Main does not have the {sats} sats it costs; add funds or pay the invoice from another wallet"
+                    )
+                })
+            });
+            self.gateway_alerts(g.id, P::NAME, &step, alert.as_deref()).await;
         }
         // Mid-purchase: the next step (or the retry of a failed one) comes soon.
         step != "done"
@@ -319,16 +331,33 @@ impl DomainService {
         })
     }
 
+    /// Main cannot pay `amount_msat` with the fee reserve the wallet holds back for it
+    /// (the same rule the wallet applies before it pays).
+    pub(super) async fn main_short(&self, amount_msat: u64) -> Result<bool, String> {
+        let wallet = self.wallet.get().cloned().ok_or("the wallet is not running yet")?;
+        let balance = wallet
+            .balance(None)
+            .await
+            .map_err(|e| format!("reading Main's balance failed: {e}"))?;
+        let need = amount_msat.saturating_add(fee_reserve_msat(amount_msat, None));
+        Ok(balance < i64::try_from(need).unwrap_or(i64::MAX))
+    }
+
     /// Pays a recorded invoice from Main; returns our transaction id. On an error the
     /// caller keeps the invoice: submission may have reached Lightning before the wallet
-    /// stored it, and [`Self::sent_state`] finds out.
+    /// stored it, and [`Self::sent_state`] finds out. [`WalletError::InsufficientBalance`]
+    /// is refused before anything is sent.
     pub(super) async fn send_invoice(
         &self,
         invoice: &str,
         who: &str,
         comment: &str,
-    ) -> Result<String, String> {
-        let wallet = self.wallet.get().cloned().ok_or("the wallet is not running yet")?;
+    ) -> Result<String, WalletError> {
+        let wallet = self
+            .wallet
+            .get()
+            .cloned()
+            .ok_or_else(|| WalletError::Internal("the wallet is not running yet".into()))?;
         let tx = wallet
             .pay(PayRequest {
                 app_id: None,
@@ -338,8 +367,7 @@ impl DomainService {
                 ),
                 ..Default::default()
             })
-            .await
-            .map_err(|e| format!("paying {who} failed: {e}"))?;
+            .await?;
         Ok(tx.public_id)
     }
 

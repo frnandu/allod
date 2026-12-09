@@ -2632,6 +2632,10 @@ struct ShcMock {
     credit: u64,
     /// Credit bought, added at the next look (as BTCPay's webhook would).
     pending_credit: u64,
+    /// Credit bought stays pending (its invoice is not paid yet).
+    hold_credit: bool,
+    /// What a credit invoice asks, in msat (0: 7.32 USD at 100,000 USD/BTC).
+    topup_msat: u64,
     invoice_paid: bool,
     /// Renewal invoices made, and the renewal invoice paid.
     renewals: usize,
@@ -2703,7 +2707,9 @@ async fn shc_mock() -> (Arc<Mutex<ShcMock>>, String) {
                 assert!(basic(&m, &h));
                 let c = {
                     let mut m = m.lock().unwrap();
-                    m.credit += std::mem::take(&mut m.pending_credit);
+                    if !m.hold_credit {
+                        m.credit += std::mem::take(&mut m.pending_credit);
+                    }
                     m.credit
                 };
                 Json(json!({"data": {"due": [], "credit": [{"currency": "USD",
@@ -2762,14 +2768,13 @@ async fn shc_mock() -> (Arc<Mutex<ShcMock>>, String) {
                     return r;
                 }
                 assert_eq!((b["amount"].as_str(), b["currency"].as_str()), (Some("7.32"), Some("USD")));
-                let n = {
+                let (n, msat) = {
                     let mut m = m.lock().unwrap();
                     m.topups += 1;
                     m.pending_credit += 732;
-                    m.topups
+                    (m.topups, if m.topup_msat == 0 { 7_320_000 } else { m.topup_msat })
                 };
-                // 7.32 USD at 100,000 USD/BTC.
-                let inv = allod_ln::mock::MockBackend::make_invoice(Some(7_320_000), &format!("{:064x}", n + 900));
+                let inv = allod_ln::mock::MockBackend::make_invoice(Some(msat), &format!("{:064x}", n + 900));
                 Json(json!({"data": {"status": "checkout_required", "type": "account_credit",
                     "amount": "7.32", "currency": "USD", "bolt11": inv,
                     "checkout_url": "https://btcpay.example/i/x"}}))
@@ -2967,4 +2972,54 @@ async fn an_shc_gateway_renews_itself_once_within_its_cap() {
     );
     let progress: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
     assert_eq!(progress["step"], "done");
+}
+
+/// Main cannot pay: the credit invoice waits, shown to be paid from another wallet, and
+/// nothing leaves Main. Once it is paid elsewhere, Allod settles SHC's invoice with it.
+#[tokio::test]
+async fn an_shc_invoice_main_cannot_pay_waits_for_another_wallet() {
+    let (m, url) = shc_mock().await;
+    let t = harness(
+        DomainConfig { shc_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    // 7.32 USD at 500 USD/BTC is 1,464,000 sats: more than Main's 1,000,000.
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 500.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    {
+        let mut sm = m.lock().unwrap();
+        sm.hold_credit = true;
+        sm.topup_msat = 1_464_000_000;
+    }
+    t.svc.shc_create_account(true, None).await.unwrap();
+    let g = t.svc.shc_buy(None, "month", 2_000_000, false, None, None).await.unwrap();
+    for _ in 0..6 {
+        t.svc.rented_upkeep().await;
+    }
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    let progress: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
+    assert_eq!(progress["step"], "pay", "{row:?}");
+    assert_eq!(progress["needs_funds"], true, "{row:?}");
+    assert!(row.error.is_none(), "waiting for funds is no error: {row:?}");
+    let invoice = progress["topup"]["invoice"].as_str().unwrap();
+    assert!(invoice.starts_with("lnbcrtmock1464000000"));
+    assert_eq!(m.lock().unwrap().topups, 1, "the same invoice stays shown");
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"), "nothing left Main");
+
+    // Paid from another wallet: the credit lands, the invoice is settled with it.
+    m.lock().unwrap().hold_credit = false;
+    for _ in 0..3 {
+        t.svc.rented_upkeep().await;
+    }
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    let progress: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
+    assert!(m.lock().unwrap().invoice_paid);
+    assert_eq!(progress["needs_funds"], false);
+    assert_ne!(progress["step"], "pay");
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"), "still nothing from Main");
 }
