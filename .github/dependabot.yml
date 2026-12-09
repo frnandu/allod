@@ -41,6 +41,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Its ref is the Rust version it installs, kept equal to rust-toolchain.toml by hand:
+    # a "newer" tag is not a newer action but another (or a nonexistent) Rust.
+    ignore:
+      - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:
         patterns: ["*"]
