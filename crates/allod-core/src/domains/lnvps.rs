@@ -5,6 +5,7 @@
 //! resumes where it stopped: `order` (SSH key, VM) → `pay` → `provision` (wait for the
 //! IPv4) → `setup` (run the setup script) → `done`, and `renew` before it expires. An
 //! invoice is recorded before it is paid, and a payment is never started twice for it.
+//! The loop around the steps is shared with other providers ([`super::rented`]).
 
 use std::time::Duration;
 
@@ -14,28 +15,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::rented::{Rented, Run, Sent, PAY_RETRY_SECS, REFRESH_SECS, RENEW_BEFORE_SECS};
 use super::{mailbox, now, ssh, store, DomainError, DomainService, Gateway};
-use crate::wallet::{PayRequest, WalletError};
+
+pub use super::rented::FiatCap;
 
 pub const DEFAULT_URL: &str = "https://api.lnvps.net";
-/// The SSH key Allod logs in to its gateways with.
-const SSH_SECRET: &str = "gateway_ssh";
-/// Renew this long before the paid time ends.
-const RENEW_BEFORE_SECS: i64 = 3 * 86_400;
-/// After a failed payment, wait this long before asking for a new invoice.
-const PAY_RETRY_SECS: i64 = 600;
-/// How often a running gateway's expiry is read again from LNVPS.
-const REFRESH_SECS: i64 = 6 * 3600;
-/// After a failed step, wait this long before running it again; doubled after every
-/// further failure, up to [`STEP_RETRY_MAX_SECS`].
-const STEP_RETRY_SECS: i64 = 60;
-const STEP_RETRY_MAX_SECS: i64 = 900;
-
-/// How long to wait before the next try after `failures` failures in a row.
-fn step_backoff(failures: u32) -> i64 {
-    let n = failures.saturating_sub(1).min(10);
-    (STEP_RETRY_SECS << n).min(STEP_RETRY_MAX_SECS)
-}
+/// `gateways.provider`.
+pub const PROVIDER: &str = "lnvps";
 
 #[derive(Debug, Clone)]
 pub struct Lnvps {
@@ -117,8 +104,9 @@ struct Payment {
 
 /// The purchase's progress (`gateways.provider_data`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Progress {
-    step: String,
+pub(super) struct Progress {
+    #[serde(flatten)]
+    run: Run,
     plan: Plan,
     /// Most the first payment may cost.
     max_sats: u64,
@@ -149,21 +137,28 @@ struct Progress {
     /// versions were kept).
     #[serde(default)]
     script_version: u32,
-    /// When the current step started (shown with how long it usually takes).
-    #[serde(default)]
-    step_since: i64,
-    /// Failures of the current step in a row, and when it runs again after the last one.
-    #[serde(default)]
-    failures: u32,
-    #[serde(default)]
-    next_try_at: i64,
 }
 
-/// At most `amount` of `currency` per payment.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct FiatCap {
-    pub currency: String,
-    pub amount: f64,
+impl Rented for Progress {
+    const NAME: &'static str = "LNVPS";
+
+    fn run(&mut self) -> &mut Run {
+        &mut self.run
+    }
+
+    fn set_cap(&mut self, cap: Option<FiatCap>) {
+        self.cap = cap;
+        // A new cap is worth trying at once.
+        self.retry_at = 0;
+    }
+
+    fn advance<'a>(
+        svc: &'a DomainService,
+        g: &'a Gateway,
+        p: &'a mut Self,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'a {
+        svc.lnvps_step(g, p)
+    }
 }
 
 fn data(v: &Value) -> &Value {
@@ -387,15 +382,6 @@ impl DomainService {
             .map_err(|e| DomainError::Internal(e.to_string()))
     }
 
-    fn ssh_key(&self) -> Result<String, DomainError> {
-        if let Some(k) = self.secrets.read(SSH_SECRET)? {
-            return Ok(k.to_string());
-        }
-        let k = ssh::new_key().map_err(DomainError::Internal)?;
-        self.secrets.write(SSH_SECRET, &k)?;
-        Ok(k)
-    }
-
     /// What a gateway at LNVPS costs now.
     pub async fn lnvps_quote(&self) -> Result<Value, DomainError> {
         let keys = self.lnvps_keys()?;
@@ -423,7 +409,6 @@ impl DomainService {
         self.wallet
             .get()
             .ok_or_else(|| DomainError::Conflict("the wallet is not running yet".into()))?;
-        self.lnvps_keys()?;
         let keys = self.lnvps_keys()?;
         let plan = self.lnvps.quote(Some(&keys)).await.map_err(DomainError::Upstream)?;
         let price = plan.total_msat().div_ceil(1000);
@@ -440,14 +425,13 @@ impl DomainService {
         let index = store::free_tunnel_index(&self.pool).await?;
         let label = label.map(str::trim).filter(|l| !l.is_empty()).unwrap_or("LNVPS").to_string();
         let id =
-            store::insert_gateway(&self.pool, &label, "lnvps", None, "dedicated", index).await?;
+            store::insert_gateway(&self.pool, &label, PROVIDER, None, "dedicated", index).await?;
         self.new_gateway_key(id).await?;
         let progress = Progress {
-            step: "order".into(),
+            run: Run { step: "order".into(), step_since: now(), ..Default::default() },
             plan,
             max_sats,
             cap,
-            step_since: now(),
             ..Default::default()
         };
         sqlx::query(
@@ -479,7 +463,7 @@ impl DomainService {
         self.lnvps.set_email(&keys, &account, email).await.map_err(DomainError::Upstream)?;
         // The owner clicks the link in that mailbox; Allod stops looking at its own.
         for g in
-            store::list_gateways(&self.pool).await?.into_iter().filter(|g| g.provider == "lnvps")
+            store::list_gateways(&self.pool).await?.into_iter().filter(|g| g.provider == PROVIDER)
         {
             let Some(mut p) =
                 g.provider_data.as_deref().and_then(|d| serde_json::from_str::<Progress>(d).ok())
@@ -488,7 +472,7 @@ impl DomainService {
             };
             p.email = Some(email.to_string());
             p.email_since = now();
-            p.next_try_at = 0;
+            p.run.next_try_at = 0;
             sqlx::query("UPDATE gateways SET provider_data = $1 WHERE id = $2")
                 .bind(serde_json::to_string(&p).unwrap_or_default())
                 .bind(g.id)
@@ -503,146 +487,6 @@ impl DomainService {
     pub(super) async fn lnvps_view(&self) -> Value {
         let pubkey = self.lnvps_keys().ok().map(|k| k.public_key().to_hex());
         json!({ "account_pubkey": pubkey })
-    }
-
-    /// Advances every LNVPS gateway (buying, setting up, renewing).
-    pub(super) async fn lnvps_upkeep(&self) {
-        let Ok(_buying) = self.buying.try_lock() else { return };
-        let Ok(gateways) = store::list_gateways(&self.pool).await else { return };
-        let mut active = false;
-        for g in gateways.into_iter().filter(|g| g.provider == "lnvps") {
-            let mut p: Progress = g
-                .provider_data
-                .as_deref()
-                .and_then(|d| serde_json::from_str(d).ok())
-                .unwrap_or_default();
-            let before = serde_json::to_string(&p).unwrap_or_default();
-            let step_before = p.step.clone();
-            let t = now();
-            if p.step_since == 0 {
-                p.step_since = t;
-            }
-            // A failed step waits for its retry time; the last error stays shown meanwhile.
-            let error = if p.next_try_at > t {
-                g.error.clone()
-            } else {
-                match self.lnvps_step(&g, &mut p).await {
-                    Ok(()) => {
-                        p.failures = 0;
-                        p.next_try_at = 0;
-                        None
-                    }
-                    Err(e) => {
-                        p.failures += 1;
-                        p.next_try_at = now() + step_backoff(p.failures);
-                        tracing::warn!(gateway = g.id, error = %e, failures = p.failures, retry_in = p.next_try_at - now(), "LNVPS gateway");
-                        Some(e)
-                    }
-                }
-            };
-            // Mid-purchase: the next step (or the retry of a failed one) comes soon
-            // (waiting on LNVPS, the payment or the server).
-            active |= p.step != "done";
-            if p.step != step_before {
-                tracing::info!(gateway = g.id, from = %step_before, to = %p.step, "LNVPS gateway: next step");
-                p.step_since = now();
-                p.failures = 0;
-                p.next_try_at = 0;
-                self.trigger();
-            }
-            let after = serde_json::to_string(&p).unwrap_or_default();
-            if after != before || error != g.error {
-                let _ =
-                    sqlx::query("UPDATE gateways SET provider_data = $1, error = $2 WHERE id = $3")
-                        .bind(after)
-                        .bind(&error)
-                        .bind(g.id)
-                        .execute(&self.pool)
-                        .await;
-            }
-            if p.step == "done" || p.step == "renew" {
-                self.gateway_alerts(g.id, &p.step, error.as_deref()).await;
-            }
-        }
-        self.lnvps_active.store(active, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Alerts the owner about a gateway's paid time (SPEC §8.9): 7 and 2 days before it
-    /// ends when it does not renew itself, when it has ended, and when automatic renewal
-    /// fails. Keys carry the paid-until time, so a renewal starts afresh and clears the old
-    /// alerts.
-    pub(super) async fn gateway_alerts(&self, id: i64, step: &str, error: Option<&str>) {
-        let Ok(Some(g)) = store::gateway(&self.pool, id).await else { return };
-        let Some(exp) = g.expires_at else { return };
-        let prefix = format!("gateway:{id}:");
-        let current = format!("{prefix}{exp}:");
-        let _ = crate::alerts::resolve_except(&self.pool, &prefix, &current).await;
-        let served: Vec<String> = store::list_domains(&self.pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| d.gateway_id == Some(id))
-            .map(|d| d.name)
-            .collect();
-        let serves = if served.is_empty() {
-            String::new()
-        } else {
-            format!(" It serves {}.", served.join(", "))
-        };
-        let label = g.label.clone();
-        let url = Some("/settings/gateways");
-        let left = exp - now();
-        let raise = |key: &'static str, title: String, body: String| {
-            let pool = self.pool.clone();
-            let key = format!("{current}{key}");
-            async move {
-                let _ = crate::alerts::raise(&pool, &key, "gateway", &title, &body, url).await;
-            }
-        };
-        if step == "renew" {
-            if let Some(e) = error {
-                raise(
-                    "renew_failed",
-                    format!("Gateway {label}: automatic renewal failed"),
-                    format!(
-                        "{e}.{serves} Check the cap and Main's balance in Settings → Gateways."
-                    ),
-                )
-                .await;
-            }
-        }
-        if left <= 0 {
-            raise(
-                "expired",
-                format!("Gateway {label} has expired"),
-                format!(
-                    "Payments through it stop.{serves} Renew it soon: after a grace period LNVPS deletes the server and its IP changes."
-                ),
-            )
-            .await;
-            return;
-        }
-        // With automatic renewal, only a renewal that keeps failing warns (above).
-        if g.auto_renew {
-            return;
-        }
-        let days = (left + 86_399) / 86_400;
-        for (limit, key) in [(2 * 86_400, "2d"), (7 * 86_400, "7d")] {
-            if left <= limit {
-                raise(
-                    key,
-                    format!(
-                        "Gateway {label} expires in {days} day{}",
-                        if days == 1 { "" } else { "s" }
-                    ),
-                    format!(
-                        "Renew it, or turn on automatic renewal, in Settings → Gateways.{serves}"
-                    ),
-                )
-                .await;
-                break;
-            }
-        }
     }
 
     /// LNVPS wants a verified email before ordering. Allod gives it the account key's
@@ -686,67 +530,11 @@ impl DomainService {
         Ok(true)
     }
 
-    /// A fiat cap in sats now, at the owner's rate source. No rate, no payment.
-    async fn fiat_cap_sats(&self, c: &FiatCap) -> Result<u64, String> {
-        let fiat = self.fiat.get().ok_or("no exchange rates here to convert the cap")?;
-        let source = self
-            .db
-            .config_get(allod_db::config_keys::FIAT_SOURCE)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|e| crate::RateSource::parse(&e.value))
-            .unwrap_or(crate::RateSource::Yadio);
-        let price = fiat
-            .price(source, &c.currency.to_ascii_uppercase())
-            .await
-            .map_err(|e| format!("cannot convert the cap of {} {}: {e}", c.amount, c.currency))?;
-        if !(price.is_finite() && price > 0.0) {
-            return Err("the exchange rate is not usable".into());
-        }
-        Ok((c.amount / price * 100_000_000.0).floor() as u64)
-    }
-
-    /// Sets the fiat cap of an LNVPS gateway (first payment and renewals); `None`
-    /// goes back to the sats caps.
-    pub async fn lnvps_set_cap(&self, id: i64, cap: Option<FiatCap>) -> Result<(), DomainError> {
-        if let Some(c) = &cap {
-            if !(c.amount.is_finite() && c.amount > 0.0) || c.currency.trim().len() != 3 {
-                return Err(DomainError::BadRequest(
-                    "the cap is an amount and a 3-letter currency".into(),
-                ));
-            }
-        }
-        let g = store::gateway(&self.pool, id).await?.ok_or_else(|| super::not_found("gateway"))?;
-        if g.provider != "lnvps" {
-            return Err(DomainError::BadRequest("only LNVPS gateways are paid by Allod".into()));
-        }
-        let mut p: Progress = g
-            .provider_data
-            .as_deref()
-            .and_then(|d| serde_json::from_str(d).ok())
-            .unwrap_or_default();
-        p.cap = cap.map(|c| FiatCap {
-            currency: c.currency.trim().to_ascii_uppercase(),
-            amount: c.amount,
-        });
-        // A new cap is worth trying at once.
-        p.retry_at = 0;
-        p.next_try_at = 0;
-        sqlx::query("UPDATE gateways SET provider_data = $1, error = NULL WHERE id = $2")
-            .bind(serde_json::to_string(&p).unwrap_or_default())
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        self.trigger();
-        Ok(())
-    }
-
     /// Runs the steps that can run now.
     async fn lnvps_step(&self, g: &Gateway, p: &mut Progress) -> Result<(), String> {
         let keys = self.lnvps_keys().map_err(|e| e.to_string())?;
         for _ in 0..6 {
-            match p.step.as_str() {
+            match p.run.step.as_str() {
                 "order" => {
                     if p.email_needed && !self.lnvps_verify_email(&keys, p).await? {
                         return Ok(());
@@ -814,7 +602,7 @@ impl DomainService {
                     );
                     p.email_needed = false;
                     self.set_gateway(g.id, Some(&vm_id.to_string()), None, None, None).await;
-                    p.step = "pay".into();
+                    p.run.step = "pay".into();
                     // Saved before anything is paid; paying follows in seconds, not at
                     // the next 5-minute run.
                     self.trigger();
@@ -824,13 +612,14 @@ impl DomainService {
                     let vm = g.provider_ref.as_deref().ok_or("no server id")?;
                     let cap = match &p.cap {
                         Some(c) => self.fiat_cap_sats(c).await?,
-                        None if p.step == "pay" => p.max_sats,
+                        None if p.run.step == "pay" => p.max_sats,
                         None => g.renew_max_sats.unwrap_or(0).max(0) as u64,
                     };
                     if !self.lnvps_pay(&keys, vm, cap, p).await? {
                         return Ok(());
                     }
-                    p.step = if p.step == "pay" { "provision".into() } else { "done".into() };
+                    p.run.step =
+                        if p.run.step == "pay" { "provision".into() } else { "done".into() };
                     p.refreshed_at = 0;
                 }
                 "provision" => {
@@ -847,68 +636,22 @@ impl DomainService {
                     if let Some(u) = vm["image"]["default_username"].as_str() {
                         p.plan.username = u.to_string();
                     }
-                    p.step = "setup".into();
+                    p.run.step = "setup".into();
                     return Ok(()); // the next pass sees the IPv4 on the row
                 }
                 "setup" => {
-                    let ip = g.ipv4.as_deref().ok_or("no IPv4 yet")?;
-                    let script = self.setup_script(g.id).await.map_err(|e| e.to_string())?;
-                    let key = self.ssh_key().map_err(|e| e.to_string())?;
-                    let command = if p.plan.username == "root" { "sh -s" } else { "sudo sh -s" };
-                    tracing::info!(gateway = g.id, ip, user = %p.plan.username, "LNVPS: running the gateway setup over SSH");
-                    let out = ssh::run(
-                        ip,
-                        &p.plan.username,
-                        &key,
-                        p.host_key.as_deref(),
-                        command,
-                        script.as_bytes(),
-                    )
-                    .await?;
-                    if p.host_key.is_none() {
-                        p.host_key = out.host_key.clone();
-                    }
-                    if out.exit != Some(0) {
-                        let code = out.exit.map_or("no exit code".into(), |c| format!("exit {c}"));
-                        return Err(format!(
-                            "the setup script failed ({code}): {}",
-                            out.output
-                                .lines()
-                                .rev()
-                                .find(|l| !l.trim().is_empty())
-                                .unwrap_or_default()
-                        ));
-                    }
-                    let _ = sqlx::query("UPDATE gateways SET state = 'setup' WHERE id = $1")
-                        .bind(g.id)
-                        .execute(&self.pool)
-                        .await;
-                    tracing::info!(
-                        gateway = g.id,
-                        ip,
-                        "LNVPS: gateway set up; payments can go through it"
-                    );
+                    p.host_key = self.run_setup(g, &p.plan.username, p.host_key.as_deref()).await?;
                     p.script_version = super::gateway::SCRIPT_VERSION;
-                    p.step = "done".into();
+                    p.run.step = "done".into();
                     return Ok(());
                 }
                 "done" => {
-                    // Lightning goes through this gateway, whose setup predates it: run the
-                    // (idempotent) setup again so the server passes the port on.
-                    if p.script_version < super::gateway::SCRIPT_VERSION
-                        && g.ipv4.is_some()
-                        && self
-                            .lightning_config()
-                            .await
-                            .ok()
-                            .flatten()
-                            .is_some_and(|l| l.gateway_id == g.id)
-                    {
+                    if self.needs_setup_again(g, p.script_version).await {
                         tracing::info!(
                             gateway = g.id,
                             "LNVPS: setting the gateway up again for Lightning"
                         );
-                        p.step = "setup".into();
+                        p.run.step = "setup".into();
                         continue;
                     }
                     if now() - p.refreshed_at > REFRESH_SECS {
@@ -925,19 +668,14 @@ impl DomainService {
                         return Ok(());
                     }
                     let Some(exp) = g.expires_at else { return Ok(()) };
-                    if now() > exp && g.state != "expired" {
-                        let _ = sqlx::query("UPDATE gateways SET state = 'expired' WHERE id = $1")
-                            .bind(g.id)
-                            .execute(&self.pool)
-                            .await;
-                    }
+                    self.mark_expired(g).await;
                     if g.auto_renew && exp - now() < RENEW_BEFORE_SECS {
                         tracing::info!(
                             gateway = g.id,
                             expires_at = exp,
                             "LNVPS: renewing the server"
                         );
-                        p.step = "renew".into();
+                        p.run.step = "renew".into();
                         continue;
                     }
                     return Ok(());
@@ -951,29 +689,6 @@ impl DomainService {
     async fn lnvps_vm(&self, keys: &Keys, g: &Gateway) -> Result<Value, String> {
         let vm = g.provider_ref.as_deref().ok_or("no server id")?;
         self.lnvps.call(Some(keys), reqwest::Method::GET, &format!("/api/v1/vm/{vm}"), None).await
-    }
-
-    async fn set_gateway(
-        &self,
-        id: i64,
-        provider_ref: Option<&str>,
-        ipv4: Option<&str>,
-        ipv6: Option<&str>,
-        expires_at: Option<i64>,
-    ) {
-        let _ = sqlx::query(
-            "UPDATE gateways SET provider_ref = COALESCE($1, provider_ref), ipv4 = COALESCE($2, ipv4), \
-             ipv6 = COALESCE($3, ipv6), expires_at = COALESCE($4, expires_at), \
-             state = CASE WHEN state = 'expired' AND $4 > $5 THEN 'setup' ELSE state END WHERE id = $6",
-        )
-        .bind(provider_ref)
-        .bind(ipv4)
-        .bind(ipv6)
-        .bind(expires_at)
-        .bind(now())
-        .bind(id)
-        .execute(&self.pool)
-        .await;
     }
 
     /// Pays one interval of server `vm`, at most `cap` sats. True once LNVPS has the
@@ -1002,47 +717,27 @@ impl DomainService {
                 p.payment = None;
                 return Ok(true);
             }
-            // A wallet call can fail after submitting Lightning. Reconcile every pending
-            // attempt before deciding its invoice was never sent or may be replaced.
-            wallet
-                .reconcile()
-                .await
-                .map_err(|e| format!("reconciling LNVPS payment failed: {e}"))?;
             // Our side: the payment we started, or one started before a restart.
-            let tx = match &pay.tx {
-                Some(id) => match wallet.transaction(id).await {
-                    Ok(tx) => Some(tx),
-                    Err(WalletError::NotFound) => None,
-                    Err(e) => return Err(format!("reading LNVPS payment failed: {e}")),
-                },
-                None => wallet
-                    .outgoing_transaction_for_invoice(&pay.invoice, None)
-                    .await
-                    .map_err(|e| format!("finding LNVPS payment failed: {e}"))?,
-            };
-            match tx {
-                Some(t) if t.state == "FAILED" => {
+            match self.sent_state(pay.tx.as_deref(), &pay.invoice).await? {
+                Sent::Failed(reason) => {
                     p.payment = None;
                     p.retry_at = now() + PAY_RETRY_SECS;
-                    return Err(format!(
-                        "paying LNVPS failed: {}",
-                        t.failure_reason.unwrap_or_else(|| "payment failed".into())
-                    ));
+                    return Err(format!("paying LNVPS failed: {reason}"));
                 }
                 // In flight or settled: LNVPS records it shortly.
-                Some(t) => {
+                Sent::Yes(t) => {
                     tracing::info!(state = %t.state, sats = pay.amount_sats, "LNVPS: payment sent, waiting for LNVPS to confirm it");
                     if let Some(x) = p.payment.as_mut() {
                         x.tx = Some(t.public_id);
                     }
                     return Ok(false);
                 }
-                None if now() > pay.expires_at => {
+                Sent::No if now() > pay.expires_at => {
                     p.payment = None;
                     p.retry_at = now() + PAY_RETRY_SECS;
                 }
-                None if now() < p.retry_at => return Ok(false),
-                None => return self.lnvps_send(&wallet, p).await,
+                Sent::No if now() < p.retry_at => return Ok(false),
+                Sent::No => return self.lnvps_send(p).await,
             }
         }
         if now() < p.retry_at {
@@ -1102,23 +797,12 @@ impl DomainService {
     }
 
     /// Starts the recorded payment.
-    async fn lnvps_send(&self, wallet: &crate::Wallet, p: &mut Progress) -> Result<bool, String> {
+    async fn lnvps_send(&self, p: &mut Progress) -> Result<bool, String> {
         let Some(pay) = p.payment.as_mut() else { return Ok(false) };
         tracing::info!(sats = pay.amount_sats, "LNVPS: paying the invoice from Main");
-        let tx = wallet
-            .pay(PayRequest {
-                app_id: None,
-                payment: pay.invoice.clone(),
-                metadata: Some(
-                    json!({"recipient_data": {"identifier": "LNVPS"}, "comment": "Allod gateway server (LNVPS)"})
-                        .to_string(),
-                ),
-                ..Default::default()
-            })
-            .await;
-        match tx {
-            Ok(t) => {
-                pay.tx = Some(t.public_id);
+        match self.send_invoice(&pay.invoice, "LNVPS", "Allod gateway server (LNVPS)").await {
+            Ok(tx) => {
+                pay.tx = Some(tx);
                 Ok(false)
             }
             Err(e) => {
@@ -1126,7 +810,7 @@ impl DomainService {
                 // Keep provider id and exact invoice until reconciliation proves failure or
                 // an unsubmitted invoice expires.
                 p.retry_at = now() + PAY_RETRY_SECS;
-                Err(format!("paying LNVPS failed: {e}"))
+                Err(e)
             }
         }
     }
@@ -1154,13 +838,6 @@ fn wants_email(e: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_failed_step_waits_longer_each_time() {
-        let waits: Vec<i64> = (1..=6).map(step_backoff).collect();
-        assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
-        assert_eq!(step_backoff(u32::MAX), STEP_RETRY_MAX_SECS);
-    }
 
     #[test]
     fn images_and_ips() {

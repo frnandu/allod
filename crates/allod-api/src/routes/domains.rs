@@ -584,7 +584,7 @@ pub async fn update_gateway(
     )
     .await?;
     if let Some(cap) = req.cap {
-        svc.lnvps_set_cap(id, cap.map(FiatCap::from)).await?;
+        svc.gateway_set_cap(id, cap.map(FiatCap::from)).await?;
     }
     audit(&state, "gateway_changed", json!({"id": id}), unix_now()).await;
     svc.reconcile().await;

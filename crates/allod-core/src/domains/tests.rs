@@ -1012,24 +1012,24 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
     let active = || crate::alerts::active(&t.svc.pool);
     // Far away: nothing.
     set_exp(now() + 30 * 86_400).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     assert!(active().await.unwrap().is_empty());
     // Within a week: one alert, raised once.
     let exp = now() + 5 * 86_400;
     set_exp(exp).await;
-    t.svc.gateway_alerts(g, "done", None).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     let a = active().await.unwrap();
     assert_eq!(a.len(), 1);
     assert_eq!(a[0].title, "Gateway Dublin expires in 5 days");
     assert!(a[0].body.contains("pay.example.com"), "{}", a[0].body);
     // Two days left: a second one.
     set_exp(now() + 86_400).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     assert!(active().await.unwrap().iter().any(|a| a.title == "Gateway Dublin expires in 1 day"));
     // Renewed: the old alerts go.
     set_exp(now() + 60 * 86_400).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     assert!(active().await.unwrap().is_empty(), "renewal clears them");
     // Ended: an alert, also with automatic renewal on.
     sqlx::query("UPDATE gateways SET auto_renew = TRUE WHERE id = $1")
@@ -1039,7 +1039,12 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
         .unwrap();
     set_exp(now() - 60).await;
     t.svc
-        .gateway_alerts(g, "renew", Some("LNVPS asks 20000 sats, more than the 15000 allowed"))
+        .gateway_alerts(
+            g,
+            "LNVPS",
+            "renew",
+            Some("LNVPS asks 20000 sats, more than the 15000 allowed"),
+        )
         .await;
     let a = active().await.unwrap();
     assert!(a.iter().any(|a| a.title == "Gateway Dublin has expired"));
@@ -1048,7 +1053,7 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
     for x in &a {
         assert!(crate::alerts::dismiss(&t.svc.pool, x.id).await.unwrap());
     }
-    t.svc.gateway_alerts(g, "renew", Some("again")).await;
+    t.svc.gateway_alerts(g, "LNVPS", "renew", Some("again")).await;
     assert!(active().await.unwrap().is_empty());
 }
 
@@ -1453,7 +1458,7 @@ async fn an_lnvps_gateway_is_bought_paid_once_and_set_up() {
     assert_eq!(state(&t).await.state, "ordering");
     // Order, then record the invoice, then pay it, then see LNVPS has it.
     for _ in 0..8 {
-        t.svc.lnvps_upkeep().await;
+        t.svc.rented_upkeep().await;
         let row = state(&t).await;
         if row.ipv4.is_some() && row.error.is_some() {
             break;
@@ -1483,7 +1488,7 @@ async fn an_lnvps_gateway_is_bought_paid_once_and_set_up() {
     let port = t.svc.tunnel(g).unwrap().port;
     assert!(conf.contains(&format!("Endpoint = 127.0.0.1:{port}")), "{conf}");
     // More passes do not pay again.
-    t.svc.lnvps_upkeep().await;
+    t.svc.rented_upkeep().await;
     assert_eq!(m.lock().unwrap().invoices, 1);
     assert_eq!(before - t.wallet.balance(None).await.unwrap(), spent);
 }
@@ -1507,8 +1512,8 @@ async fn lnvps_keeps_invoice_when_wallet_fails_after_submission() {
     let gateway = t.svc.lnvps_buy(None, 0, true, None, cap).await.unwrap();
 
     // First pass orders VM; second records invoice without paying it.
-    t.svc.lnvps_upkeep().await;
-    t.svc.lnvps_upkeep().await;
+    t.svc.rented_upkeep().await;
+    t.svc.rented_upkeep().await;
     let before = store::gateway(&t.svc.pool, gateway).await.unwrap().unwrap();
     let before: Value = serde_json::from_str(before.provider_data.as_deref().unwrap()).unwrap();
     let payment_before = before["payment"].clone();
@@ -1521,7 +1526,7 @@ async fn lnvps_keeps_invoice_when_wallet_fails_after_submission() {
     let gate = Arc::new(BalanceGate::default());
     *t.node.bolt11_send_gate.lock().unwrap() = Some(gate.clone());
     let service = t.svc.clone();
-    let upkeep = tokio::spawn(async move { service.lnvps_upkeep().await });
+    let upkeep = tokio::spawn(async move { service.rented_upkeep().await });
     gate.entered.notified().await;
     sqlx::query("ALTER TABLE transactions RENAME TO transactions_unavailable")
         .execute(&t.svc.pool)

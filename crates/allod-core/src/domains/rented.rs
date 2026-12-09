@@ -1,0 +1,447 @@
+//! Gateways Allod rents and pays for itself (SPEC §12.8): what LNVPS and Sovereign Hybrid
+//! Compute purchases share.
+//!
+//! A purchase is a sequence of steps kept on the gateway row (`provider_data`), so a
+//! restart resumes where it stopped. Each provider runs its own steps ([`Rented::advance`]);
+//! the loop around them, the retry backoff, paying a recorded invoice from Main, running
+//! the setup script over SSH, the fiat caps and the expiry alerts are shared here.
+
+use std::future::Future;
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::json;
+
+use super::{lnvps, now, ssh, store, DomainError, DomainService, Gateway};
+use crate::wallet::{PayRequest, Tx, WalletError};
+
+/// The SSH key Allod logs in to its gateways with.
+const SSH_SECRET: &str = "gateway_ssh";
+/// Renew this long before the paid time ends (less for short terms: half the term).
+pub(super) const RENEW_BEFORE_SECS: i64 = 3 * 86_400;
+/// After a failed payment, wait this long before asking for a new invoice.
+pub(super) const PAY_RETRY_SECS: i64 = 600;
+/// How often a running gateway's expiry is read again from its provider.
+pub(super) const REFRESH_SECS: i64 = 6 * 3600;
+/// After a failed step, wait this long before running it again; doubled after every
+/// further failure, up to [`STEP_RETRY_MAX_SECS`].
+const STEP_RETRY_SECS: i64 = 60;
+const STEP_RETRY_MAX_SECS: i64 = 900;
+
+/// How long to wait before the next try after `failures` failures in a row.
+pub(super) fn step_backoff(failures: u32) -> i64 {
+    let n = failures.saturating_sub(1).min(10);
+    (STEP_RETRY_SECS << n).min(STEP_RETRY_MAX_SECS)
+}
+
+/// Where a purchase stands; flattened into each provider's progress, so the stored JSON
+/// keeps these as top-level fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct Run {
+    pub step: String,
+    /// When the current step started (shown with how long it usually takes).
+    #[serde(default)]
+    pub step_since: i64,
+    /// Failures of the current step in a row, and when it runs again after the last one.
+    #[serde(default)]
+    pub failures: u32,
+    #[serde(default)]
+    pub next_try_at: i64,
+}
+
+/// At most `amount` of `currency` per payment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FiatCap {
+    pub currency: String,
+    pub amount: f64,
+}
+
+/// A provider whose servers Allod buys, pays and renews.
+pub(super) trait Rented: Serialize + DeserializeOwned + Default + Send + Sync {
+    /// Shown to the owner and in logs.
+    const NAME: &'static str;
+    fn run(&mut self) -> &mut Run;
+    /// Sets the fiat cap, and makes a payment that waited on the old one try again now.
+    fn set_cap(&mut self, cap: Option<FiatCap>);
+    /// Runs the steps that can run now.
+    fn advance<'a>(
+        svc: &'a DomainService,
+        g: &'a Gateway,
+        p: &'a mut Self,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'a;
+}
+
+/// What a recorded invoice's payment from Main looks like now.
+pub(super) enum Sent {
+    /// Never started (or started but lost before Lightning saw it).
+    No,
+    /// In flight or settled; the provider records it shortly.
+    Yes(Tx),
+    /// Failed for good: the invoice may be replaced.
+    Failed(String),
+}
+
+impl DomainService {
+    /// Advances every gateway Allod rents (buying, setting up, renewing).
+    pub(super) async fn rented_upkeep(&self) {
+        let Ok(_buying) = self.buying.try_lock() else { return };
+        let Ok(gateways) = store::list_gateways(&self.pool).await else { return };
+        let mut active = false;
+        for g in gateways {
+            active |= match g.provider.as_str() {
+                lnvps::PROVIDER => self.upkeep_one::<lnvps::Progress>(&g).await,
+                _ => false,
+            };
+        }
+        self.rented_active.store(active, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// One pass over one gateway; true while it is mid-purchase.
+    async fn upkeep_one<P: Rented>(&self, g: &Gateway) -> bool {
+        let mut p: P = g
+            .provider_data
+            .as_deref()
+            .and_then(|d| serde_json::from_str(d).ok())
+            .unwrap_or_default();
+        let before = serde_json::to_string(&p).unwrap_or_default();
+        let step_before = p.run().step.clone();
+        let t = now();
+        if p.run().step_since == 0 {
+            p.run().step_since = t;
+        }
+        // A failed step waits for its retry time; the last error stays shown meanwhile.
+        let error = if p.run().next_try_at > t {
+            g.error.clone()
+        } else {
+            match P::advance(self, g, &mut p).await {
+                Ok(()) => {
+                    p.run().failures = 0;
+                    p.run().next_try_at = 0;
+                    None
+                }
+                Err(e) => {
+                    let r = p.run();
+                    r.failures += 1;
+                    r.next_try_at = now() + step_backoff(r.failures);
+                    tracing::warn!(gateway = g.id, provider = P::NAME, error = %e, failures = r.failures, retry_in = r.next_try_at - now(), "rented gateway");
+                    Some(e)
+                }
+            }
+        };
+        let step = p.run().step.clone();
+        if step != step_before {
+            tracing::info!(gateway = g.id, provider = P::NAME, from = %step_before, to = %step, "rented gateway: next step");
+            let r = p.run();
+            r.step_since = now();
+            r.failures = 0;
+            r.next_try_at = 0;
+            self.trigger();
+        }
+        let after = serde_json::to_string(&p).unwrap_or_default();
+        if after != before || error != g.error {
+            let _ = sqlx::query("UPDATE gateways SET provider_data = $1, error = $2 WHERE id = $3")
+                .bind(after)
+                .bind(&error)
+                .bind(g.id)
+                .execute(&self.pool)
+                .await;
+        }
+        if step == "done" || step == "renew" {
+            self.gateway_alerts(g.id, P::NAME, &step, error.as_deref()).await;
+        }
+        // Mid-purchase: the next step (or the retry of a failed one) comes soon.
+        step != "done"
+    }
+
+    /// Sets the fiat cap of a rented gateway (first payment and renewals); `None` goes
+    /// back to the sats caps.
+    pub async fn gateway_set_cap(&self, id: i64, cap: Option<FiatCap>) -> Result<(), DomainError> {
+        let cap = match cap {
+            Some(c) => {
+                if !(c.amount.is_finite() && c.amount > 0.0) || c.currency.trim().len() != 3 {
+                    return Err(DomainError::BadRequest(
+                        "the cap is an amount and a 3-letter currency".into(),
+                    ));
+                }
+                Some(FiatCap { currency: c.currency.trim().to_ascii_uppercase(), amount: c.amount })
+            }
+            None => None,
+        };
+        let g = store::gateway(&self.pool, id).await?.ok_or_else(|| super::not_found("gateway"))?;
+        let data = match g.provider.as_str() {
+            lnvps::PROVIDER => with_cap::<lnvps::Progress>(&g, cap),
+            _ => {
+                return Err(DomainError::BadRequest(
+                    "only gateways Allod rents are paid by Allod".into(),
+                ))
+            }
+        };
+        sqlx::query("UPDATE gateways SET provider_data = $1, error = NULL WHERE id = $2")
+            .bind(data)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.trigger();
+        Ok(())
+    }
+
+    pub(super) fn ssh_key(&self) -> Result<String, DomainError> {
+        if let Some(k) = self.secrets.read(SSH_SECRET)? {
+            return Ok(k.to_string());
+        }
+        let k = ssh::new_key().map_err(DomainError::Internal)?;
+        self.secrets.write(SSH_SECRET, &k)?;
+        Ok(k)
+    }
+
+    /// A fiat cap in sats now, at the owner's rate source. No rate, no payment.
+    pub(super) async fn fiat_cap_sats(&self, c: &FiatCap) -> Result<u64, String> {
+        let price = self
+            .btc_price(&c.currency)
+            .await
+            .map_err(|e| format!("cannot convert the cap of {} {}: {e}", c.amount, c.currency))?;
+        Ok((c.amount / price * 100_000_000.0).floor() as u64)
+    }
+
+    /// The price of one bitcoin in `currency`, at the owner's rate source.
+    pub(super) async fn btc_price(&self, currency: &str) -> Result<f64, String> {
+        let fiat = self.fiat.get().ok_or("no exchange rates here")?;
+        let source = self
+            .db
+            .config_get(allod_db::config_keys::FIAT_SOURCE)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|e| crate::RateSource::parse(&e.value))
+            .unwrap_or(crate::RateSource::Yadio);
+        let price =
+            fiat.price(source, &currency.to_ascii_uppercase()).await.map_err(|e| e.to_string())?;
+        if !(price.is_finite() && price > 0.0) {
+            return Err("the exchange rate is not usable".into());
+        }
+        Ok(price)
+    }
+
+    pub(super) async fn set_gateway(
+        &self,
+        id: i64,
+        provider_ref: Option<&str>,
+        ipv4: Option<&str>,
+        ipv6: Option<&str>,
+        expires_at: Option<i64>,
+    ) {
+        let _ = sqlx::query(
+            "UPDATE gateways SET provider_ref = COALESCE($1, provider_ref), ipv4 = COALESCE($2, ipv4), \
+             ipv6 = COALESCE($3, ipv6), expires_at = COALESCE($4, expires_at), \
+             state = CASE WHEN state = 'expired' AND $4 > $5 THEN 'setup' ELSE state END WHERE id = $6",
+        )
+        .bind(provider_ref)
+        .bind(ipv4)
+        .bind(ipv6)
+        .bind(expires_at)
+        .bind(now())
+        .bind(id)
+        .execute(&self.pool)
+        .await;
+    }
+
+    /// Marks a gateway expired once its paid time is over.
+    pub(super) async fn mark_expired(&self, g: &Gateway) {
+        if g.expires_at.is_some_and(|e| now() > e) && g.state != "expired" {
+            let _ = sqlx::query("UPDATE gateways SET state = 'expired' WHERE id = $1")
+                .bind(g.id)
+                .execute(&self.pool)
+                .await;
+        }
+    }
+
+    /// Runs the gateway setup script on the server over SSH as `user`. Returns the
+    /// server's host key, to pin for later logins.
+    pub(super) async fn run_setup(
+        &self,
+        g: &Gateway,
+        user: &str,
+        host_key: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let ip = g.ipv4.as_deref().ok_or("no IPv4 yet")?;
+        let script = self.setup_script(g.id).await.map_err(|e| e.to_string())?;
+        let key = self.ssh_key().map_err(|e| e.to_string())?;
+        let command = if user == "root" { "sh -s" } else { "sudo sh -s" };
+        tracing::info!(gateway = g.id, ip, user, "running the gateway setup over SSH");
+        let out = ssh::run(ip, user, &key, host_key, command, script.as_bytes()).await?;
+        if out.exit != Some(0) {
+            let code = out.exit.map_or("no exit code".into(), |c| format!("exit {c}"));
+            return Err(format!(
+                "the setup script failed ({code}): {}",
+                out.output.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default()
+            ));
+        }
+        let _ = sqlx::query("UPDATE gateways SET state = 'setup' WHERE id = $1")
+            .bind(g.id)
+            .execute(&self.pool)
+            .await;
+        tracing::info!(gateway = g.id, ip, "gateway set up; payments can go through it");
+        Ok(host_key.map(str::to_string).or(out.host_key))
+    }
+
+    /// Lightning goes through this gateway, whose setup predates it: the (idempotent)
+    /// setup should run again so the server passes the port on.
+    pub(super) async fn needs_setup_again(&self, g: &Gateway, script_version: u32) -> bool {
+        script_version < super::gateway::SCRIPT_VERSION
+            && g.ipv4.is_some()
+            && self.lightning_config().await.ok().flatten().is_some_and(|l| l.gateway_id == g.id)
+    }
+
+    /// Where Main's payment of a recorded `invoice` stands. A wallet call can fail after
+    /// submitting Lightning, so every pending attempt is reconciled before an invoice is
+    /// called unpaid.
+    pub(super) async fn sent_state(&self, tx: Option<&str>, invoice: &str) -> Result<Sent, String> {
+        let wallet = self.wallet.get().cloned().ok_or("the wallet is not running yet")?;
+        wallet.reconcile().await.map_err(|e| format!("reconciling the payment failed: {e}"))?;
+        let found = match tx {
+            Some(id) => match wallet.transaction(id).await {
+                Ok(tx) => Some(tx),
+                Err(WalletError::NotFound) => None,
+                Err(e) => return Err(format!("reading the payment failed: {e}")),
+            },
+            None => wallet
+                .outgoing_transaction_for_invoice(invoice, None)
+                .await
+                .map_err(|e| format!("finding the payment failed: {e}"))?,
+        };
+        Ok(match found {
+            Some(t) if t.state == "FAILED" => {
+                Sent::Failed(t.failure_reason.unwrap_or_else(|| "payment failed".into()))
+            }
+            Some(t) => Sent::Yes(t),
+            None => Sent::No,
+        })
+    }
+
+    /// Pays a recorded invoice from Main; returns our transaction id. On an error the
+    /// caller keeps the invoice: submission may have reached Lightning before the wallet
+    /// stored it, and [`Self::sent_state`] finds out.
+    pub(super) async fn send_invoice(
+        &self,
+        invoice: &str,
+        who: &str,
+        comment: &str,
+    ) -> Result<String, String> {
+        let wallet = self.wallet.get().cloned().ok_or("the wallet is not running yet")?;
+        let tx = wallet
+            .pay(PayRequest {
+                app_id: None,
+                payment: invoice.to_string(),
+                metadata: Some(
+                    json!({"recipient_data": {"identifier": who}, "comment": comment}).to_string(),
+                ),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("paying {who} failed: {e}"))?;
+        Ok(tx.public_id)
+    }
+
+    /// Alerts the owner about a gateway's paid time (SPEC §8.9): 7 and 2 days before it
+    /// ends when it does not renew itself, when it has ended, and when automatic renewal
+    /// fails. Keys carry the paid-until time, so a renewal starts afresh and clears the old
+    /// alerts.
+    pub(super) async fn gateway_alerts(
+        &self,
+        id: i64,
+        name: &str,
+        step: &str,
+        error: Option<&str>,
+    ) {
+        let Ok(Some(g)) = store::gateway(&self.pool, id).await else { return };
+        let Some(exp) = g.expires_at else { return };
+        let prefix = format!("gateway:{id}:");
+        let current = format!("{prefix}{exp}:");
+        let _ = crate::alerts::resolve_except(&self.pool, &prefix, &current).await;
+        let served: Vec<String> = store::list_domains(&self.pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.gateway_id == Some(id))
+            .map(|d| d.name)
+            .collect();
+        let serves = if served.is_empty() {
+            String::new()
+        } else {
+            format!(" It serves {}.", served.join(", "))
+        };
+        let label = g.label.clone();
+        let url = Some("/settings/gateways");
+        let left = exp - now();
+        let raise = |key: &'static str, title: String, body: String| {
+            let pool = self.pool.clone();
+            let key = format!("{current}{key}");
+            async move {
+                let _ = crate::alerts::raise(&pool, &key, "gateway", &title, &body, url).await;
+            }
+        };
+        if step == "renew" {
+            if let Some(e) = error {
+                raise(
+                    "renew_failed",
+                    format!("Gateway {label}: automatic renewal failed"),
+                    format!(
+                        "{e}.{serves} Check the cap and Main's balance in Settings → Gateways."
+                    ),
+                )
+                .await;
+            }
+        }
+        if left <= 0 {
+            raise(
+                "expired",
+                format!("Gateway {label} has expired"),
+                format!(
+                    "Payments through it stop.{serves} Renew it soon: after a grace period {name} deletes the server and its IP changes."
+                ),
+            )
+            .await;
+            return;
+        }
+        // With automatic renewal, only a renewal that keeps failing warns (above).
+        if g.auto_renew {
+            return;
+        }
+        let days = (left + 86_399) / 86_400;
+        for (limit, key) in [(2 * 86_400, "2d"), (7 * 86_400, "7d")] {
+            if left <= limit {
+                raise(
+                    key,
+                    format!(
+                        "Gateway {label} expires in {days} day{}",
+                        if days == 1 { "" } else { "s" }
+                    ),
+                    format!(
+                        "Renew it, or turn on automatic renewal, in Settings → Gateways.{serves}"
+                    ),
+                )
+                .await;
+                break;
+            }
+        }
+    }
+}
+
+fn with_cap<P: Rented>(g: &Gateway, cap: Option<FiatCap>) -> String {
+    let mut p: P =
+        g.provider_data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
+    p.set_cap(cap);
+    p.run().next_try_at = 0;
+    serde_json::to_string(&p).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_step_waits_longer_each_time() {
+        let waits: Vec<i64> = (1..=6).map(step_backoff).collect();
+        assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
+        assert_eq!(step_backoff(u32::MAX), STEP_RETRY_MAX_SECS);
+    }
+}
