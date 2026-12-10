@@ -560,6 +560,8 @@ cat >/etc/wireguard/{ifname}.conf <<'EOF'
 [Interface]
 Address = {gw}/24
 ListenPort = {port}
+# As at home: packets that fit any path (the default 1420 needs a full 1500-byte one).
+MTU = 1280
 PrivateKey = {gateway_key}
 
 [Peer]
