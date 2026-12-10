@@ -175,6 +175,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/gateways/{id}/setup", get(routes::domains::setup_script))
         .route("/api/gateways/{id}/pay-externally", put(routes::domains::pay_externally))
+        .route("/api/gateways/{id}/shc/terms", get(routes::domains::shc_terms))
+        .route("/api/gateways/{id}/shc/term-preview", post(routes::domains::shc_term_preview))
+        .route(
+            "/api/gateways/{id}/shc/term",
+            put(routes::domains::shc_change_term).delete(routes::domains::shc_cancel_term_change),
+        )
         .route("/api/public-name/refresh", post(routes::public_name::refresh))
         .route("/api/public-name/twelve-cash", post(routes::public_name::twelve_add))
         .route("/api/public-name/twelve-cash/offer", get(routes::public_name::twelve_offer))

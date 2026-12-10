@@ -1257,7 +1257,13 @@ export type GatewayState = "ordering" | "setup" | "active" | "offline" | "expire
 
 /** Where a rented gateway's purchase stands (`progress` on a gateway; LNVPS or SHC). */
 export interface RentedProgress {
-  step: "order" | "pay" | "provision" | "setup" | "done" | "renew";
+  step: "order" | "pay" | "provision" | "setup" | "done" | "renew" | "term";
+  /** SHC: the invoice being paid (order, renewal or term change). */
+  invoice_id?: number | null;
+  /** SHC: a billing term the owner chose, from the next renewal or now. */
+  term_change?: { pricing_id: number; term: ShcTerm; price_cents: number; now: boolean } | null;
+  /** SHC refused the last term change: its answer. */
+  term_refused?: string | null;
   /** LNVPS: `{region, image, price_msat, interval}`; SHC: `{name, region, template, term, price_cents, currency}`. */
   plan: {
     region: string;
@@ -1515,6 +1521,30 @@ export const domains = {
   shcConnectAccount: (body: { email?: string; password?: string; api_key?: string }) =>
     api.put<Domains>("/api/gateways/shc/account", body),
   shcForgetAccount: () => api.del<Domains>("/api/gateways/shc/account"),
+  /** The billing terms SHC offers a gateway's server. */
+  shcTerms: (id: number) => api.get<ShcTerms>(`/api/gateways/${id}/shc/terms`),
+  /** What changing the term now costs (nothing is charged). */
+  shcTermPreview: (id: number, pricing_id: number) =>
+    api.post<ShcTermPreview>(`/api/gateways/${id}/shc/term-preview`, { pricing_id }),
+  /** Picks the server's term: now (approves the spend the preview showed) or at the next renewal. */
+  shcChangeTerm: (id: number, body: { pricing_id: number; now: boolean; cap: { currency: string; amount: number } }) =>
+    api.put<Domains>(`/api/gateways/${id}/shc/term`, body),
+  shcCancelTermChange: (id: number) => api.del<Domains>(`/api/gateways/${id}/shc/term`),
+};
+
+export type ShcTerms = {
+  /** SHC lets this account change terms. */
+  allowed: boolean;
+  items: { pricing_id: number; term: ShcTerm; price_cents: number; current: boolean; total_sats: number | null }[];
+};
+
+export type ShcTermPreview = {
+  allowed: boolean;
+  /** USD cents due to change now. */
+  due_cents: number | null;
+  due_sats: number | null;
+  term: ShcTerm | null;
+  price_cents: number | null;
 };
 
 // ---------------------------------------------------------------- services (SPEC §12.3–§12.6)

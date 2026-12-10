@@ -2589,6 +2589,61 @@ describe("accounts", () => {
     expect(direct.textContent).toContain("not on Umbrel");
   });
 
+  it("changes an SHC server's billing term after SHC's preview", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const sent: unknown[] = [];
+    let change: unknown = null;
+    const view = () => ({
+      domains: [],
+      dns_providers: [],
+      njalla_purchase: null,
+      tunnel: true,
+      lnvps: { account_pubkey: null },
+      shc: { connected: true, email: "npub1x@uid.ovh", auto: true, terms_url: "https://example.com/tos" },
+      gateways: [
+        {
+          id: 1, label: "Kansas", provider: "shc", ipv4: "64.188.7.246", ipv6: null, mode: "dedicated", state: "active", tunnel: null,
+          last_handshake_at: null, expires_at: 1_900_000_000, auto_renew: true, renew_max_sats: null, error: null, created_at: 1,
+          domains: [], lnvps: null,
+          progress: {
+            step: "done",
+            plan: { name: "Kansas Starter", region: "Cherryvale, KS", term: "month", price_cents: 732, template: "debian13-cloud" },
+            cap: { currency: "USD", amount: 10 },
+            term_change: change,
+          },
+        },
+      ],
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => view(),
+      "/api/gateways/1/shc/terms": () => ({
+        allowed: true,
+        items: [
+          { pricing_id: 30, term: "month", price_cents: 732, current: true, total_sats: 7320 },
+          { pricing_id: 31, term: "year", price_cents: 7320, current: false, total_sats: 73200 },
+        ],
+      }),
+      "/api/gateways/1/shc/term-preview": () => ({ allowed: true, due_cents: 7320, due_sats: 73200, term: "year", price_cents: 7320 }),
+      "/api/gateways/1/shc/term": (init) => {
+        const body = JSON.parse(String(init?.body));
+        sent.push(body);
+        change = { pricing_id: 31, term: "year", price_cents: 7320, now: body.now };
+        return view();
+      },
+    });
+    renderAt("/settings/gateways");
+    fireEvent.click(await screen.findByText("Kansas"));
+    expect(await screen.findByText("Monthly")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    expect(await screen.findByText(/Yearly: \$73\.20 a year/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Now: SHC renews the server/));
+    expect(await screen.findByText(/about 73,200 sats\) now/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change and pay now" }));
+    await waitFor(() => expect(sent).toEqual([{ pricing_id: 31, now: true, cap: { currency: "USD", amount: 92 } }]));
+    expect(await screen.findByText(/Changing to yearly now/)).toBeTruthy();
+  });
+
   it("shows a rented gateway's invoice to pay from another wallet when Main is short", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const invoice = "lnbc14640000n1pexample";

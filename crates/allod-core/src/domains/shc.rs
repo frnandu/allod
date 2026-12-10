@@ -124,6 +124,22 @@ pub struct Plan {
     pub username: String,
 }
 
+/// A billing term the owner chose for a running server: from its next renewal, or now
+/// (SHC renews the server on the new term at once).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub(super) struct TermChange {
+    pricing_id: u64,
+    /// `day`, `week`, `month` or `year`.
+    term: String,
+    /// One new term's price, in USD cents.
+    price_cents: u64,
+    #[serde(default)]
+    now: bool,
+    /// The change's `idempotency_key`, chosen before it is sent.
+    #[serde(default)]
+    key: String,
+}
+
 /// A top-up of account credit being paid.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Topup {
@@ -166,6 +182,12 @@ pub(super) struct Progress {
     /// The owner paid this step's credit invoice from another wallet: Main pays none of it.
     #[serde(default)]
     pay_externally: bool,
+    /// A billing term the owner chose, not applied yet.
+    #[serde(default)]
+    term_change: Option<TermChange>,
+    /// SHC refused the last term change: its answer, shown until the owner chooses again.
+    #[serde(default)]
+    term_refused: Option<String>,
     /// SHC holds the order for a manual review before it provisions.
     #[serde(default)]
     manual_review: bool,
@@ -324,6 +346,37 @@ fn vm_ip(vm: &Value, v6: bool) -> Option<String> {
 
 fn vm_expires(vm: &Value) -> Option<i64> {
     crate::public_name::zeus::parse_time(&vm["date_renews"])
+}
+
+/// SHC refused a request (as opposed to failing to answer it): retrying the same
+/// request cannot help.
+fn refused(e: &CallError) -> bool {
+    matches!(e.status, 400 | 403 | 404 | 409 | 422) && e.code != "confirmation_required"
+}
+
+/// The terms SHC offers a server (`GET /vm/{id}/term-options`), each with its price in
+/// USD cents; terms Allod does not know are left out.
+fn term_options(v: &Value) -> Vec<(u64, &'static str, u64, bool)> {
+    v["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|it| it["currency"].as_str().is_none_or(|c| c.eq_ignore_ascii_case("USD")))
+        .filter_map(|it| {
+            let price = cents(&it["price_renews"]).or_else(|| cents(&it["price"]))?;
+            Some((it["pricing_id"].as_u64()?, term_of(it)?, price, it["is_current"] == true))
+        })
+        .collect()
+}
+
+/// The term the owner chose is the server's term now.
+fn apply_term(p: &mut Progress) {
+    if let Some(c) = p.term_change.take() {
+        tracing::info!(term = %c.term, "SHC: the server is billed by the {} now", c.term);
+        p.plan.pricing_id = c.pricing_id;
+        p.plan.term = c.term;
+        p.plan.price_cents = c.price_cents;
+    }
 }
 
 /// The id of the invoice a renewal or order answer points at.
@@ -658,6 +711,175 @@ impl DomainService {
         *self.shc_quote_cache.lock().unwrap() = None;
     }
 
+    /// An SHC gateway, its progress and its server's id.
+    async fn shc_gateway(&self, id: i64) -> Result<(Gateway, Progress, u64), DomainError> {
+        let g = store::gateway(&self.pool, id).await?.ok_or_else(|| super::not_found("gateway"))?;
+        if g.provider != PROVIDER {
+            return Err(DomainError::BadRequest("this gateway is not rented at SHC".into()));
+        }
+        let p: Progress = g
+            .provider_data
+            .as_deref()
+            .and_then(|d| serde_json::from_str(d).ok())
+            .ok_or_else(|| DomainError::Conflict("this gateway has no SHC purchase".into()))?;
+        let service = p
+            .service_id
+            .ok_or_else(|| DomainError::Conflict("SHC has not made the server yet".into()))?;
+        Ok((g, p, service))
+    }
+
+    async fn shc_terms_of(&self, account: &Account, service: u64) -> Result<Value, DomainError> {
+        self.shc
+            .get(account, &format!("/vm/{service}/term-options"))
+            .await
+            .map_err(|e| DomainError::Upstream(e.into()))
+    }
+
+    /// The billing terms SHC offers a gateway's server, with their prices, and the change
+    /// the owner already chose.
+    pub async fn shc_terms(&self, id: i64) -> Result<Value, DomainError> {
+        let account = self.shc_require_account()?;
+        let (_, p, service) = self.shc_gateway(id).await?;
+        let v = self.shc_terms_of(&account, service).await?;
+        let mut items = Vec::new();
+        for (pricing_id, term, price_cents, current) in term_options(&v) {
+            items.push(json!({
+                "pricing_id": pricing_id, "term": term, "price_cents": price_cents,
+                "current": current, "total_sats": self.usd_sats(price_cents).await,
+            }));
+        }
+        Ok(json!({
+            "allowed": v["term_change_allowed"] != false,
+            "items": items,
+            "pending": p.term_change,
+        }))
+    }
+
+    /// What changing a gateway's term now would cost (SHC's preview; nothing is charged).
+    pub async fn shc_term_preview(&self, id: i64, pricing_id: u64) -> Result<Value, DomainError> {
+        let account = self.shc_require_account()?;
+        let (_, _, service) = self.shc_gateway(id).await?;
+        let v = self
+            .shc
+            .call(
+                Some(&account),
+                reqwest::Method::POST,
+                &format!("/vm/{service}/term/preview"),
+                Some(&json!({"pricing_id": pricing_id})),
+                None,
+                false,
+            )
+            .await
+            .map_err(|e| DomainError::Upstream(e.into()))?;
+        let due = cents(&v["due_on_change"]);
+        let due_sats = match due {
+            Some(c) => self.usd_sats(c).await,
+            None => None,
+        };
+        Ok(json!({
+            "allowed": v["term_change_allowed"] != false,
+            "due_cents": due,
+            "due_sats": due_sats,
+            "term": term_of(&v["target"]),
+            "price_cents": cents(&v["target"]["price"]),
+        }))
+    }
+
+    /// The owner picks a gateway's billing term: from its next renewal, or `now` (SHC
+    /// renews it on the new term at once, and Allod pays that within `cap`, as it pays a
+    /// renewal). `cap` replaces the gateway's cap, since a longer term costs more. Picking
+    /// the current term drops a change not started yet.
+    pub async fn shc_change_term(
+        &self,
+        id: i64,
+        pricing_id: u64,
+        now_: bool,
+        cap: FiatCap,
+    ) -> Result<(), DomainError> {
+        if !(cap.amount.is_finite() && cap.amount > 0.0) || cap.currency.trim().len() != 3 {
+            return Err(DomainError::BadRequest(
+                "the cap is an amount and a 3-letter currency".into(),
+            ));
+        }
+        let account = self.shc_require_account()?;
+        let (_, _, service) = self.shc_gateway(id).await?;
+        let v = self.shc_terms_of(&account, service).await?;
+        if v["term_change_allowed"] == false {
+            return Err(DomainError::Conflict(
+                "SHC does not let this account change a server's term".into(),
+            ));
+        }
+        let options = term_options(&v);
+        let (_, term, price_cents, current) =
+            options.iter().find(|o| o.0 == pricing_id).copied().ok_or_else(|| {
+                DomainError::BadRequest("SHC offers no such term for this server".into())
+            })?;
+        let _buying = self.buying.lock().await;
+        let (g, mut p, _) = self.shc_gateway(id).await?;
+        let busy = p.run.step != "done" || p.invoice_id.is_some() || p.topup.is_some();
+        if busy && !(p.run.step == "renew" && p.invoice_id.is_none() && !now_) {
+            return Err(DomainError::Conflict(
+                "the gateway is busy (buying, setting up or renewing): try again when it is done"
+                    .into(),
+            ));
+        }
+        p.term_refused = None;
+        p.cap = Some(FiatCap {
+            currency: cap.currency.trim().to_ascii_uppercase(),
+            amount: cap.amount,
+        });
+        if current {
+            p.term_change = None;
+        } else {
+            p.term_change = Some(TermChange {
+                pricing_id,
+                term: term.into(),
+                price_cents,
+                now: now_,
+                key: new_key("allod-term"),
+            });
+            if now_ {
+                tracing::info!(gateway = id, term, "SHC: the owner changes the server's term now");
+                p.run.step = "term".into();
+                p.run.step_since = now();
+                p.needs_funds = false;
+                p.pay_externally = false;
+                p.retry_at = 0;
+            }
+        }
+        p.run.next_try_at = 0;
+        sqlx::query("UPDATE gateways SET provider_data = $1, error = NULL WHERE id = $2")
+            .bind(serde_json::to_string(&p).unwrap_or_default())
+            .bind(g.id)
+            .execute(&self.pool)
+            .await?;
+        self.trigger();
+        Ok(())
+    }
+
+    /// Drops a term change the owner chose that has not started (a change now that has an
+    /// invoice must be paid or fail first).
+    pub async fn shc_cancel_term_change(&self, id: i64) -> Result<(), DomainError> {
+        let _buying = self.buying.lock().await;
+        let (g, mut p, _) = self.shc_gateway(id).await?;
+        if p.run.step == "term" {
+            if p.invoice_id.is_some() {
+                return Err(DomainError::Conflict(
+                    "SHC already made the invoice for this change; it is paid or fails first"
+                        .into(),
+                ));
+            }
+            p.run.step = "done".into();
+        }
+        p.term_change = None;
+        sqlx::query("UPDATE gateways SET provider_data = $1 WHERE id = $2")
+            .bind(serde_json::to_string(&p).unwrap_or_default())
+            .bind(g.id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Starts buying a gateway at SHC for `term`, paying at most `max_sats` (or `cap`) for
     /// the first term.
     #[allow(clippy::too_many_arguments)]
@@ -726,6 +948,8 @@ impl DomainService {
     async fn shc_step(&self, g: &Gateway, p: &mut Progress) -> Result<(), String> {
         let account = self.shc_require_account().map_err(|e| e.to_string())?;
         for _ in 0..6 {
+            // Every step returns or loops but `term`, `pay` and `renew` with their invoice
+            // recorded, which go on to pay it below.
             match p.run.step.as_str() {
                 "order" => {
                     let key = self.ssh_key().map_err(|e| e.to_string())?;
@@ -771,16 +995,70 @@ impl DomainService {
                     self.trigger();
                     return Ok(());
                 }
+                "term" => {
+                    // The owner changes the term now: SHC renews the server on it, and the
+                    // invoice is paid like a renewal's.
+                    let service = p.service_id.ok_or("no server id")?;
+                    if p.invoice_id.is_none() {
+                        let Some(c) = p.term_change.clone().filter(|c| c.now) else {
+                            p.run.step = "done".into();
+                            continue;
+                        };
+                        let body = json!({"pricing_id": c.pricing_id, "idempotency_key": c.key});
+                        tracing::info!(gateway = g.id, service, term = %c.term, "SHC: changing the server's term");
+                        let r = match self
+                            .shc
+                            .call(
+                                Some(&account),
+                                reqwest::Method::PATCH,
+                                &format!("/vm/{service}/term"),
+                                Some(&body),
+                                None,
+                                true,
+                            )
+                            .await
+                        {
+                            Ok(r) => r,
+                            Err(e) if refused(&e) => {
+                                tracing::warn!(gateway = g.id, error = %e, "SHC: term change refused");
+                                p.term_refused = Some(e.message);
+                                p.term_change = None;
+                                p.run.step = "done".into();
+                                return Ok(());
+                            }
+                            Err(e) => return Err(e.into()),
+                        };
+                        match invoice_of(&r) {
+                            Some(i) => p.invoice_id = Some(i),
+                            // Nothing to pay (credit covered it, or SHC charges nothing).
+                            None => {
+                                apply_term(p);
+                                p.run.step = "done".into();
+                                p.refreshed_at = 0;
+                            }
+                        }
+                        return Ok(()); // saved before anything is paid
+                    }
+                }
                 "pay" | "renew" => {
                     let service = p.service_id.ok_or("no server id")?;
                     if p.invoice_id.is_none() {
                         // The renewal's key follows the paid-until date: one renewal per term,
-                        // whatever happens to this pass.
-                        let body = json!({
+                        // whatever happens to this pass. A term the owner chose goes with it.
+                        let next = p.term_change.clone().filter(|c| !c.now);
+                        let mut body = json!({
                             "idempotency_key": format!("allod-renew-{service}-{}", g.expires_at.unwrap_or(0)),
                         });
-                        tracing::info!(gateway = g.id, service, "SHC: renewing the server");
-                        let r = self
+                        if let Some(c) = &next {
+                            body["pricing_id"] = json!(c.pricing_id);
+                            body["idempotency_key"] = json!(format!(
+                                "allod-renew-{service}-{}-{}",
+                                g.expires_at.unwrap_or(0),
+                                c.pricing_id
+                            ));
+                        }
+                        tracing::info!(gateway = g.id, service, term = ?next.as_ref().map(|c| &c.term), "SHC: renewing the server");
+                        let r = match self
                             .shc
                             .call(
                                 Some(&account),
@@ -790,24 +1068,25 @@ impl DomainService {
                                 None,
                                 true,
                             )
-                            .await?;
+                            .await
+                        {
+                            Ok(r) => r,
+                            // The new term is refused: the server renews on its own term on
+                            // the next pass rather than not at all.
+                            Err(e) if next.is_some() && refused(&e) => {
+                                tracing::warn!(gateway = g.id, error = %e, "SHC: renewing on the new term refused; keeping the current term");
+                                p.term_refused = Some(e.message);
+                                p.term_change = None;
+                                return Ok(());
+                            }
+                            Err(e) => return Err(e.into()),
+                        };
                         p.invoice_id =
                             Some(invoice_of(&r).ok_or("SHC did not return the renewal invoice")?);
                         return Ok(()); // saved before anything is paid
                     }
-                    let cap = match &p.cap {
-                        Some(c) => self.fiat_cap_sats(c).await?,
-                        None if p.run.step == "pay" => p.max_sats,
-                        None => g.renew_max_sats.unwrap_or(0).max(0) as u64,
-                    };
-                    if !self.shc_pay(&account, cap, p).await? {
-                        return Ok(());
-                    }
-                    p.invoice_id = None;
-                    p.run.step =
-                        if p.run.step == "pay" { "provision".into() } else { "done".into() };
-                    p.refreshed_at = 0;
                 }
+
                 "provision" => {
                     let vm = self.shc_vm(&account, p).await?;
                     if matches!(vm["service_status"].as_str(), Some("canceled")) {
@@ -870,6 +1149,30 @@ impl DomainService {
                 }
                 _ => return Ok(()),
             }
+            let cap = match &p.cap {
+                Some(c) => self.fiat_cap_sats(c).await?,
+                None if p.run.step == "pay" => p.max_sats,
+                None => g.renew_max_sats.unwrap_or(0).max(0) as u64,
+            };
+            if !self.shc_pay(&account, cap, p).await? {
+                return Ok(());
+            }
+            p.invoice_id = None;
+            match p.run.step.as_str() {
+                "pay" => p.run.step = "provision".into(),
+                // Paid on the new term: it is the server's term from now on.
+                "term" => {
+                    apply_term(p);
+                    p.run.step = "done".into();
+                }
+                _ => {
+                    if p.term_change.as_ref().is_some_and(|c| !c.now) {
+                        apply_term(p);
+                    }
+                    p.run.step = "done".into();
+                }
+            }
+            p.refreshed_at = 0;
         }
         Ok(())
     }

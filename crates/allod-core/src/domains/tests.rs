@@ -2644,6 +2644,12 @@ struct ShcMock {
     renew_keys: Vec<String>,
     renewal_paid: bool,
     unauthenticated: usize,
+    /// The `pricing_id` of each renewal (None: the current term).
+    renew_pricing: Vec<Option<u64>>,
+    /// Term changes made now (`PATCH /vm/{id}/term`).
+    term_changes: usize,
+    /// SHC refuses term changes (as for an account not allowed them).
+    refuse_terms: bool,
 }
 
 async fn shc_mock() -> (Arc<Mutex<ShcMock>>, String) {
@@ -2662,6 +2668,13 @@ async fn shc_mock() -> (Arc<Mutex<ShcMock>>, String) {
             m.lock().unwrap().unauthenticated += 1;
         }
         ok
+    }
+    fn refuse_term() -> Response {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": {"code": "term_change_not_allowed", "message": "Term changes are not enabled for this account"}})),
+        )
+            .into_response()
     }
     /// A spend: refused until it carries the confirmation id the first answer gave.
     fn confirmed(m: &S, h: &HeaderMap) -> Option<Response> {
@@ -2758,8 +2771,49 @@ async fn shc_mock() -> (Arc<Mutex<ShcMock>>, String) {
                     return r;
                 }
                 let mut m = m.lock().unwrap();
+                m.renew_pricing.push(b["pricing_id"].as_u64());
+                if b["pricing_id"].is_u64() && m.refuse_terms {
+                    return refuse_term();
+                }
                 m.renewals += 1;
                 m.renew_keys.push(b["idempotency_key"].as_str().unwrap().to_string());
+                Json(json!({"data": {"service_id": 353, "invoice_id": 1551}})).into_response()
+            }),
+        )
+        .route(
+            "/vm/353/term-options",
+            get(|State(m): State<S>, h: HeaderMap| async move {
+                assert!(basic(&m, &h));
+                Json(json!({"data": {"service_id": 353, "term_change_allowed": true, "items": [
+                    {"pricing_id": 30, "term": 1, "period": "month", "price": "7.32", "price_renews": null, "currency": "USD", "is_current": true},
+                    {"pricing_id": 31, "term": 1, "period": "year", "price": "73.20", "price_renews": null, "currency": "USD", "is_current": false},
+                    {"pricing_id": 32, "term": 3, "period": "month", "price": "20.00", "price_renews": null, "currency": "USD", "is_current": false}]}}))
+            }),
+        )
+        .route(
+            "/vm/353/term/preview",
+            post(|State(m): State<S>, h: HeaderMap, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                assert_eq!(b["pricing_id"], 31);
+                Json(json!({"data": {"service_id": 353, "term_change_allowed": true, "due_on_change": "7.32",
+                    "current": {"pricing_id": 30, "term": 1, "period": "month", "price": "7.32"},
+                    "target": {"pricing_id": 31, "term": 1, "period": "year", "price": "73.20", "currency": "USD"}}}))
+            }),
+        )
+        .route(
+            "/vm/353/term",
+            axum::routing::patch(|State(m): State<S>, h: HeaderMap, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                if let Some(r) = confirmed(&m, &h) {
+                    return r;
+                }
+                assert_eq!(b["pricing_id"], 31);
+                assert!(b["idempotency_key"].as_str().unwrap().starts_with("allod-term-"));
+                let mut m = m.lock().unwrap();
+                if m.refuse_terms {
+                    return refuse_term();
+                }
+                m.term_changes += 1;
                 Json(json!({"data": {"service_id": 353, "invoice_id": 1551}})).into_response()
             }),
         )
@@ -3082,4 +3136,135 @@ async fn an_shc_invoice_marked_paid_elsewhere_is_never_paid_from_main() {
     assert_ne!(p["step"], "pay");
     let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
     assert!(txs.iter().all(|x| x.direction != "outgoing"));
+}
+
+/// An SHC gateway bought and running (month term), paid until `expires_at`.
+async fn shc_running(t: &T, m: &Arc<Mutex<ShcMock>>, auto_renew: bool, expires_at: i64) -> i64 {
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 100_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    t.svc.shc_create_account(true, None).await.unwrap();
+    let g = t.svc.shc_buy(None, "month", 8_000, auto_renew, Some(8_000), None).await.unwrap();
+    m.lock().unwrap().invoice_paid = true;
+    let progress = json!({"step": "done", "plan": {"package_id": 9, "pricing_id": 30, "name": "x",
+        "term": "month", "price_cents": 732, "currency": "USD", "template": "debian13-cloud",
+        "username": "debian"}, "service_id": 353, "refreshed_at": now(), "script_version": 99});
+    sqlx::query("UPDATE gateways SET provider_data = $1, expires_at = $2, provider_ref = '353', ipv4 = '127.0.0.1', state = 'setup' WHERE id = $3")
+        .bind(progress.to_string())
+        .bind(expires_at)
+        .bind(g)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+    g
+}
+
+async fn shc_progress(t: &T, g: i64) -> (Value, store::Gateway) {
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    (serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap(), row)
+}
+
+fn usd(amount: f64) -> crate::domains::lnvps::FiatCap {
+    crate::domains::lnvps::FiatCap { currency: "usd".into(), amount }
+}
+
+/// The owner moves a running server to the yearly term now: SHC's preview first, then the
+/// change, paid within the new cap; the plan follows.
+#[tokio::test]
+async fn an_shc_server_changes_its_term_now() {
+    let (m, url) = shc_mock().await;
+    let t = harness(
+        DomainConfig { shc_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    let g = shc_running(&t, &m, false, now() + 20 * 86_400).await;
+
+    let terms = t.svc.shc_terms(g).await.unwrap();
+    assert_eq!(terms["allowed"], true);
+    let items = terms["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "three months is no term Allod offers: {terms}");
+    assert_eq!(
+        (items[1]["term"].as_str(), items[1]["price_cents"].as_u64()),
+        (Some("year"), Some(7320))
+    );
+    let preview = t.svc.shc_term_preview(g, 31).await.unwrap();
+    assert_eq!(
+        (preview["due_cents"].as_u64(), preview["due_sats"].as_u64()),
+        (Some(732), Some(7_320))
+    );
+    assert_eq!(m.lock().unwrap().term_changes, 0, "a preview changes nothing");
+
+    t.svc.shc_change_term(g, 31, true, usd(80.0)).await.unwrap();
+    for _ in 0..8 {
+        t.svc.rented_upkeep().await;
+    }
+    let (p, row) = shc_progress(&t, g).await;
+    let sm = m.lock().unwrap();
+    assert_eq!(sm.term_changes, 1, "{row:?}");
+    assert!(sm.renewal_paid, "{row:?}");
+    assert_eq!(sm.renewals, 0, "the change is no extra renewal");
+    assert_eq!(p["step"], "done");
+    assert_eq!(
+        (p["plan"]["term"].as_str(), p["plan"]["pricing_id"].as_u64()),
+        (Some("year"), Some(31))
+    );
+    assert!(p["term_change"].is_null());
+    assert_eq!(p["cap"]["currency"], "USD");
+}
+
+/// A term chosen for the next renewal goes with it; when SHC refuses it, the server
+/// renews on its own term instead of not at all, and the owner sees why.
+#[tokio::test]
+async fn an_shc_term_for_the_next_renewal_goes_with_it_or_falls_back() {
+    for refuse in [false, true] {
+        let (m, url) = shc_mock().await;
+        let t = harness(
+            DomainConfig { shc_url: Some(url), ..Default::default() },
+            async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+        )
+        .await;
+        t.wallet.reconcile().await.unwrap();
+        let g = shc_running(&t, &m, true, now() + 20 * 86_400).await;
+        t.svc.shc_change_term(g, 31, false, usd(80.0)).await.unwrap();
+        for _ in 0..3 {
+            t.svc.rented_upkeep().await;
+        }
+        let (p, _) = shc_progress(&t, g).await;
+        assert_eq!(p["term_change"]["term"], "year", "waits for the renewal");
+        assert_eq!(m.lock().unwrap().renew_pricing, Vec::<Option<u64>>::new());
+
+        m.lock().unwrap().refuse_terms = refuse;
+        sqlx::query("UPDATE gateways SET expires_at = $1 WHERE id = $2")
+            .bind(now() + 86_400)
+            .bind(g)
+            .execute(&t.svc.pool)
+            .await
+            .unwrap();
+        for _ in 0..10 {
+            t.svc.rented_upkeep().await;
+            sqlx::query("UPDATE gateways SET provider_data = json_set(provider_data, '$.next_try_at', 0) WHERE id = $1")
+                .bind(g)
+                .execute(&t.svc.pool)
+                .await
+                .unwrap();
+        }
+        let (p, row) = shc_progress(&t, g).await;
+        let sm = m.lock().unwrap();
+        assert!(sm.renewal_paid, "{row:?}");
+        assert_eq!(sm.renewals, 1, "{row:?}");
+        assert!(p["term_change"].is_null());
+        if refuse {
+            assert_eq!(sm.renew_pricing, vec![Some(31), None]);
+            assert_eq!(p["plan"]["term"], "month");
+            assert_eq!(p["term_refused"], "Term changes are not enabled for this account");
+        } else {
+            assert_eq!(sm.renew_pricing, vec![Some(31)]);
+            assert_eq!(
+                (p["plan"]["term"].as_str(), p["plan"]["price_cents"].as_u64()),
+                (Some("year"), Some(7320))
+            );
+        }
+    }
 }

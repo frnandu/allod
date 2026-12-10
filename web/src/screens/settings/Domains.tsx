@@ -42,7 +42,7 @@ export function domainsWaiting(d: Domains): boolean {
     d.domains.some((x) => x.addresses.some((a) => !a.verified) || x.reach?.state === "waiting_for_certificate") ||
     d.gateways.some((g) => {
       const p = g.progress ?? g.lnvps;
-      return g.state === "ordering" || g.state === "setup" || !!p?.next_try_at || !!p?.needs_funds || !!p?.pay_externally;
+      return g.state === "ordering" || g.state === "setup" || !!p?.next_try_at || !!p?.needs_funds || !!p?.pay_externally || p?.step === "term";
     }) ||
     d.desec_signup?.state === "activating" ||
     d.njalla_purchase?.state === "topup" ||

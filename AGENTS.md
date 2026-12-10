@@ -112,7 +112,10 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   `secrets/shc_account`. It buys account credit (`POST /account/credit` returns a BOLT11),
   pays it within the cap, then settles the invoice from credit. SHC asks a confirmation for
   every spend; Allod answers it only inside the purchase and automatic renewal the owner
-  approved, never above their cap. Terms: day, week, month or year.
+  approved, never above their cap. Terms: day, week, month or year; the owner can switch a
+  running server's term from its next renewal, or now after SHC's preview of the cost
+  (`/api/gateways/{id}/shc/term*`). A switch SHC refuses at renewal falls back to the
+  current term, so the server still renews.
 - **Access**: owners sign in with Nostr — NIP-07 browser extension or NIP-46 remote signer —
   and the API accepts NIP-98-authorized requests. Push notifications go to browsers/PWA.
 - **Deployment**: one Docker Compose bundle for VPS, wrapped as an umbrelOS app, a StartOS

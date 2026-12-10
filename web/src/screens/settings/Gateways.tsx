@@ -20,6 +20,7 @@ import {
   type RentedProgress,
   type ShcAccount,
   type ShcQuote,
+  type ShcTermPreview,
   type ShcTerm,
 } from "../../lib/api";
 import { useNow } from "../../lib/useNow";
@@ -125,7 +126,7 @@ function planText(g: GatewayEntry, p: Progress): string {
 /** Main is short, or the owner pays from another wallet: the invoice for that (once there is one). */
 function waitingInvoice(p: Progress): { invoice: string | null; sats: number; elsewhere: boolean } | null {
   if (!p.needs_funds && !p.pay_externally) return null;
-  if (p.step !== "pay" && p.step !== "renew") return null;
+  if (p.step !== "pay" && p.step !== "renew" && p.step !== "term") return null;
   const x = p.topup ?? p.payment;
   if (x?.tx) return null;
   return {
@@ -629,6 +630,212 @@ function termSaving(plans: ShcPlanPrice[], p: ShcPlanPrice): { cents: number; pe
   return { cents, percent: Math.round((cents / asShorter) * 100), than: shorterPayments(p.term, shorter.term) };
 }
 
+/** "$12.34 a month" */
+function perTerm(cents: number, term: ShcTerm): string {
+  return `${fiat(cents, "USD")} a ${term}`;
+}
+
+/**
+ * An SHC server's billing term, and changing it: from the next renewal (nothing paid now)
+ * or now, after SHC's preview of what that costs.
+ */
+function ShcTermSection({
+  g,
+  p,
+  run,
+}: {
+  g: GatewayEntry;
+  p: Progress;
+  run: (f: () => Promise<Domains>, after?: () => void) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const pending = p.term_change ?? null;
+  const term = p.plan.term;
+  return (
+    <div className="space-y-2">
+      <p className="flex flex-wrap items-baseline gap-x-3">
+        <span>
+          Billing term: <span className="font-medium">{term ? TERM_LABEL[term] : "—"}</span>
+          {term && p.plan.price_cents ? <span className="text-muted"> ({perTerm(p.plan.price_cents, term)})</span> : null}
+        </span>
+        {!open && !pending && p.step === "done" && (
+          <button type="button" className={linkButton} onClick={() => setOpen(true)}>
+            Change
+          </button>
+        )}
+      </p>
+      {pending && (
+        <div className="rounded-lg border border-line p-3 text-sm">
+          {pending.now ? (
+            <p className="flex items-center gap-2">
+              <Spinner size={14} className="animate-spin" /> Changing to {TERM_LABEL[pending.term].toLowerCase()} now (
+              {perTerm(pending.price_cents, pending.term)})…
+            </p>
+          ) : (
+            <p>
+              Switches to <span className="font-medium">{TERM_LABEL[pending.term].toLowerCase()}</span> (
+              {perTerm(pending.price_cents, pending.term)}) at the next renewal, {date(g.expires_at)}.
+              {!g.auto_renew && <span className="text-warn"> Turn on automatic renewal for it to happen.</span>}
+            </p>
+          )}
+          {(!pending.now || p.invoice_id == null) && (
+            <button type="button" className={`${linkButton} mt-1`} onClick={() => void run(() => api.shcCancelTermChange(g.id))}>
+              Keep the current term
+            </button>
+          )}
+        </div>
+      )}
+      {p.term_refused && !pending && (
+        <p className="text-xs text-danger">SHC refused the term change: {p.term_refused}</p>
+      )}
+      {open && !pending && <ShcTermForm g={g} run={run} onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
+function ShcTermForm({
+  g,
+  run,
+  onClose,
+}: {
+  g: GatewayEntry;
+  run: (f: () => Promise<Domains>, after?: () => void) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { data: terms, error: termsFailure } = useSWR(`/api/gateways/${g.id}/shc/terms`, () => api.shcTerms(g.id), {
+    revalidateOnFocus: false,
+  });
+  const [picked, setPicked] = useState<number | null>(null);
+  const [when, setWhen] = useState<"renewal" | "now">("renewal");
+  const [cap, setCap] = useState("");
+  const [preview, setPreview] = useState<ShcTermPreview | null>(null);
+  const [busy, setBusy] = useState<"preview" | "save" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const others = terms?.items.filter((t) => !t.current) ?? [];
+  const chosen = others.find((t) => t.pricing_id === picked) ?? others[0] ?? null;
+  // A longer term costs more: the cap follows the new price unless the owner set one.
+  const capAmount = Number(cap.replace(",", ".")) || (chosen ? Math.ceil((chosen.price_cents * 1.25) / 100) : 0);
+  const save = async () => {
+    if (!chosen) return;
+    setBusy("save");
+    setError(null);
+    await run(
+      () =>
+        api.shcChangeTerm(g.id, {
+          pricing_id: chosen.pricing_id,
+          now: when === "now",
+          cap: { currency: "USD", amount: capAmount },
+        }),
+      onClose,
+    );
+    setBusy(null);
+  };
+  const askPreview = async () => {
+    if (!chosen) return;
+    setBusy("preview");
+    setError(null);
+    try {
+      setPreview(await api.shcTermPreview(g.id, chosen.pricing_id));
+    } catch (e) {
+      setError(message(e));
+    }
+    setBusy(null);
+  };
+  if (termsFailure) return <Alert tone="danger" title="SHC">{message(termsFailure)}</Alert>;
+  if (!terms) return <Waiting>Asking SHC for this server's terms…</Waiting>;
+  if (!terms.allowed) {
+    return (
+      <p className="text-muted">
+        SHC does not let this account change a server's term.{" "}
+        <button type="button" className={linkButton} onClick={onClose}>
+          Close
+        </button>
+      </p>
+    );
+  }
+  if (others.length === 0) return <p className="text-muted">SHC offers this server no other term.</p>;
+  const tooLow = when === "now" && preview?.due_cents != null && capAmount * 100 < preview.due_cents;
+  return (
+    <div className="space-y-3 rounded-lg border border-line p-3">
+      <fieldset className="space-y-1">
+        <legend className="mb-1 font-medium">New term</legend>
+        {others.map((t) => (
+          <label key={t.pricing_id} className="flex items-center gap-2">
+            <input
+              type="radio"
+              name={`term-${g.id}`}
+              checked={chosen?.pricing_id === t.pricing_id}
+              onChange={() => {
+                setPicked(t.pricing_id);
+                setPreview(null);
+              }}
+            />
+            {TERM_LABEL[t.term]}: {perTerm(t.price_cents, t.term)}
+            {t.total_sats != null && <span className="text-muted">(about {t.total_sats.toLocaleString()} sats)</span>}
+          </label>
+        ))}
+      </fieldset>
+      <fieldset className="space-y-1">
+        <legend className="mb-1 font-medium">When</legend>
+        <label className="flex items-center gap-2">
+          <input type="radio" name={`when-${g.id}`} checked={when === "renewal"} onChange={() => setWhen("renewal")} />
+          At the next renewal ({date(g.expires_at)}): nothing to pay now
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="radio"
+            name={`when-${g.id}`}
+            checked={when === "now"}
+            onChange={() => {
+              setWhen("now");
+              if (!preview) void askPreview();
+            }}
+          />
+          Now: SHC renews the server on the new term today
+        </label>
+      </fieldset>
+      {when === "now" &&
+        (busy === "preview" ? (
+          <Waiting>Asking SHC what the change costs…</Waiting>
+        ) : preview ? (
+          <p>
+            {preview.due_cents != null ? (
+              <>
+                You pay <span className="font-medium">{fiat(preview.due_cents, "USD")}</span>
+                {preview.due_sats != null && <> (about {preview.due_sats.toLocaleString()} sats)</>} now, from SHC credit
+                bought from Main. The server is then billed {perTerm(chosen!.price_cents, chosen!.term)}.
+              </>
+            ) : (
+              "SHC did not say what the change costs."
+            )}
+          </p>
+        ) : null)}
+      <Field label="Pay at most per term (USD)" hint="Replaces this gateway's cap: the new term costs more or less.">
+        <Input
+          value={cap}
+          placeholder={String(capAmount)}
+          onChange={(e) => setCap(e.target.value.replace(/[^\d.,]/g, ""))}
+          inputMode="decimal"
+        />
+      </Field>
+      {tooLow && <p className="text-xs text-danger">The cap is below what the change costs now.</p>}
+      {error && <Alert tone="danger">{error}</Alert>}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          onClick={() => void save()}
+          disabled={!!busy || tooLow || (when === "now" && !preview) || capAmount <= 0}
+        >
+          {busy === "save" ? "Saving…" : when === "now" ? "Change and pay now" : "Switch at the next renewal"}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** A line with a spinner, while Allod waits for SHC. */
 function Waiting({ children }: { children: ReactNode }) {
   return (
@@ -927,7 +1134,7 @@ function RetryNote({ p, error }: { p: Progress; error: string | null }) {
 /** The purchase steps: done, the current one (with a spinner, time so far and the usual time) and those to come. */
 function PurchaseSteps({ g, p }: { g: GatewayEntry; p: Progress }) {
   const now = useNow(1000);
-  const at = STEPS.findIndex((x) => x.step === (p.step === "renew" ? "done" : p.step));
+  const at = STEPS.findIndex((x) => x.step === (p.step === "renew" || p.step === "term" ? "done" : p.step));
   const failing = !!g.error && !!p.next_try_at;
   const busy = inProgress(g);
   return (
@@ -1071,7 +1278,7 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
             <p className="text-xs text-muted">
               {planText(g, p)}. Paid so far: {(p.paid_sats ?? 0).toLocaleString()} sats. Paid until {date(g.expires_at)}.
             </p>
-            {p.topup && !p.needs_funds && !p.pay_externally && (p.step === "pay" || p.step === "renew") && (
+            {p.topup && !p.needs_funds && !p.pay_externally && (p.step === "pay" || p.step === "renew" || p.step === "term") && (
               <p className="text-xs text-muted">
                 {p.topup.tx
                   ? `Paid ${p.topup.sats.toLocaleString()} sats for ${fiat(p.topup.amount_cents, "USD")} of credit; waiting for SHC to add it.`
@@ -1106,6 +1313,7 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
                 </Button>
               </form>
             )}
+            {g.provider === "shc" && <ShcTermSection g={g} p={p} run={run} />}
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"

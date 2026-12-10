@@ -668,6 +668,73 @@ pub async fn pay_externally(
     view(svc).await
 }
 
+/// `GET /api/gateways/{id}/shc/terms`: the billing terms SHC offers the gateway's server.
+pub async fn shc_terms(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    Ok(Json(service(&state)?.shc_terms(id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct TermPick {
+    pricing_id: u64,
+}
+
+/// `POST /api/gateways/{id}/shc/term-preview {pricing_id}`: what changing the term now
+/// costs (SHC's preview; nothing is charged).
+pub async fn shc_term_preview(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(req): Json<TermPick>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    Ok(Json(service(&state)?.shc_term_preview(id, req.pricing_id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct TermChange {
+    pricing_id: u64,
+    /// Now (SHC renews the server on the new term at once), else at the next renewal.
+    #[serde(default)]
+    now: bool,
+    /// The gateway's new cap: a longer term costs more.
+    cap: CapBody,
+}
+
+/// `PUT /api/gateways/{id}/shc/term {pricing_id, now, cap}`: the owner picks the server's
+/// billing term. With `now`, this approves the spend SHC's preview showed, within `cap`.
+pub async fn shc_change_term(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(req): Json<TermChange>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    let detail = json!({"id": id, "pricing_id": req.pricing_id, "now": req.now,
+        "cap": {"currency": req.cap.currency, "amount": req.cap.amount}});
+    svc.shc_change_term(id, req.pricing_id, req.now, req.cap.into()).await?;
+    audit(&state, "gateway_term_change", detail, unix_now()).await;
+    view(svc).await
+}
+
+/// `DELETE /api/gateways/{id}/shc/term`: drops a term change not started yet.
+pub async fn shc_cancel_term_change(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    svc.shc_cancel_term_change(id).await?;
+    audit(&state, "gateway_term_change_canceled", json!({"id": id}), unix_now()).await;
+    view(svc).await
+}
+
 /// `GET /api/gateways/shc/quote`: what a gateway at SHC costs now, per term.
 pub async fn shc_quote(
     State(state): State<AppState>,
