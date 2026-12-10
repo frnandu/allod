@@ -79,6 +79,8 @@ pub(crate) type Listeners = tokio::sync::Mutex<HashMap<i64, Listener>>;
 
 /// How long a public LNURL callback waits for the other wallet.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long saving a link waits: a phone wallet (Minibits, …) may first need waking.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The secret-store name of an address's connection link.
@@ -174,8 +176,7 @@ impl NwcUri {
                 Filter::new()
                     .kind(Kind::WalletConnectResponse)
                     .author(self.wallet)
-                    .pubkey(self.keys.public_key())
-                    .since(Timestamp::now() - Duration::from_secs(10)),
+                    .pubkey(self.keys.public_key()),
             )
             .await
             .map_err(|e| format!("cannot subscribe: {e}"))?;
@@ -249,8 +250,7 @@ impl NwcUri {
             let filter = Filter::new()
                 .kinds([Kind::Custom(NOTIFICATION_NIP44), Kind::Custom(NOTIFICATION_NIP04)])
                 .author(self.wallet)
-                .pubkey(self.keys.public_key())
-                .since(Timestamp::now() - Duration::from_secs(600));
+                .pubkey(self.keys.public_key());
             if let Err(e) = client.subscribe(filter).await {
                 tracing::debug!(error = %e, "zaps: cannot subscribe to wallet notifications");
                 client.shutdown().await;
@@ -296,10 +296,12 @@ impl NwcUri {
 
     /// Checks that the wallet answers and may make invoices for this connection.
     pub async fn check(&self) -> Result<(), DomainError> {
-        let info = self
-            .call("get_info", json!({}), CALL_TIMEOUT)
-            .await
-            .map_err(|e| DomainError::Upstream(format!("the wallet did not answer: {e}")))?;
+        let info = self.call("get_info", json!({}), CHECK_TIMEOUT).await.map_err(|e| {
+            DomainError::Upstream(format!(
+                "the wallet did not answer ({e}). A wallet that runs on a phone answers only \
+                 while its app can: open it and try again"
+            ))
+        })?;
         if let Some(methods) = info.get("methods").and_then(Value::as_array) {
             if !methods.iter().any(|m| m == "make_invoice") {
                 return Err(DomainError::BadRequest(
@@ -691,4 +693,17 @@ mod tests {
             assert!(NwcUri::parse(&bad).is_err(), "{bad}");
         }
     }
+}
+
+/// Against a real wallet: `NWC_URI=nostr+walletconnect://… cargo test -p allod-core
+/// real_wallet_answers -- --ignored --nocapture`.
+#[cfg(test)]
+#[tokio::test]
+#[ignore]
+async fn real_wallet_answers() {
+    let uri = NwcUri::parse(&std::env::var("NWC_URI").expect("NWC_URI")).unwrap();
+    let t = std::time::Instant::now();
+    let r = uri.call("get_info", json!({}), CALL_TIMEOUT).await;
+    println!("{:?} after {:?}", r.as_ref().map(|v| &v["methods"]), t.elapsed());
+    r.unwrap();
 }
