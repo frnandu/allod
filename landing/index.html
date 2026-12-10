@@ -13,6 +13,7 @@
 <meta property="og:description" content="Open-source, self-custodial Lightning wallet service with a web UI, a REST API and Nostr Wallet Connect. No sign-up, no company in the middle.">
 <meta property="og:image" content="https://allod.me/icon-512.png">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="alternate" type="text/markdown" href="install.md" title="Installing Allod: a guide for AI agents">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/space-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <style>
@@ -59,12 +60,13 @@
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --page: 72rem;
+  --bar: 3.1rem;
   --gutter: clamp(1.25rem, 5vw, 3rem);
   color-scheme: dark;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+html { scroll-behavior: smooth; scroll-padding-top: calc(var(--bar) + 1rem); -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
   background: var(--graphite);
@@ -79,7 +81,7 @@ p { margin: 0; }
 a { color: inherit; }
 :focus-visible { outline: 2px solid var(--sun); outline-offset: 3px; border-radius: 4px; }
 .wrap { width: 100%; max-width: var(--page); margin-inline: auto; padding-inline: var(--gutter); }
-.skip { position: absolute; left: -999px; top: 0; background: var(--bone); color: var(--graphite); padding: .6rem 1rem; z-index: 10; }
+.skip { position: absolute; left: -999px; top: 0; background: var(--bone); color: var(--graphite); padding: .6rem 1rem; z-index: 30; }
 .skip:focus { left: 0; }
 
 /* ── Hero: the app icon at the size of a landscape ───────────────────────── */
@@ -104,6 +106,23 @@ a { color: inherit; }
 .top nav a:hover { opacity: 1; text-decoration: underline; text-underline-offset: .3em; }
 .top nav a.source { opacity: 1; border: 1px solid rgb(244 242 235 / .45); padding: .45rem .9rem; border-radius: 999px; }
 .top nav a.source:hover { background: var(--bone); color: var(--teal-night); text-decoration: none; }
+
+/* A shorter copy of the page bar slides in once the hero is off screen
+   (the script at the end sets .shown); hidden, it is out of the tab order. */
+.pinbar {
+  position: fixed; inset: 0 0 auto; z-index: 20;
+  color: var(--bone);
+  background: rgb(0 52 50 / .88);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgb(244 242 235 / .1);
+  transform: translateY(-100%); visibility: hidden;
+  transition: transform .3s ease, visibility 0s .3s;
+}
+.pinbar.shown { transform: none; visibility: visible; transition: transform .3s ease; }
+.pinbar .top { height: var(--bar); padding-block: 0; }
+.pinbar .wordmark { font-size: 1.45rem; display: inline-flex; align-items: center; gap: .55rem; }
+.pinbar .wordmark img { width: 1.75rem; height: 1.75rem; display: block; }
+.pinbar nav a.source { padding: .2rem .75rem; }
 
 .hero-body {
   position: relative; z-index: 2;
@@ -265,6 +284,7 @@ a.tile.plat:hover { border-color: var(--teal); transform: translateY(-2px); }
 .cmd { position: relative; margin-top: 1.1rem; max-width: 46rem; border: 1px solid var(--line); border-radius: 10px; background: #070a0c; }
 .cmd pre { margin: 0; padding: 1.1rem 5.5rem 1.1rem 1.25rem; overflow-x: auto; font-family: var(--mono); font-size: .9rem; line-height: 1.7; color: var(--fg); }
 .cmd pre .c { color: #66727d; }
+.cmd.prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .copy {
   position: absolute; top: .6rem; right: .6rem;
   font: 500 .82rem var(--body); color: var(--fg); background: var(--surface-2);
@@ -378,12 +398,25 @@ footer p { flex-basis: 100%; max-width: 44rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+  .pinbar, .pinbar.shown { transition: none; }
   .peak .sun, .glow::before { animation: none; }
 }
 </style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+
+<div class="pinbar" id="pinbar">
+  <div class="wrap top">
+    <a class="wordmark" href="/" aria-label="Allod home"><img src="favicon.svg" alt="" width="28" height="28">allod</a>
+    <nav aria-label="Page (pinned)">
+      <a href="#screens">Features</a>
+      <a href="#trust">Don't Trust</a>
+      <a href="#install">Get started</a>
+      <a class="source" href="https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod">Source on Nostr</a>
+    </nav>
+  </div>
+</div>
 
 <header class="hero">
   <div class="wrap top">
@@ -669,7 +702,8 @@ footer p { flex-basis: 100%; max-width: 44rem; }
       <a class="tile plat s3" href="#umbrel" style="--tint:#6d6bff"><div class="viz marks"><svg class="logo" aria-hidden="true" viewBox="2.95 3 70.02 34.41" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.27592 36.6603C8.42953 36.5312 8.57147 36.3874 8.69933 36.2304C10.1001 34.6084 12.2917 33.5793 15.8467 33.5793C19.2033 33.5793 22.0826 34.5121 24.6005 36.3553L24.6999 36.4293C26.068 37.4478 27.9305 37.4898 29.3432 36.534C32.3519 34.4983 35.2672 33.5793 38.1383 33.5793C40.9586 33.5793 43.6951 34.465 46.4077 36.3909L46.4643 36.4314C47.9704 37.5086 50.0176 37.4152 51.4191 36.2054C53.2108 34.6588 55.6631 33.7563 59.0745 33.7563C62.6601 33.7563 65.4412 34.7556 67.6375 36.6072C67.7948 36.7464 67.9652 36.8696 68.1459 36.9752C68.3065 37.0694 68.4732 37.1482 68.6439 37.2118C69.2381 37.4341 69.904 37.4828 70.5651 37.3127C71.3437 37.1124 71.9817 36.643 72.4052 36.0296C72.6554 35.6686 72.8222 35.2705 72.9074 34.8603C72.9782 34.5218 72.9949 34.1681 72.9503 33.8112C72.9306 33.6514 72.8989 33.4931 72.8555 33.3376C70.3093 23.4808 66.1484 15.7631 60.1381 10.5501C54.0611 5.27937 46.4009 2.83622 37.4341 3.0085C28.5032 3.1801 20.9531 5.79198 15.0622 11.062C9.22311 16.2856 5.31278 23.8532 3.09801 33.4182C3.06536 33.5478 3.04098 33.6789 3.02481 33.8106C2.95454 34.3722 3.03581 34.9245 3.23995 35.4216C3.35068 35.6925 3.49953 35.9505 3.6858 36.1871C4.06146 36.666 4.57488 37.0413 5.18415 37.246C5.30169 37.2856 5.42092 37.3181 5.54121 37.3436C6.54528 37.5578 7.54339 37.2759 8.27592 36.6603ZM37.5574 9.42489C45.2208 9.27768 51.2538 11.3395 55.9334 15.3983C59.3328 18.3468 62.1756 22.4864 64.3743 27.9537C62.699 27.541 60.9283 27.3387 59.0745 27.3387C55.1529 27.3387 51.6333 28.2458 48.7012 30.2201C45.4158 28.2154 41.8817 27.1617 38.1383 27.1617C34.3097 27.1617 30.6345 28.2632 27.1463 30.3308C23.7795 28.2129 19.9858 27.1617 15.8467 27.1617C14.3521 27.1617 12.922 27.3004 11.5729 27.5904C13.5499 22.5621 16.1655 18.6858 19.341 15.845C23.8789 11.7855 29.8582 9.57285 37.5574 9.42489Z" fill="currentColor"/><defs><linearGradient id="g" x1="37.9875" y1="3" x2="37.9875" y2="37.4147" gradientUnits="userSpaceOnUse"><stop offset="0.501458" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0.51"/></linearGradient></defs></svg></div><h4>umbrelOS</h4><p>A community app store. Uses Umbrel's Bitcoin node when present. <span class="go">How to install →</span></p></a>
       <a class="tile plat s3" href="#startos" style="--tint:#ff5a5f"><div class="viz marks"><svg class="logo" aria-hidden="true" viewBox="0 0 450 450" xmlns="http://www.w3.org/2000/svg"><circle cx="225" cy="225" r="225" fill="#fff"/><g transform="translate(225 225) scale(0.78) translate(-225 -225)"><path d="M86.556 368.287c-8.449 15.291 10.608 25.124 18.408 10.767 3.306-6.085 104.635-248.519 116.915-277.074L340.04 378.157c7.846 16.75 27.461 4.486 20.219-11.366L233.686 78.361c-6.14-13.108-18.891-13.108-24.559.468-.472.936-117.706 280.653-122.571 289.458Z" fill="#333"/><path d="M64.343 345.046c-23.137-29.322-37.522-64.483-41.523-101.495-4.002-37.013 2.54-74.396 18.883-107.911 16.344-33.515 41.835-61.82 73.583-81.707 31.748-19.886 68.482-30.557 106.038-30.804 37.555-.246 74.429 9.943 106.44 29.411 32.01 19.469 57.876 47.438 74.666 80.736 16.789 33.297 23.829 70.592 20.321 107.654-3.507 37.061-17.422 72.407-40.165 102.03l-.39-.294c22.688-29.55 36.569-64.81 40.068-101.782 3.499-36.971-3.524-74.175-20.272-107.391-16.749-33.217-42.552-61.118-74.485-80.539-31.932-19.42-68.716-29.585-106.18-29.34-37.464.246-74.109 10.891-105.78 30.73-31.67 19.837-57.099 48.074-73.403 81.507-16.303 33.433-22.829 70.726-18.837 107.648 3.992 36.922 18.341 71.997 41.422 101.248l-.386.299Zm68.384 55.543c28.193 13.805 58.965 21.193 90.411 20.931 31.445-.263 62.392-7.256 90.347-21.529v-.598c-27.887 14.238-58.983 21.38-90.352 21.641-31.368.262-62.282-7.272-90.406-21.043v.598Z" stroke-width="20" stroke-linejoin="round" stroke="#333"/></g></svg></div><h4>StartOS</h4><p>A signed <code>.s9pk</code> package to sideload. Uses StartOS's Bitcoin Core when present. <span class="go">How to install →</span></p></a>
       <a class="tile plat s3" href="#iso" style="--tint:#9fb0c0"><div class="viz marks"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2.6"/><path d="M12 5.2a6.8 6.8 0 0 1 6.8 6.8" stroke-linecap="round"/></svg></div><h4>Standalone ISO</h4><p>A bootable image for a PC or a Raspberry Pi 4 or 5. The data lives on a separate SSD. Proof of concept for now. <span class="go">How to use it →</span></p></a>
-      <a class="tile plat" href="#android" style="--tint:#3ddc84"><div class="viz marks"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M24 19H0a13.6 13.6 0 0 1 2.21-6.07A11.2 11.2 0 0 1 5.87 9.4l.41-.23-2.02-3.41a.51.51 0 0 1 .17-.7.5.5 0 0 1 .69.18l2.08 3.5a12.62 12.62 0 0 1 4.84-.9 12.2 12.2 0 0 1 4.75.9l2.07-3.5a.5.5 0 0 1 .7-.17.51.51 0 0 1 .16.7L17.7 9.19l.5.28a11.38 11.38 0 0 1 3.63 3.62A14.48 14.48 0 0 1 24 19zm-7.5-4.48a1 1 0 0 0 1 1 1 1 0 0 0 1-1 1 1 0 0 0-1-1 1 1 0 0 0-1 1zm-11 0a1 1 0 0 0 1 1 1 1 0 0 0 1-1 1 1 0 0 0-1-1 1 1 0 0 0-1 1z"/></svg></div><h4>Android app</h4><p>A Lightning wallet on your phone, connected to your node over Nostr Wallet Connect. Install it from Zapstore or as an APK. <span class="go">How to install →</span></p></a>
+      <a class="tile plat s6" href="#android" style="--tint:#3ddc84"><div class="viz marks"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M24 19H0a13.6 13.6 0 0 1 2.21-6.07A11.2 11.2 0 0 1 5.87 9.4l.41-.23-2.02-3.41a.51.51 0 0 1 .17-.7.5.5 0 0 1 .69.18l2.08 3.5a12.62 12.62 0 0 1 4.84-.9 12.2 12.2 0 0 1 4.75.9l2.07-3.5a.5.5 0 0 1 .7-.17.51.51 0 0 1 .16.7L17.7 9.19l.5.28a11.38 11.38 0 0 1 3.63 3.62A14.48 14.48 0 0 1 24 19zm-7.5-4.48a1 1 0 0 0 1 1 1 1 0 0 0 1-1 1 1 0 0 0-1-1 1 1 0 0 0-1 1zm-11 0a1 1 0 0 0 1 1 1 1 0 0 0 1-1 1 1 0 0 0-1-1 1 1 0 0 0-1 1z"/></svg></div><h4>Android app</h4><p>A Lightning wallet on your phone, connected to your node over Nostr Wallet Connect. Install it from Zapstore or as an APK. <span class="go">How to install →</span></p></a>
+      <a class="tile plat s6" href="#agent" style="--tint:#ff9c0a"><div class="viz marks"><svg class="logo" aria-hidden="true" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="42" height="32" rx="6"/><path d="M11 19l6 5-6 5M21 30h9"/><path d="M37 13.5v5M34.5 16h5" stroke-width="2.2"/></svg></div><h4>With your AI agent</h4><p>An AI agent with a terminal on your server checks the machine, asks you the installer's questions and starts the stack. The keys stay with you. <span class="go">How it works →</span></p></a>
     </div>
   </div>
 </section>
@@ -884,6 +918,36 @@ docker compose up -d</code></pre>
   </div>
 </section>
 
+<section class="band" id="agent">
+  <div class="wrap">
+    <h2>Let your AI agent install it.</h2>
+    <p class="intro">An AI agent that can run commands on your server, such as Claude Code, Codex or Goose, can do the install on a Linux machine or VPS for you. It follows a guide written for agents: it checks the machine, asks you the questions the installer asks, runs the installer and starts the stack. The keys stay with you.</p>
+
+    <ol class="steps">
+      <li>
+        <h3>Start your agent on the server</h3>
+        <p>Run it on the Debian or Ubuntu machine that will host Allod, or give it SSH access to that machine.</p>
+      </li>
+      <li>
+        <h3>Give it this prompt</h3>
+        <div class="cmd prompt">
+          <button class="copy" type="button">Copy</button>
+<pre><code>Read https://allod.me/install.md and help me install Allod on this machine. Ask me before each step that changes the system.</code></pre>
+        </div>
+      </li>
+      <li>
+        <h3>Answer its questions</h3>
+        <p>The network (signet for a first try, mainnet for real funds), where chain data comes from, a domain, Tor and backups. It shows each command before it runs it.</p>
+      </li>
+      <li>
+        <h3>Open the setup link yourself</h3>
+        <p>The agent hands you a one-time setup link. You open it, connect your signer and write the recovery phrase down on paper. Never paste the phrase or a private key into the chat: the guide tells the agent never to ask for them.</p>
+      </li>
+    </ol>
+    <p class="intro">The guide is plain Markdown, so you can read exactly what your agent is told: <a href="install.md">install.md</a>.</p>
+  </div>
+</section>
+
 </main>
 
 <footer>
@@ -892,7 +956,7 @@ docker compose up -d</code></pre>
     <ul>
       <li><a href="https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod">Source code</a></li>
       <li><a href="https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod/issues">Issues</a></li>
-      <li><a href="https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod">MIT license</a></li>
+      <li><a href="https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod/tree/master/LICENSE">MIT license</a></li>
     </ul>
     <p>Allod is free software. Nothing is sold here, there is no token and no hosted service: you run it, and your keys stay on your machine. This page loads no third-party scripts, fonts or trackers. Logos of other projects belong to their owners and are shown only to name what Allod works with.</p>
   </div>
@@ -913,6 +977,15 @@ document.querySelectorAll(".cmd .copy").forEach(function (btn) {
     });
   });
 });
+</script>
+<script>
+  (function () {
+    var bar = document.getElementById("pinbar"), hero = document.querySelector(".hero");
+    if (!("IntersectionObserver" in window)) return;
+    new IntersectionObserver(function (entries) {
+      bar.classList.toggle("shown", !entries[0].isIntersecting);
+    }).observe(hero);
+  })();
 </script>
 </body>
 </html>
