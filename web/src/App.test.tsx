@@ -8,6 +8,7 @@ import { _test, nip98Header } from "./lib/nip98";
 import { _resetProgress } from "./lib/eta";
 import { clearSession, setSession } from "./lib/session";
 import { versionLabel } from "./screens/settings/SettingsLayout";
+import { lockLocalKey, saveLocalKey } from "./lib/signer";
 
 const sk = generateSecretKey();
 const pk = getPublicKey(sk);
@@ -193,6 +194,39 @@ describe("gate", () => {
       "https://github.com/nogringo/peridot",
     );
     expect(screen.queryByRole("link", { name: "nsec.app" })).toBeNull();
+  });
+
+  it("asks only for the password of a key stored in this browser", async () => {
+    const sk = generateSecretKey();
+    saveLocalKey(sk, "correct horse");
+    lockLocalKey();
+    let signedBy = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/auth/challenge": () => ({ challenge: "challenge-1" }),
+      "/api/auth/login": (init) => {
+        const header = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        signedBy = JSON.parse(atob(header.slice("Nostr ".length))).pubkey;
+        return new Response(JSON.stringify({ error: { code: "FORBIDDEN", message: "not an owner" } }), { status: 403 });
+      },
+    });
+    renderAt("/");
+    expect(await screen.findByText("Welcome back. Enter the password of your key.")).toBeTruthy();
+    expect(screen.getByText(nip19.npubEncode(getPublicKey(sk)).slice(0, 14), { exact: false })).toBeTruthy();
+    // The other ways to sign in stay one click away, and the way back too.
+    expect(screen.queryByText("Use extension")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use another sign-in method" }));
+    expect(await screen.findByText("Signer app")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the key in this browser" }));
+
+    const password = screen.getByLabelText("Password");
+    fireEvent.change(password, { target: { value: "wrong password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Wrong password")).toBeTruthy();
+    fireEvent.change(password, { target: { value: "correct horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(signedBy).toBe(getPublicKey(sk)));
+    expect(await screen.findByText("This Nostr key is not an owner of this node.")).toBeTruthy();
   });
 
   it("signs in directly after a signer is chosen", async () => {
