@@ -191,34 +191,56 @@ impl DomainService {
                 "too many unpaid invoices; try again after one expires",
             ));
         }
-        let hash = c.description_hash(&t.metadata());
-        let description = c.note().unwrap_or_else(|| format!("Payment to {}", t.address()));
-        let mut inv = external_nwc::make_invoice(
-            &uri,
-            c.amount_msat,
-            &description,
-            &hash,
-            INVOICE_EXPIRY_SECS,
-        )
-        .await
-        .map_err(|e| {
-            tracing::warn!(address = %t.address(), error = %e, "LNURL: the external wallet made no invoice");
-            LnurlFailure::new(502, "the receiving wallet could not create an invoice")
-        })?;
-        // The payer's wallet refuses an invoice for another amount or description; so
-        // would a zap client. Say so here rather than hand out one that cannot be paid.
-        if let Some(d) = self.decode_external(&inv.invoice).await {
+        let metadata = t.metadata();
+        let hash = c.description_hash(&metadata);
+        // What the hash commits to: the zap request for a zap, else the metadata.
+        let committed = c.zap_request.clone().unwrap_or(metadata);
+        let note = c.note().unwrap_or_else(|| format!("Payment to {}", t.address()));
+        // Some wallets ignore `description_hash` and hash the `description` they get
+        // (coinos): those are sent the committed text itself, so their hash is right.
+        // Learned per address on the first mismatch.
+        let mut verbatim = self.external_verbatim.lock().unwrap().contains(&t.address_id);
+        let mut inv = loop {
+            let description = if verbatim { committed.as_str() } else { note.as_str() };
+            let mut inv = external_nwc::make_invoice(
+                &uri,
+                c.amount_msat,
+                description,
+                &hash,
+                INVOICE_EXPIRY_SECS,
+            )
+            .await
+            .map_err(|e| {
+                tracing::warn!(address = %t.address(), error = %e, "LNURL: the external wallet made no invoice");
+                LnurlFailure::new(502, "the receiving wallet could not create an invoice")
+            })?;
+            // The payer's wallet refuses an invoice for another amount or description;
+            // so would a zap client. Say so here rather than hand out one that cannot
+            // be paid.
+            let Some(d) = self.decode_external(&inv.invoice).await else { break inv };
             let wrong_amount = d.amount_msat.is_some_and(|a| a != c.amount_msat);
             let wrong_hash =
-                d.description_hash.as_deref().is_some_and(|h| !h.eq_ignore_ascii_case(&hash));
-            if wrong_amount || wrong_hash {
-                tracing::warn!(address = %t.address(), wrong_amount, wrong_hash, "LNURL: the external wallet's invoice does not match");
-                return Err(LnurlFailure::new(
-                    502,
-                    "the receiving wallet made an invoice that does not match the request",
-                ));
+                !d.description_hash.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(&hash));
+            if !wrong_amount && !wrong_hash {
+                inv.payment_hash = d.payment_hash;
+                break inv;
             }
-            inv.payment_hash = d.payment_hash;
+            tracing::warn!(
+                address = %t.address(), wrong_amount, wrong_hash, verbatim,
+                want = %hash, got = ?d.description_hash,
+                "LNURL: the external wallet's invoice does not match"
+            );
+            if wrong_hash && !wrong_amount && !verbatim {
+                verbatim = true;
+                continue;
+            }
+            return Err(LnurlFailure::new(
+                502,
+                "the receiving wallet made an invoice that does not match the request",
+            ));
+        };
+        if verbatim {
+            self.external_verbatim.lock().unwrap().insert(t.address_id);
         }
         inv.payment_hash = inv.payment_hash.to_ascii_lowercase();
         let mut out = json!({"pr": inv.invoice, "routes": []});

@@ -218,6 +218,9 @@ pub struct DomainService {
     external_wake: Notify,
     /// Subscriptions to the notifications of those wallets, per address.
     external_listeners: external_nwc::Listeners,
+    /// Addresses whose wallet hashes the `description` it is sent and ignores
+    /// `description_hash`: they get the committed text as the description.
+    external_verbatim: Mutex<std::collections::HashSet<i64>>,
 }
 
 pub(crate) fn now() -> i64 {
@@ -313,6 +316,7 @@ impl DomainService {
             zap_publisher: OnceCell::new(),
             external_wake: Notify::new(),
             external_listeners: Default::default(),
+            external_verbatim: Default::default(),
             gateway_waiting: std::sync::atomic::AtomicBool::new(false),
             onion_waiting: std::sync::atomic::AtomicBool::new(false),
             desec_waiting: std::sync::atomic::AtomicBool::new(false),

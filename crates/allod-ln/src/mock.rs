@@ -687,13 +687,18 @@ impl LightningBackend for MockBackend {
     async fn decode_invoice(&self, invoice: &str) -> BackendResult<DecodedInvoice> {
         let (amount, hash) = Self::parse_invoice(invoice)
             .ok_or_else(|| BackendError::InvalidRequest("invalid invoice".into()))?;
+        // `…h<hash>_<description hash>`: an invoice committing to a description hash.
+        let (hash, description_hash) = match hash.split_once('_') {
+            Some((h, d)) => (h.to_string(), Some(d.to_string())),
+            None => (hash, None),
+        };
         Ok(DecodedInvoice {
             payment_hash: hash,
             payment_secret: sha256_hex(invoice.as_bytes()),
             destination: "03".to_string() + &"22".repeat(32),
             amount_msat: amount,
             description: Some("mock".into()),
-            description_hash: None,
+            description_hash,
             timestamp: 1,
             expiry_secs: 3600,
             network: if invoice.starts_with("lnbcmock") { "bitcoin" } else { "regtest" }.into(),

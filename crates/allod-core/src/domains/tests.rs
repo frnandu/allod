@@ -3336,9 +3336,12 @@ impl external_nwc::ZapPublisher for Capture {
 /// A stand-in NWC wallet on a local relay: answers `get_info` (with `methods` and
 /// `notifications`), `make_invoice` and `lookup_invoice`, and keeps the requests it saw.
 /// A payment hash sent on the returned channel becomes a `payment_received` notification.
+/// With `hashes_description` it ignores `description_hash` and commits to the hash of the
+/// `description` it got (as coinos does).
 async fn fake_nwc_wallet(
     methods: &[&str],
     notifications: &[&str],
+    hashes_description: bool,
 ) -> (String, Arc<Mutex<Vec<Value>>>, tokio::sync::mpsc::UnboundedSender<String>, impl Drop) {
     use futures_util::StreamExt;
     use nostr::nips::nip44;
@@ -3393,10 +3396,17 @@ async fn fake_nwc_wallet(
                 "get_info" => json!({"methods": methods, "notifications": notifications}),
                 // Invoices this node's mock backend can decode: `lnbcrtmock<amount>h<hash>`.
                 "make_invoice" => {
-                    hashes.push(req["params"]["description_hash"].as_str().unwrap().into());
+                    let p = &req["params"];
+                    let committed = if hashes_description {
+                        let d = p["description"].as_str().unwrap();
+                        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(d.as_bytes()))
+                    } else {
+                        p["description_hash"].as_str().unwrap().to_string()
+                    };
+                    hashes.push(committed.clone());
                     let hash = format!("{:064x}", hashes.len());
-                    let amount = req["params"]["amount"].as_u64().unwrap();
-                    json!({"type": "incoming", "invoice": format!("lnbcrtmock{amount}h{hash}"), "payment_hash": hash})
+                    let amount = p["amount"].as_u64().unwrap();
+                    json!({"type": "incoming", "invoice": format!("lnbcrtmock{amount}h{hash}_{committed}"), "payment_hash": hash})
                 }
                 "lookup_invoice" => {
                     let hash = req["params"]["payment_hash"].as_str().unwrap();
@@ -3443,12 +3453,13 @@ async fn an_address_can_pay_into_another_wallet_over_nwc() {
     let domain = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
 
     // A connection that may not make invoices is refused before the name is taken.
-    let (no_invoices, _, _, _g1) = fake_nwc_wallet(&["get_balance"], &[]).await;
+    let (no_invoices, _, _, _g1) = fake_nwc_wallet(&["get_balance"], &[], false).await;
     let e = t.svc.add_external_nwc_address(domain, "ext", &no_invoices).await.unwrap_err();
     assert!(e.to_string().contains("make_invoice"), "{e}");
     assert!(store::addresses(&t.svc.pool, None).await.unwrap().is_empty());
 
-    let (uri, seen, _, _g2) = fake_nwc_wallet(&["make_invoice", "lookup_invoice"], &[]).await;
+    let (uri, seen, _, _g2) =
+        fake_nwc_wallet(&["make_invoice", "lookup_invoice"], &[], false).await;
     let a = t.svc.add_external_nwc_address(domain, "ext", &uri).await.unwrap();
     assert!(a.external_nwc && a.lnurl && !a.bip353);
     assert_eq!((a.app_id, a.offer_id.as_deref()), (None, None));
@@ -3471,7 +3482,7 @@ async fn an_address_can_pay_into_another_wallet_over_nwc() {
     let q = std::collections::HashMap::from([("amount".to_string(), "1000".to_string())]);
     let cb = t.svc.lnurl_callback("pay.example.com", "ext", &q).await.unwrap();
     let hash1 = format!("{:064x}", 1);
-    assert_eq!(cb["pr"], format!("lnbcrtmock1000h{hash1}"));
+    assert!(cb["pr"].as_str().unwrap().starts_with(&format!("lnbcrtmock1000h{hash1}_")));
     let metadata =
         allod_lnurl::server::metadata("ext@pay.example.com", "Sats for ext@pay.example.com");
     let want_hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(metadata.as_bytes()));
@@ -3573,7 +3584,7 @@ async fn zaps_follow_the_other_wallets_notifications() {
         harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
     let domain = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
     let (uri, seen, paid, _g) =
-        fake_nwc_wallet(&["make_invoice", "lookup_invoice"], &["payment_received"]).await;
+        fake_nwc_wallet(&["make_invoice", "lookup_invoice"], &["payment_received"], false).await;
     let a = t.svc.add_external_nwc_address(domain, "ext", &uri).await.unwrap();
     let capture = Arc::new(Capture(Mutex::new(Vec::new())));
     t.svc.set_zap_publisher(capture.clone());
@@ -3635,4 +3646,35 @@ async fn zaps_follow_the_other_wallets_notifications() {
     t.svc.set_address_target(a.id, None).await.unwrap();
     t.svc.sync_external_listeners().await;
     assert!(t.svc.external_listeners.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_wallet_that_hashes_the_description_gets_the_committed_text() {
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let domain = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
+    let (uri, seen, _, _g) = fake_nwc_wallet(&["make_invoice"], &[], true).await;
+    t.svc.add_external_nwc_address(domain, "ext", &uri).await.unwrap();
+    let metadata =
+        allod_lnurl::server::metadata("ext@pay.example.com", "Sats for ext@pay.example.com");
+    let want = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(metadata.as_bytes()));
+    let q = std::collections::HashMap::from([("amount".to_string(), "1000".to_string())]);
+
+    // First the note; its hash is wrong, so once more with the metadata itself.
+    let cb = t.svc.lnurl_callback("pay.example.com", "ext", &q).await.unwrap();
+    assert!(cb["pr"].as_str().unwrap().ends_with(&format!("_{want}")), "{cb}");
+    let descriptions = || -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "make_invoice")
+            .map(|r| r["params"]["description"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(descriptions(), ["Payment to ext@pay.example.com".to_string(), metadata.clone()]);
+
+    // Learned: the next invoice takes one request.
+    t.svc.lnurl_callback("pay.example.com", "ext", &q).await.unwrap();
+    assert_eq!(descriptions().len(), 3);
+    assert_eq!(descriptions()[2], metadata);
 }
