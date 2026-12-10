@@ -103,6 +103,16 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   (with DNSSEC; DNS managed at deSEC or Njalla, domains bought through Njalla, a gateway
   rented at LNVPS or Sovereign Hybrid Compute when the node has no public address), and
   third-party names on twelve.cash, clank.money, ZEUS Pay and Alby.
+  An own-domain address can pay into Main, an account, or another wallet: its "Pays into"
+  takes a `nostr+walletconnect://` link (kept in `secrets/` as `ln_address_<id>_nwc`, migration
+  `0031`), and the LNURL callback asks that wallet for the invoice (`make_invoice`, LUD-21
+  through `lookup_invoice`; `allod-core/src/domains/external_nwc.rs`). Such an address is
+  LNURL only: no BOLT12 offer or BIP-353 record, no prism. Zaps work: Allod keeps each
+  invoice (`external_invoices`), learns a zap invoice is paid from the wallet's
+  `payment_received` notifications when `get_info` lists them (one subscription per
+  address; `lookup_invoice` every 5 minutes backs up a missed one), else by polling
+  `lookup_invoice` until it expires, and signs the NIP-57 receipt with its zap key (sent
+  through allod-nwc's public-only egress).
 - **Rented gateways** (`allod-core/src/domains/rented.rs`): Allod buys, pays from Main, sets
   up over SSH and renews a gateway server, one step at a time kept in `gateways.provider_data`
   (`lnvps.rs`, `shc.rs` implement the `Rented` steps). LNVPS: NIP-98 with the gateway account

@@ -459,6 +459,11 @@ async fn domain_service(
     .await
     .context("load domains")?;
     svc.set_fiat(state.fiat.clone());
+    svc.set_zap_publisher(if config.network == Some(allod_types::Network::Regtest) {
+        allod_nwc::zaps::RelayZapPublisher::allow_private_relays()
+    } else {
+        allod_nwc::zaps::RelayZapPublisher::new()
+    });
     svc.start();
     Ok(svc)
 }

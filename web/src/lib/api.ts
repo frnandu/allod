@@ -1192,9 +1192,11 @@ export interface DomainAddress {
   domain_id: number;
   username: string;
   address: string;
-  /** "main" or the account id. */
+  /** "main", the account id, or "nwc" (paid by another wallet over Nostr Wallet Connect). */
   target: string;
   account_name: string;
+  /** The other wallet, when `target` is "nwc" (its link's secret is never returned). */
+  external_nwc?: { wallet_pubkey: string | null; relays: string[] } | null;
   /** Fully qualified TXT record name, with the trailing dot. */
   record_name: string;
   /** The TXT value (null until the address's offer exists). */
@@ -1437,11 +1439,20 @@ export const domains = {
   update: (id: number, body: { dns_provider_id?: number | null; gateway_id?: number | null; direct?: boolean }) =>
     api.patch<Domains>(`/api/domains/${id}`, body),
   remove: (id: number) => api.del<Domains>(`/api/domains/${id}`),
-  addAddress: (domainId: number, username: string, target: string, kinds?: { lnurl: boolean; bip353: boolean }) =>
-    api.post<Domains>(`/api/domains/${domainId}/addresses`, { username, target, ...kinds }),
+  addAddress: (
+    domainId: number,
+    username: string,
+    target: string,
+    kinds?: { lnurl: boolean; bip353: boolean },
+    nwcUri?: string,
+  ) => api.post<Domains>(`/api/domains/${domainId}/addresses`, { username, target, ...kinds, nwc_uri: nwcUri }),
   removeAddress: (id: number) => api.del<Domains>(`/api/addresses/${id}`),
   /** BIP-353 only (`lnurl: false`), or LNURL too on a served domain. */
-  updateAddress: (id: number, body: { domain_id?: number; username?: string; lnurl?: boolean; bip353?: boolean; target?: string }) =>
+  /** `target: "nwc"` with `nwc_uri`: paid by another wallet over Nostr Wallet Connect. */
+  updateAddress: (
+    id: number,
+    body: { domain_id?: number; username?: string; lnurl?: boolean; bip353?: boolean; target?: string; nwc_uri?: string },
+  ) =>
     api.patch<Domains>(`/api/addresses/${id}`, body),
   /** Replaces an address's prism splits. Percentages are basis points; the rest stays.
    * Sending the id of a stored split edits it in place: its note and the sats that failed

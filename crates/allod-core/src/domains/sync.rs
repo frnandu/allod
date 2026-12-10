@@ -28,6 +28,7 @@ impl DomainService {
     /// soon after [`Self::trigger`].
     pub fn start(self: &Arc<Self>) {
         self.spawn_prism();
+        self.spawn_external_zaps();
         let this = self.clone();
         tokio::spawn(async move {
             loop {
@@ -101,6 +102,7 @@ impl DomainService {
         }
         let offers = self.ensure_offers(&mut errors).await;
         let gateways = store::list_gateways(&self.pool).await.unwrap_or_default();
+        orphan_gateway_alerts(&self.pool, &gateways).await;
         self.gateway_health(&gateways, &mut errors).await;
         self.lightning_files(&gateways, &mut errors).await;
         self.lightning_check(&gateways).await;
@@ -205,7 +207,7 @@ impl DomainService {
             return out;
         };
         let names: HashMap<i64, String> = domains.into_iter().map(|d| (d.id, d.name)).collect();
-        for a in addresses {
+        for a in addresses.into_iter().filter(|a| !a.external_nwc) {
             if a.offer_id.as_ref().is_some_and(|o| active.contains_key(o)) {
                 continue;
             }
@@ -282,6 +284,12 @@ impl DomainService {
             .map(|(k, m)| (k.clone(), m.clone()))
             .collect();
         for (k, m) in stale {
+            // A record that was there before Allod and is no longer needed stays as the
+            // owner made it; one whose value must change is replaced like Allod's own.
+            if m.adopted && !want.contains_key(&k) {
+                managed.remove(&k);
+                continue;
+            }
             match self.dns_remove(&kind, &token, &m.zone, &m.id).await {
                 Ok(()) => {
                     managed.remove(&k);
@@ -309,7 +317,14 @@ impl DomainService {
             {
                 managed.insert(
                     key,
-                    ManagedRecord { id: same.id.clone(), zone, kind: rtype, name, content },
+                    ManagedRecord {
+                        id: same.id.clone(),
+                        zone,
+                        kind: rtype,
+                        name,
+                        content,
+                        adopted: true,
+                    },
                 );
                 continue;
             }
@@ -323,7 +338,10 @@ impl DomainService {
             }
             match self.dns_add(&kind, &token, &zone, &rtype, &name, &content, 3600).await {
                 Ok(id) => {
-                    managed.insert(key, ManagedRecord { id, zone, kind: rtype, name, content });
+                    managed.insert(
+                        key,
+                        ManagedRecord { id, zone, kind: rtype, name, content, adopted: false },
+                    );
                 }
                 Err(e) => errors.push(format!("adding {rtype} {name}: {e}")),
             }
@@ -419,4 +437,17 @@ async fn resolves_to(name: &str, ipv4: &str) -> bool {
     crate::wallet::bip353::authoritative_a(name)
         .await
         .is_some_and(|a| a.iter().any(|ip| ip == ipv4))
+}
+
+/// Clears the alerts of gateways that no longer exist (removed by a version that left
+/// them shown).
+pub(super) async fn orphan_gateway_alerts(pool: &sqlx::AnyPool, gateways: &[super::Gateway]) {
+    let ids: std::collections::HashSet<i64> = gateways.iter().map(|g| g.id).collect();
+    let _ = crate::alerts::resolve_where(pool, |k| {
+        k.strip_prefix("gateway:")
+            .and_then(|r| r.split(':').next())
+            .and_then(|id| id.parse::<i64>().ok())
+            .is_some_and(|id| !ids.contains(&id))
+    })
+    .await;
 }

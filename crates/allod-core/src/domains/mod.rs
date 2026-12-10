@@ -13,6 +13,7 @@
 pub mod desec;
 mod desec_signup;
 mod dns;
+pub mod external_nwc;
 pub mod gateway;
 pub mod lightning;
 pub mod lnurl;
@@ -211,6 +212,15 @@ pub struct DomainService {
     lsps2_offers: lsps2::OfferCache,
     /// SHC's catalog and the account's credit, as last asked (for an hour).
     shc_quote_cache: shc::QuoteCache,
+    /// How zap receipts of addresses paid by another wallet reach relays.
+    zap_publisher: OnceCell<Arc<dyn external_nwc::ZapPublisher>>,
+    /// A zap invoice was made or paid at another wallet: look now.
+    external_wake: Notify,
+    /// Subscriptions to the notifications of those wallets, per address.
+    external_listeners: external_nwc::Listeners,
+    /// Addresses whose wallet hashes the `description` it is sent and ignores
+    /// `description_hash`: they get the committed text as the description.
+    external_verbatim: Mutex<std::collections::HashSet<i64>>,
 }
 
 pub(crate) fn now() -> i64 {
@@ -243,7 +253,7 @@ pub async fn live_addresses(pool: &AnyPool, target: Option<i64>) -> Vec<LiveAddr
     let names: HashMap<i64, String> = domains.into_iter().map(|d| (d.id, d.name)).collect();
     let mut live: Vec<_> = all
         .into_iter()
-        .filter(|a| a.app_id == target && a.verified && (a.lnurl || a.bip353))
+        .filter(|a| a.pays_into(target) && a.verified && (a.lnurl || a.bip353))
         .filter_map(|a| {
             names
                 .get(&a.domain_id)
@@ -303,6 +313,10 @@ impl DomainService {
             buying: tokio::sync::Mutex::new(()),
             lnurl_invoice_lock: tokio::sync::Mutex::new(()),
             rented_active: std::sync::atomic::AtomicBool::new(false),
+            zap_publisher: OnceCell::new(),
+            external_wake: Notify::new(),
+            external_listeners: Default::default(),
+            external_verbatim: Default::default(),
             gateway_waiting: std::sync::atomic::AtomicBool::new(false),
             onion_waiting: std::sync::atomic::AtomicBool::new(false),
             desec_waiting: std::sync::atomic::AtomicBool::new(false),
@@ -594,25 +608,37 @@ impl DomainService {
             return Err(DomainError::Conflict("set by ALLOD_PUBLIC_URL; remove it there".into()));
         }
         self.remove_managed(&d).await;
-        for a in store::addresses(&self.pool, Some(id)).await? {
-            self.disable_offer(&a).await;
+        let addresses = store::addresses(&self.pool, Some(id)).await?;
+        for a in &addresses {
+            self.disable_offer(a).await;
         }
+        sqlx::query(
+            "DELETE FROM external_invoices WHERE address_id IN \
+             (SELECT id FROM ln_addresses WHERE domain_id = $1)",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         sqlx::query("DELETE FROM ln_addresses WHERE domain_id = $1")
             .bind(id)
             .execute(&self.pool)
             .await?;
         sqlx::query("DELETE FROM domains WHERE id = $1").bind(id).execute(&self.pool).await?;
+        for a in addresses.iter().filter(|a| a.external_nwc) {
+            self.forget_external_nwc(a.id);
+        }
         drop(_g);
         self.trigger();
         Ok(())
     }
 
-    /// Removes the records Allod created at a domain's provider (best effort).
+    /// Removes the records Allod created at a domain's provider (best effort). Records
+    /// that were already there when Allod found them stay.
     async fn remove_managed(&self, d: &Domain) {
         let Some(p) = d.dns_provider_id else { return };
         let Ok(Some(token)) = self.secrets.read(&provider_secret(p)) else { return };
         let kind = self.provider_kind(p).await;
-        for r in d.managed.values() {
+        for r in d.managed.values().filter(|r| !r.adopted) {
             if let Err(e) = self.dns_remove(&kind, &token, &r.zone, &r.id).await {
                 tracing::warn!(error = %e, name = %r.name, "DNS: could not remove a record");
             }
@@ -637,6 +663,33 @@ impl DomainService {
         username: &str,
         target: Option<i64>,
     ) -> Result<Address, DomainError> {
+        self.insert_address(domain_id, username, target, false).await
+    }
+
+    /// Adds `username@domain` paid by another wallet over Nostr Wallet Connect (see
+    /// [`Self::set_address_external_nwc`]). The wallet is asked before the name is taken.
+    pub async fn add_external_nwc_address(
+        &self,
+        domain_id: i64,
+        username: &str,
+        uri: &str,
+    ) -> Result<Address, DomainError> {
+        external_nwc::NwcUri::parse(uri)?.check().await?;
+        let a = self.insert_address(domain_id, username, None, true).await?;
+        if let Err(e) = self.store_external_nwc(a.id, uri).await {
+            let _ = self.remove_address(a.id).await;
+            return Err(e);
+        }
+        self.address_by_id(a.id).await
+    }
+
+    async fn insert_address(
+        &self,
+        domain_id: i64,
+        username: &str,
+        target: Option<i64>,
+        external: bool,
+    ) -> Result<Address, DomainError> {
         let username = crate::apps::validate_username(username.trim())
             .map_err(|e| DomainError::BadRequest(e.to_string()))?;
         let d = store::domain(&self.pool, domain_id).await?.ok_or_else(|| not_found("domain"))?;
@@ -657,7 +710,7 @@ impl DomainService {
                 }
             })?;
         // The offer now, so the record can be shown at once.
-        if let Some(wallet) = self.wallet.get() {
+        if let Some(wallet) = self.wallet.get().filter(|_| !external) {
             let address = format!("{username}@{}", d.name);
             match crate::public_name::name_offer(
                 wallet,
@@ -693,6 +746,12 @@ impl DomainService {
     ) -> Result<(), DomainError> {
         let a = store::address(&self.pool, id).await?.ok_or_else(|| not_found("address"))?;
         let (lnurl, bip353) = (lnurl.unwrap_or(a.lnurl), bip353.unwrap_or(a.bip353));
+        if a.external_nwc && bip353 {
+            return Err(DomainError::BadRequest(
+                "an address paid by another wallet answers LNURL only: it has no BOLT12 offer"
+                    .into(),
+            ));
+        }
         if !lnurl && !bip353 {
             return Err(DomainError::BadRequest("an address needs LNURL, BIP-353 or both".into()));
         }
@@ -744,7 +803,7 @@ impl DomainService {
             Err(e) => return Err(e.into()),
         }
         self.disable_offer(&old).await;
-        if let Some(wallet) = self.wallet.get() {
+        if let Some(wallet) = self.wallet.get().filter(|_| !old.external_nwc) {
             let address = format!("{username}@{}", domain.name);
             match crate::public_name::name_offer(
                 wallet,
@@ -772,7 +831,7 @@ impl DomainService {
         target: Option<i64>,
     ) -> Result<(), DomainError> {
         let a = store::address(&self.pool, id).await?.ok_or_else(|| not_found("address"))?;
-        if a.app_id == target {
+        if a.pays_into(target) {
             return Ok(());
         }
         if let Some(app) = target {
@@ -785,13 +844,19 @@ impl DomainService {
         let d = store::domain(&self.pool, a.domain_id).await?.ok_or_else(|| not_found("domain"))?;
         let _g = self.run_lock.lock().await;
         self.disable_offer(&a).await;
+        // Back from another wallet: it has an offer again, so its BIP-353 record returns.
         sqlx::query(
-            "UPDATE ln_addresses SET app_id = $1, offer_id = NULL, verified = FALSE WHERE id = $2",
+            "UPDATE ln_addresses SET app_id = $1, offer_id = NULL, verified = FALSE, \
+             bip353 = CASE WHEN external_nwc THEN TRUE ELSE bip353 END, external_nwc = FALSE \
+             WHERE id = $2",
         )
         .bind(target)
         .bind(id)
         .execute(&self.pool)
         .await?;
+        if a.external_nwc {
+            self.forget_external_nwc(id);
+        }
         if let Some(wallet) = self.wallet.get() {
             let address = format!("{}@{}", a.username, d.name);
             match crate::public_name::name_offer(
@@ -815,8 +880,65 @@ impl DomainService {
         let a = store::address(&self.pool, id).await?.ok_or_else(|| not_found("address"))?;
         self.disable_offer(&a).await;
         sqlx::query("DELETE FROM ln_addresses WHERE id = $1").bind(id).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM external_invoices WHERE address_id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if a.external_nwc {
+            self.forget_external_nwc(id);
+        }
         self.trigger();
         Ok(())
+    }
+
+    /// Makes an address pay into another wallet over Nostr Wallet Connect: the wallet must
+    /// answer and allow `make_invoice`. Its offer goes (the money never reaches this
+    /// node), so it answers LNURL only and has no BIP-353 record; a prism cannot split
+    /// what never arrives here, so one with splits is refused.
+    pub async fn set_address_external_nwc(&self, id: i64, uri: &str) -> Result<(), DomainError> {
+        let parsed = external_nwc::NwcUri::parse(uri)?;
+        let a = store::address(&self.pool, id).await?.ok_or_else(|| not_found("address"))?;
+        if !self.prism_splits(id).await?.is_empty() {
+            return Err(DomainError::BadRequest(
+                "remove this address's prism splits first: another wallet's payments \
+                 cannot be split"
+                    .into(),
+            ));
+        }
+        parsed.check().await?;
+        self.disable_offer(&a).await;
+        self.store_external_nwc(id, uri).await
+    }
+
+    /// Stores the link and marks the address as paid by it.
+    async fn store_external_nwc(&self, id: i64, uri: &str) -> Result<(), DomainError> {
+        let _g = self.run_lock.lock().await;
+        self.secrets
+            .write(&external_nwc::secret_name(id), uri.trim())
+            .map_err(|e| DomainError::Internal(format!("cannot store the connection: {e}")))?;
+        sqlx::query(
+            "UPDATE ln_addresses SET external_nwc = TRUE, app_id = NULL, offer_id = NULL, \
+             verified = FALSE, lnurl = TRUE, bip353 = FALSE WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        drop(_g);
+        self.external_wake.notify_one();
+        self.trigger();
+        Ok(())
+    }
+
+    /// The connection link of an address paid by another wallet.
+    pub(crate) fn external_nwc_of(&self, id: i64) -> Option<external_nwc::NwcUri> {
+        let uri = self.secrets.read(&external_nwc::secret_name(id)).ok()??;
+        external_nwc::NwcUri::parse(&uri).ok()
+    }
+
+    fn forget_external_nwc(&self, id: i64) {
+        if let Err(e) = self.secrets.remove(&external_nwc::secret_name(id)) {
+            tracing::warn!(address_id = id, error = %e, "domains: cannot remove a NWC link");
+        }
     }
 
     async fn disable_offer(&self, a: &Address) {
@@ -834,7 +956,7 @@ impl DomainService {
         };
         let names: HashMap<i64, String> = domains.into_iter().map(|d| (d.id, d.name)).collect();
         all.into_iter()
-            .filter(|a| a.app_id == target)
+            .filter(|a| a.pays_into(target))
             .filter_map(|a| names.get(&a.domain_id).cloned().map(|n| (a, n)))
             .collect()
     }
@@ -914,11 +1036,22 @@ impl DomainService {
                             "domain_id": d.id,
                             "username": a.username,
                             "address": address,
-                            "target": target_of(a.app_id),
-                            "account_name": a.app_id.map_or_else(
-                                || "Main".to_string(),
-                                |i| names.get(&i).cloned().unwrap_or_else(|| format!("Account {i}")),
-                            ),
+                            "target": if a.external_nwc { "nwc".to_string() } else { target_of(a.app_id) },
+                            "account_name": if a.external_nwc {
+                                "External wallet".to_string()
+                            } else {
+                                a.app_id.map_or_else(
+                                    || "Main".to_string(),
+                                    |i| names.get(&i).cloned().unwrap_or_else(|| format!("Account {i}")),
+                                )
+                            },
+                            "external_nwc": a.external_nwc.then(|| {
+                                let uri = self.external_nwc_of(a.id);
+                                json!({
+                                    "wallet_pubkey": uri.as_ref().map(|u| u.wallet.to_hex()),
+                                    "relays": uri.map(|u| u.relays).unwrap_or_default(),
+                                })
+                            }),
                             "record_name": format!("{}.{}.", bip353_subname(&a.username), d.name),
                             "txt": txt,
                             "verified": a.verified,

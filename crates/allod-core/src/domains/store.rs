@@ -8,7 +8,8 @@ use sqlx::{AnyPool, Row};
 
 use super::{now, DomainError};
 
-/// A record Allod created at a DNS provider.
+/// A record Allod keeps at a DNS provider: one it created, or one that was already there
+/// with the same value (`adopted`), which stays when Allod no longer needs it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ManagedRecord {
     pub id: String,
@@ -16,6 +17,8 @@ pub struct ManagedRecord {
     pub kind: String,
     pub name: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +97,16 @@ pub struct Address {
     pub lnurl: bool,
     /// Publishes a BIP-353 record (off: LNURL only).
     pub bip353: bool,
+    /// Paid by another wallet over Nostr Wallet Connect (`app_id` is then `None`, but not
+    /// Main): LNURL only, no offer.
+    pub external_nwc: bool,
+}
+
+impl Address {
+    /// Whether it pays into `target` (`None`: Main) of this node.
+    pub fn pays_into(&self, target: Option<i64>) -> bool {
+        !self.external_nwc && self.app_id == target
+    }
 }
 
 /// Booleans are selected as integers: the Any driver cannot decode SQLite's BOOLEAN.
@@ -111,7 +124,8 @@ const GATEWAY_COLS: &str = "SELECT id, label, provider, ipv4, ipv6, mode, \
     created_at FROM gateways";
 const ADDRESS_COLS: &str = "SELECT id, domain_id, username, app_id, offer_id, \
     CAST(verified AS INTEGER) AS verified, verified_at, created_at, \
-    CAST(lnurl AS INTEGER) AS lnurl, CAST(bip353 AS INTEGER) AS bip353 FROM ln_addresses";
+    CAST(lnurl AS INTEGER) AS lnurl, CAST(bip353 AS INTEGER) AS bip353, \
+    CAST(external_nwc AS INTEGER) AS external_nwc FROM ln_addresses";
 
 fn provider_row(r: &AnyRow) -> Result<DnsProvider, sqlx::Error> {
     Ok(DnsProvider {
@@ -178,6 +192,7 @@ fn address_row(r: &AnyRow) -> Result<Address, sqlx::Error> {
         created_at: r.try_get("created_at")?,
         lnurl: b(r, "lnurl")?,
         bip353: b(r, "bip353")?,
+        external_nwc: b(r, "external_nwc")?,
     })
 }
 
