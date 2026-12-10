@@ -2576,6 +2576,30 @@ describe("accounts", () => {
     expect(await screen.findByText("Buy a domain: connect Njalla")).toBeTruthy();
   });
 
+  it("says a served domain has no HTTPS server when the stack runs no Caddy", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => ({
+        domains: [
+          {
+            id: 2, name: "test.example.org", served: true, live: false, gateway_id: 1, addresses: [],
+            reach: { state: "no_https", detail: "this stack runs no HTTPS server (caddy:443 does not resolve)" },
+          },
+        ],
+        gateways: [],
+        dns_providers: [],
+        njalla_purchase: null,
+        tunnel: true,
+      }),
+    });
+    renderAt("/settings/domains");
+    const name = await screen.findByText("test.example.org");
+    if (!screen.queryByText("This stack runs no HTTPS server")) fireEvent.click(name);
+    expect(await screen.findByText("This stack runs no HTTPS server")).toBeTruthy();
+    expect(screen.getAllByText("No HTTPS server").length).toBeGreaterThan(0);
+  });
+
   it("disables serving a domain from the public IP on Umbrel", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     mockApi({

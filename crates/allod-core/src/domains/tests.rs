@@ -3268,3 +3268,28 @@ async fn an_shc_term_for_the_next_renewal_goes_with_it_or_falls_back() {
         }
     }
 }
+
+/// No HTTPS server in the stack (its address does not resolve): a served domain says so
+/// instead of waiting for a certificate nothing will get.
+#[tokio::test]
+async fn a_stack_without_caddy_says_so_instead_of_waiting_for_a_certificate() {
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let t = T {
+        svc: DomainService::load(
+            t.db.clone(),
+            t.svc.pool.clone(),
+            t.svc.secrets.clone(),
+            DomainConfig { tls_check_addr: Some("caddy.invalid:443".into()), ..Default::default() },
+            Arc::new(OnceCell::from(t.wallet.clone())),
+            Arc::new(OnceCell::from(t.apps.clone())),
+        )
+        .await
+        .unwrap(),
+        ..t
+    };
+    t.svc.add_domain("b.example.com", None, None, true).await.unwrap();
+    t.svc.reconcile().await;
+    let v = t.svc.view().await.unwrap();
+    assert_eq!(v["domains"][0]["reach"]["state"], "no_https", "{v}");
+}

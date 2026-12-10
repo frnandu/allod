@@ -62,6 +62,7 @@ const REACH: Record<ReachState, { tone: "ok" | "warn" | "danger"; label: string 
   reachable: { tone: "ok", label: "Reachable over HTTPS" },
   waiting_for_certificate: { tone: "warn", label: "Waiting for the certificate" },
   not_reachable: { tone: "danger", label: "Not reachable" },
+  no_https: { tone: "danger", label: "No HTTPS server" },
 };
 
 /** How a domain is served, in words. */
@@ -411,6 +412,14 @@ function DomainDetail({
           <span>{servedBy(d, data.gateways)}</span>
           {d.reach && <Badge tone={REACH[d.reach.state].tone}>{REACH[d.reach.state].label}</Badge>}
         </div>
+        {d.reach?.state === "no_https" && (
+          <Alert tone="warn" title="This stack runs no HTTPS server">
+            Nothing serves https://{d.name} or gets its certificate: add <code>https</code> to{" "}
+            <code>COMPOSE_PROFILES</code> in the stack's <code>.env</code> and run <code>docker compose up -d</code>. With
+            rootless Docker, also set <code>CADDY_HTTP_PORT</code> and <code>CADDY_HTTPS_PORT</code> to ports above 1024
+            {d.gateway_id ? " (a gateway reaches Caddy through its tunnel, whatever these ports are)" : ""}.
+          </Alert>
+        )}
         {d.reach?.state === "not_reachable" && (
           <Alert tone="warn" title={`https://${d.name} does not reach this node`}>
             {d.gateway_id
@@ -535,7 +544,12 @@ function DomainChecks({ d, kind }: { d: DomainEntry; kind?: DnsProviderKind }) {
     rows.push({
       ok: d.reach?.state === "reachable",
       label: "HTTPS reaches this node",
-      fix: d.reach?.state === "waiting_for_certificate" ? "Waiting for the certificate (a few minutes)." : "See above.",
+      fix:
+        d.reach?.state === "waiting_for_certificate"
+          ? "Waiting for the certificate (a few minutes)."
+          : d.reach?.state === "no_https"
+            ? "No HTTPS server in this stack: see above."
+            : "See above.",
     });
   }
   return (

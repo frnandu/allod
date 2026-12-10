@@ -1101,7 +1101,8 @@ export const nip05 = {
   remove: (id: number) => api.del<void>(`/api/nip05/${id}`),
 };
 
-export type ReachState = "waiting_for_certificate" | "reachable" | "not_reachable";
+/** `no_https`: the stack runs no HTTPS server (Caddy; the https profile is off). */
+export type ReachState = "waiting_for_certificate" | "reachable" | "not_reachable" | "no_https";
 
 /** One split of an address's prism: a share forwarded to another Lightning target. */
 export interface PrismSplit {
