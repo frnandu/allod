@@ -247,6 +247,72 @@ export function SignerConnect({ onConnected }: { onConnected: (signer: Signer, p
 /** Lets the browser paint a spinner before scrypt (NIP-49) blocks for about a second. */
 const nextFrame = () => new Promise((r) => setTimeout(r, 30));
 
+/**
+ * Sign-in with the key already stored in this browser: just its password, the way back in
+ * for someone who signed in here before. `onOther` opens every other way to sign in.
+ */
+export function StoredKeyUnlock({
+  npub,
+  onConnected,
+  onOther,
+}: {
+  npub: string;
+  onConnected: (signer: Signer, pubkey: string) => void;
+  onOther: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setError(null);
+        setWorking(true);
+        await nextFrame();
+        try {
+          unlockLocalKey(password);
+          const signer = chooseLocalKey();
+          setPassword("");
+          onConnected(signer, await signer.getPublicKey());
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setWorking(false);
+        }
+      }}
+    >
+      <div className="flex items-center gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-3">
+        <Browser size={24} weight="duotone" className="shrink-0 text-accent" />
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Key in this browser</p>
+          <p className="truncate font-mono text-xs text-muted">{shorten(npub, 14, 8)}</p>
+        </div>
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="stored-key-password">Password</Label>
+        <Input
+          id="stored-key-password"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="current-password"
+          autoFocus
+          aria-invalid={!!error}
+        />
+        {error && <p className="text-sm text-danger">{error}</p>}
+      </div>
+      <Button type="submit" className="w-full" disabled={working || !password}>
+        {working && <Spinner size={16} className="animate-spin" />} Sign in
+      </Button>
+      <button type="button" onClick={onOther} className="block w-full text-center text-sm text-muted hover:text-fg">
+        Use another sign-in method
+      </button>
+    </form>
+  );
+}
+
 /** Create, import, unlock or remove the password-encrypted key stored in this browser. */
 function LocalKeyPanel({ busy, onUse }: { busy: boolean; onUse: () => void }) {
   const [stored, setStored] = useState(() => storedLocalNpub());

@@ -162,11 +162,25 @@ pub fn router(state: AppState) -> Router {
         .route("/api/gateways", post(routes::domains::add_gateway))
         .route("/api/gateways/lnvps/quote", get(routes::domains::lnvps_quote))
         .route("/api/gateways/lnvps/email", put(routes::domains::lnvps_email))
+        .route("/api/gateways/shc/quote", get(routes::domains::shc_quote))
+        .route(
+            "/api/gateways/shc/account",
+            post(routes::domains::shc_create_account)
+                .put(routes::domains::shc_connect_account)
+                .delete(routes::domains::shc_forget_account),
+        )
         .route(
             "/api/gateways/{id}",
             patch(routes::domains::update_gateway).delete(routes::domains::remove_gateway),
         )
         .route("/api/gateways/{id}/setup", get(routes::domains::setup_script))
+        .route("/api/gateways/{id}/pay-externally", put(routes::domains::pay_externally))
+        .route("/api/gateways/{id}/shc/terms", get(routes::domains::shc_terms))
+        .route("/api/gateways/{id}/shc/term-preview", post(routes::domains::shc_term_preview))
+        .route(
+            "/api/gateways/{id}/shc/term",
+            put(routes::domains::shc_change_term).delete(routes::domains::shc_cancel_term_change),
+        )
         .route("/api/public-name/refresh", post(routes::public_name::refresh))
         .route("/api/public-name/twelve-cash", post(routes::public_name::twelve_add))
         .route("/api/public-name/twelve-cash/offer", get(routes::public_name::twelve_offer))

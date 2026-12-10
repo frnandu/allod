@@ -32,7 +32,7 @@ impl DomainService {
         tokio::spawn(async move {
             loop {
                 this.reconcile().await;
-                this.lnvps_upkeep().await;
+                this.rented_upkeep().await;
                 this.desec_upkeep().await;
                 // Until the next full run, a gateway being bought or waiting for its first
                 // handshake gets a light pass every few seconds (tunnel and LNVPS only, no
@@ -48,7 +48,7 @@ impl DomainService {
                     let gateways = store::list_gateways(&this.pool).await.unwrap_or_default();
                     this.gateway_health(&gateways, &mut Vec::new()).await;
                     this.lightning_files(&gateways, &mut Vec::new()).await;
-                    this.lnvps_upkeep().await;
+                    this.rented_upkeep().await;
                     this.desec_upkeep().await;
                 }
                 let gap = this
@@ -66,7 +66,7 @@ impl DomainService {
     /// its activation mail.
     fn busy(&self) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        self.lnvps_active.load(Relaxed)
+        self.rented_active.load(Relaxed)
             || self.gateway_waiting.load(Relaxed)
             || self.onion_waiting.load(Relaxed)
             || self.desec_waiting.load(Relaxed)
@@ -372,9 +372,18 @@ impl DomainService {
         }
         let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
         if let Some(addr) = &self.cfg.tls_check_addr {
-            if let Ok(Some(a)) = tokio::net::lookup_host(addr.as_str()).await.map(|mut a| a.next())
-            {
-                builder = builder.resolve(&d.name, a);
+            match tokio::net::lookup_host(addr.as_str()).await.map(|mut a| a.next()) {
+                Ok(Some(a)) => builder = builder.resolve(&d.name, a),
+                // No Caddy in the stack (the https profile is off): nothing serves HTTPS
+                // or gets the certificate, however long the owner waits.
+                _ => {
+                    let detail = format!(
+                        "this stack runs no HTTPS server ({addr} does not resolve): add the https profile"
+                    );
+                    let _ =
+                        store::set_reach(&self.pool, d.id, Some("no_https"), Some(&detail)).await;
+                    return;
+                }
             }
         }
         let result = match builder.build() {

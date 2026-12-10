@@ -492,17 +492,19 @@ pub async fn remove_provider(
 
 #[derive(Deserialize)]
 pub struct NewGateway {
-    /// `manual` (the owner's server) or `lnvps` (rented by Allod).
+    /// `manual` (the owner's server), `lnvps` or `shc` (rented by Allod).
     provider: String,
+    /// SHC: `day`, `week`, `month` (default) or `year`.
+    term: Option<String>,
     label: Option<String>,
     ipv4: Option<String>,
     mode: Option<String>,
-    /// LNVPS: most the first month may cost.
+    /// Rented: most the first term may cost.
     max_sats: Option<u64>,
     #[serde(default)]
     auto_renew: bool,
     renew_max_sats: Option<u64>,
-    /// LNVPS: a cap in a fiat currency (VAT and fees included) instead of the sats caps.
+    /// Rented: a cap in a fiat currency (VAT and fees included) instead of the sats caps.
     cap: Option<CapBody>,
 }
 
@@ -518,8 +520,9 @@ impl From<CapBody> for FiatCap {
     }
 }
 
-/// `POST /api/gateways {provider: manual, ipv4, mode?, label?}` or
-/// `{provider: lnvps, max_sats, auto_renew?, renew_max_sats?, label?}`.
+/// `POST /api/gateways {provider: manual, ipv4, mode?, label?}`,
+/// `{provider: lnvps, max_sats | cap, auto_renew?, renew_max_sats?, label?}` or
+/// `{provider: shc, term?, max_sats | cap, auto_renew?, renew_max_sats?, label?}`.
 pub async fn add_gateway(
     State(state): State<AppState>,
     auth: Auth,
@@ -534,7 +537,7 @@ pub async fn add_gateway(
             svc.add_gateway(req.label.as_deref(), ip, req.mode.as_deref().unwrap_or("dedicated"))
                 .await?
         }
-        "lnvps" => {
+        provider @ ("lnvps" | "shc") => {
             let cap = req.cap.map(FiatCap::from);
             let max = match (req.max_sats, &cap) {
                 (Some(m), _) => m,
@@ -544,10 +547,23 @@ pub async fn add_gateway(
             if req.auto_renew && req.renew_max_sats.is_none() && cap.is_none() {
                 return Err(ApiError::bad_request("automatic renewal needs renew_max_sats or cap"));
             }
-            svc.lnvps_buy(req.label.as_deref(), max, req.auto_renew, req.renew_max_sats, cap)
+            if provider == "shc" {
+                let term = req.term.as_deref().unwrap_or("month");
+                svc.shc_buy(
+                    req.label.as_deref(),
+                    term,
+                    max,
+                    req.auto_renew,
+                    req.renew_max_sats,
+                    cap,
+                )
                 .await?
+            } else {
+                svc.lnvps_buy(req.label.as_deref(), max, req.auto_renew, req.renew_max_sats, cap)
+                    .await?
+            }
         }
-        _ => return Err(ApiError::bad_request("provider is manual or lnvps")),
+        _ => return Err(ApiError::bad_request("provider is manual, lnvps or shc")),
     };
     audit(&state, "gateway_added", json!({"id": id, "provider": req.provider}), unix_now()).await;
     view(svc).await
@@ -584,7 +600,7 @@ pub async fn update_gateway(
     )
     .await?;
     if let Some(cap) = req.cap {
-        svc.lnvps_set_cap(id, cap.map(FiatCap::from)).await?;
+        svc.gateway_set_cap(id, cap.map(FiatCap::from)).await?;
     }
     audit(&state, "gateway_changed", json!({"id": id}), unix_now()).await;
     svc.reconcile().await;
@@ -629,6 +645,155 @@ pub async fn lnvps_quote(
     _auth: Auth,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(service(&state)?.lnvps_quote().await?))
+}
+
+#[derive(Deserialize)]
+pub struct PayExternally {
+    paid: bool,
+}
+
+/// `PUT /api/gateways/{id}/pay-externally {paid}`: the owner paid the waiting invoice
+/// from another wallet (`true`: Main pays none of this step), or wants Main to pay it
+/// after all (`false`).
+pub async fn pay_externally(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(req): Json<PayExternally>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    svc.gateway_pay_externally(id, req.paid).await?;
+    audit(&state, "gateway_pay_externally", json!({"id": id, "paid": req.paid}), unix_now()).await;
+    view(svc).await
+}
+
+/// `GET /api/gateways/{id}/shc/terms`: the billing terms SHC offers the gateway's server.
+pub async fn shc_terms(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    Ok(Json(service(&state)?.shc_terms(id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct TermPick {
+    pricing_id: u64,
+}
+
+/// `POST /api/gateways/{id}/shc/term-preview {pricing_id}`: what changing the term now
+/// costs (SHC's preview; nothing is charged).
+pub async fn shc_term_preview(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(req): Json<TermPick>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    Ok(Json(service(&state)?.shc_term_preview(id, req.pricing_id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct TermChange {
+    pricing_id: u64,
+    /// Now (SHC renews the server on the new term at once), else at the next renewal.
+    #[serde(default)]
+    now: bool,
+    /// The gateway's new cap: a longer term costs more.
+    cap: CapBody,
+}
+
+/// `PUT /api/gateways/{id}/shc/term {pricing_id, now, cap}`: the owner picks the server's
+/// billing term. With `now`, this approves the spend SHC's preview showed, within `cap`.
+pub async fn shc_change_term(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(req): Json<TermChange>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    let detail = json!({"id": id, "pricing_id": req.pricing_id, "now": req.now,
+        "cap": {"currency": req.cap.currency, "amount": req.cap.amount}});
+    svc.shc_change_term(id, req.pricing_id, req.now, req.cap.into()).await?;
+    audit(&state, "gateway_term_change", detail, unix_now()).await;
+    view(svc).await
+}
+
+/// `DELETE /api/gateways/{id}/shc/term`: drops a term change not started yet.
+pub async fn shc_cancel_term_change(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    svc.shc_cancel_term_change(id).await?;
+    audit(&state, "gateway_term_change_canceled", json!({"id": id}), unix_now()).await;
+    view(svc).await
+}
+
+/// `GET /api/gateways/shc/quote`: what a gateway at SHC costs now, per term.
+pub async fn shc_quote(
+    State(state): State<AppState>,
+    _auth: Auth,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(service(&state)?.shc_quote().await?))
+}
+
+#[derive(Deserialize)]
+pub struct ShcNewAccount {
+    #[serde(default)]
+    tos_accepted: bool,
+    country: Option<String>,
+}
+
+/// `POST /api/gateways/shc/account {tos_accepted, country?}`: Allod registers an account.
+pub async fn shc_create_account(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(req): Json<ShcNewAccount>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    svc.shc_create_account(req.tos_accepted, req.country.as_deref()).await?;
+    audit(&state, "shc_account_created", json!({}), unix_now()).await;
+    view(svc).await
+}
+
+#[derive(Deserialize)]
+pub struct ShcAccount {
+    email: Option<String>,
+    password: Option<String>,
+    api_key: Option<String>,
+}
+
+/// `PUT /api/gateways/shc/account {email, password} | {api_key}`: the owner's account.
+pub async fn shc_connect_account(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(req): Json<ShcAccount>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    svc.shc_connect_account(req.email.as_deref(), req.password.as_deref(), req.api_key.as_deref())
+        .await?;
+    audit(&state, "shc_account_connected", json!({}), unix_now()).await;
+    view(svc).await
+}
+
+/// `DELETE /api/gateways/shc/account`.
+pub async fn shc_forget_account(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let svc = service(&state)?;
+    svc.shc_forget_account().await?;
+    audit(&state, "shc_account_forgotten", json!({}), unix_now()).await;
+    view(svc).await
 }
 
 /// `POST /api/dns-providers/desec/captcha`: a captcha from deSEC for the owner,

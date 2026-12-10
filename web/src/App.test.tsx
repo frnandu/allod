@@ -8,6 +8,7 @@ import { _test, nip98Header } from "./lib/nip98";
 import { _resetProgress } from "./lib/eta";
 import { clearSession, setSession } from "./lib/session";
 import { versionLabel } from "./screens/settings/SettingsLayout";
+import { lockLocalKey, saveLocalKey } from "./lib/signer";
 
 const sk = generateSecretKey();
 const pk = getPublicKey(sk);
@@ -193,6 +194,39 @@ describe("gate", () => {
       "https://github.com/nogringo/peridot",
     );
     expect(screen.queryByRole("link", { name: "nsec.app" })).toBeNull();
+  });
+
+  it("asks only for the password of a key stored in this browser", async () => {
+    const sk = generateSecretKey();
+    saveLocalKey(sk, "correct horse");
+    lockLocalKey();
+    let signedBy = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/auth/challenge": () => ({ challenge: "challenge-1" }),
+      "/api/auth/login": (init) => {
+        const header = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        signedBy = JSON.parse(atob(header.slice("Nostr ".length))).pubkey;
+        return new Response(JSON.stringify({ error: { code: "FORBIDDEN", message: "not an owner" } }), { status: 403 });
+      },
+    });
+    renderAt("/");
+    expect(await screen.findByText("Welcome back. Enter the password of your key.")).toBeTruthy();
+    expect(screen.getByText(nip19.npubEncode(getPublicKey(sk)).slice(0, 14), { exact: false })).toBeTruthy();
+    // The other ways to sign in stay one click away, and the way back too.
+    expect(screen.queryByText("Use extension")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use another sign-in method" }));
+    expect(await screen.findByText("Signer app")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the key in this browser" }));
+
+    const password = screen.getByLabelText("Password");
+    fireEvent.change(password, { target: { value: "wrong password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Wrong password")).toBeTruthy();
+    fireEvent.change(password, { target: { value: "correct horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(signedBy).toBe(getPublicKey(sk)));
+    expect(await screen.findByText("This Nostr key is not an owner of this node.")).toBeTruthy();
   });
 
   it("signs in directly after a signer is chosen", async () => {
@@ -2576,6 +2610,30 @@ describe("accounts", () => {
     expect(await screen.findByText("Buy a domain: connect Njalla")).toBeTruthy();
   });
 
+  it("says a served domain has no HTTPS server when the stack runs no Caddy", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => ({
+        domains: [
+          {
+            id: 2, name: "test.example.org", served: true, live: false, gateway_id: 1, addresses: [],
+            reach: { state: "no_https", detail: "this stack runs no HTTPS server (caddy:443 does not resolve)" },
+          },
+        ],
+        gateways: [],
+        dns_providers: [],
+        njalla_purchase: null,
+        tunnel: true,
+      }),
+    });
+    renderAt("/settings/domains");
+    const name = await screen.findByText("test.example.org");
+    if (!screen.queryByText("This stack runs no HTTPS server")) fireEvent.click(name);
+    expect(await screen.findByText("This stack runs no HTTPS server")).toBeTruthy();
+    expect(screen.getAllByText("No HTTPS server").length).toBeGreaterThan(0);
+  });
+
   it("disables serving a domain from the public IP on Umbrel", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     mockApi({
@@ -2587,6 +2645,190 @@ describe("accounts", () => {
     const direct = (await screen.findByRole("option", { name: /From this machine's public IP/ })) as HTMLOptionElement;
     await waitFor(() => expect(direct.disabled).toBe(true));
     expect(direct.textContent).toContain("not on Umbrel");
+  });
+
+  it("changes an SHC server's billing term after SHC's preview", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const sent: unknown[] = [];
+    let change: unknown = null;
+    const view = () => ({
+      domains: [],
+      dns_providers: [],
+      njalla_purchase: null,
+      tunnel: true,
+      lnvps: { account_pubkey: null },
+      shc: { connected: true, email: "npub1x@uid.ovh", auto: true, terms_url: "https://example.com/tos" },
+      gateways: [
+        {
+          id: 1, label: "Kansas", provider: "shc", ipv4: "64.188.7.246", ipv6: null, mode: "dedicated", state: "active", tunnel: null,
+          last_handshake_at: null, expires_at: 1_900_000_000, auto_renew: true, renew_max_sats: null, error: null, created_at: 1,
+          domains: [], lnvps: null,
+          progress: {
+            step: "done",
+            plan: { name: "Kansas Starter", region: "Cherryvale, KS", term: "month", price_cents: 732, template: "debian13-cloud" },
+            cap: { currency: "USD", amount: 10 },
+            term_change: change,
+          },
+        },
+      ],
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => view(),
+      "/api/gateways/1/shc/terms": () => ({
+        allowed: true,
+        items: [
+          { pricing_id: 30, term: "month", price_cents: 732, current: true, total_sats: 7320 },
+          { pricing_id: 31, term: "year", price_cents: 7320, current: false, total_sats: 73200 },
+        ],
+      }),
+      "/api/gateways/1/shc/term-preview": () => ({ allowed: true, due_cents: 7320, due_sats: 73200, term: "year", price_cents: 7320 }),
+      "/api/gateways/1/shc/term": (init) => {
+        const body = JSON.parse(String(init?.body));
+        sent.push(body);
+        change = { pricing_id: 31, term: "year", price_cents: 7320, now: body.now };
+        return view();
+      },
+    });
+    renderAt("/settings/gateways");
+    fireEvent.click(await screen.findByText("Kansas"));
+    expect(await screen.findByText("Monthly")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    expect(await screen.findByText(/Yearly: \$73\.20 a year/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Now: SHC renews the server/));
+    expect(await screen.findByText(/about 73,200 sats\) now/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change and pay now" }));
+    await waitFor(() => expect(sent).toEqual([{ pricing_id: 31, now: true, cap: { currency: "USD", amount: 92 } }]));
+    expect(await screen.findByText(/Changing to yearly now/)).toBeTruthy();
+  });
+
+  it("shows a rented gateway's invoice to pay from another wallet when Main is short", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const invoice = "lnbc14640000n1pexample";
+    const marked: boolean[] = [];
+    let external = false;
+    const view = () => ({
+        domains: [],
+        dns_providers: [],
+        njalla_purchase: null,
+        tunnel: true,
+        lnvps: { account_pubkey: null },
+        shc: { connected: true, email: "npub1x@uid.ovh", auto: true, terms_url: "https://example.com/tos" },
+        gateways: [
+          {
+            id: 1, label: "Kansas", provider: "shc", ipv4: null, ipv6: null, mode: "dedicated", state: "ordering", tunnel: null,
+            last_handshake_at: null, expires_at: null, auto_renew: false, renew_max_sats: null, error: null, created_at: 1,
+            domains: [], lnvps: null,
+            progress: {
+              step: "pay",
+              plan: { name: "Kansas Starter", region: "Cherryvale, KS", term: "month", template: "debian13-cloud" },
+              needs_funds: true,
+              pay_externally: external,
+              topup: { amount_cents: 732, sats: 1464000, invoice, tx: null },
+            },
+          },
+        ],
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => view(),
+      "/api/gateways/1/pay-externally": (init) => {
+        external = JSON.parse(String(init?.body)).paid;
+        marked.push(external);
+        return view();
+      },
+    });
+    renderAt("/settings/gateways");
+    expect(await screen.findByText(/Waiting for 1,464,000 sats: Main is short/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sovereign Hybrid Compute" }).getAttribute("href")).toBe(
+      "https://blesta.sovereignhybridcompute.com/",
+    );
+    expect(screen.getByRole("link", { name: "LNVPS" }).getAttribute("href")).toBe("https://lnvps.net");
+    fireEvent.click(screen.getByText("Kansas"));
+    expect(await screen.findByText("Main does not have enough to pay 1,464,000 sats.")).toBeTruthy();
+    // No invoice until the owner says they pay from another wallet: then Main pays none of it.
+    expect(screen.queryByRole("button", { name: "Copy invoice" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "I will pay it from another wallet" }));
+    await waitFor(() => expect(marked).toEqual([true]));
+    expect(await screen.findByRole("button", { name: "Copy invoice" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open in wallet" }).getAttribute("href")).toBe(`lightning:${invoice}`);
+    fireEvent.click(screen.getByRole("button", { name: "Let Allod pay it from Main instead" }));
+    await waitFor(() => expect(marked).toEqual([true, false]));
+  });
+
+  it("rents a gateway at Sovereign Hybrid Compute after making its account", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const terms = "https://blesta.sovereignhybridcompute.com/tos";
+    let shc: Record<string, unknown> = { connected: false, terms_url: terms };
+    let gateways: unknown[] = [];
+    const bodies: Record<string, unknown>[] = [];
+    const domainsView = () => ({
+      domains: [],
+      gateways,
+      dns_providers: [],
+      njalla_purchase: null,
+      tunnel: true,
+      lnvps: { account_pubkey: null },
+      shc,
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/domains": () => domainsView(),
+      "/api/gateways/shc/account": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        shc = { connected: true, email: "npub1x@uid.ovh", auto: true, signs_in_with: "password", terms_url: terms };
+        return domainsView();
+      },
+      "/api/gateways/shc/quote": () => ({
+        plans: [
+          {
+            term: "month",
+            plan: { name: "Kansas Starter", cpu: 1, memory_mb: 4096, disk_gb: 8, region: "Cherryvale, KS", template: "debian13-cloud" },
+            price: { amount: 732, currency: "USD" },
+            total_sats: 7320,
+          },
+          {
+            term: "year",
+            plan: { name: "Kansas Starter", cpu: 1, memory_mb: 4096, disk_gb: 8, region: "Cherryvale, KS", template: "debian13-cloud" },
+            price: { amount: 6145, currency: "USD" },
+            total_sats: 61450,
+          },
+        ],
+        credit: 0,
+        account: shc,
+      }),
+      "/api/gateways": (init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        gateways = [
+          {
+            id: 1, label: "SHC", provider: "shc", ipv4: null, ipv6: null, mode: "dedicated", state: "ordering", tunnel: null,
+            last_handshake_at: null, expires_at: null, auto_renew: true, renew_max_sats: null, error: null, created_at: 1,
+            domains: [], lnvps: null,
+            progress: { step: "order", plan: { name: "Kansas Starter", region: "Cherryvale, KS", term: "year" } },
+          },
+        ];
+        return domainsView();
+      },
+    });
+    renderAt("/settings/gateways");
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add a gateway" }))[0]!);
+    fireEvent.click(screen.getByText("Rent one at Sovereign Hybrid Compute"));
+    // No account yet: SHC's terms must be accepted before Allod registers one.
+    const make = screen.getByRole("button", { name: "Make the account" }) as HTMLButtonElement;
+    expect(make.disabled).toBe(true);
+    expect(screen.getByRole("link", { name: "terms of service" }).getAttribute("href")).toBe(terms);
+    fireEvent.click(screen.getByLabelText(/I accept SHC's/));
+    fireEvent.click(make);
+    // Then its prices, per term; a year is picked and bought within a dollar cap.
+    fireEvent.click(await screen.findByLabelText(/Yearly: /));
+    expect(screen.getByText(/about 61,450 sats/)).toBeTruthy();
+    // A year against 12 months of $7.32: $87.84 − $61.45.
+    expect(screen.getByText("Saves $26.39 (30%) vs 12 monthly payments")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Buy for/ }));
+    await waitFor(() => expect(bodies.length).toBe(2));
+    expect(bodies[0]).toEqual({ tos_accepted: true });
+    expect(bodies[1]).toEqual({ provider: "shc", term: "year", cap: { currency: "USD", amount: 77 }, auto_renew: true });
+    expect(await screen.findByText("Sovereign Hybrid Compute", { selector: "span" })).toBeTruthy();
   });
 
   it("splits an own address's payments with a prism and keeps the rest", async () => {

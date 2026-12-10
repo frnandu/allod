@@ -1101,7 +1101,8 @@ export const nip05 = {
   remove: (id: number) => api.del<void>(`/api/nip05/${id}`),
 };
 
-export type ReachState = "waiting_for_certificate" | "reachable" | "not_reachable";
+/** `no_https`: the stack runs no HTTPS server (Caddy; the https profile is off). */
+export type ReachState = "waiting_for_certificate" | "reachable" | "not_reachable" | "no_https";
 
 /** One split of an address's prism: a share forwarded to another Lightning target. */
 export interface PrismSplit {
@@ -1255,10 +1256,57 @@ export interface DnsProviderEntry {
 
 export type GatewayState = "ordering" | "setup" | "active" | "offline" | "expired" | "error";
 
+/** Where a rented gateway's purchase stands (`progress` on a gateway; LNVPS or SHC). */
+export interface RentedProgress {
+  step: "order" | "pay" | "provision" | "setup" | "done" | "renew" | "term";
+  /** SHC: the invoice being paid (order, renewal or term change). */
+  invoice_id?: number | null;
+  /** SHC: a billing term the owner chose, from the next renewal or now. */
+  term_change?: { pricing_id: number; term: ShcTerm; price_cents: number; now: boolean } | null;
+  /** SHC refused the last term change: its answer. */
+  term_refused?: string | null;
+  /** LNVPS: `{region, image, price_msat, interval}`; SHC: `{name, region, template, term, price_cents, currency}`. */
+  plan: {
+    region: string;
+    image?: string;
+    price_msat?: number;
+    interval?: string;
+    name?: string;
+    template?: string;
+    term?: ShcTerm;
+    price_cents?: number;
+    currency?: string;
+  };
+  email_needed?: boolean;
+  /** A cap in a fiat currency (VAT and fees included), converted when an invoice arrives. */
+  cap?: { currency: string; amount: number } | null;
+  /** The address LNVPS was given (Allod's own `npub…@uid.ovh`, or the owner's). */
+  email?: string | null;
+  paid_sats?: number;
+  /** When the current step started (unix seconds). */
+  step_since?: number;
+  /** Failures of the current step in a row, and when it runs again (0: not waiting). */
+  failures?: number;
+  next_try_at?: number;
+  /** SHC: account credit being bought for the invoice (paid once `tx` is set). */
+  topup?: { amount_cents: number; sats: number; invoice: string; tx: string | null } | null;
+  /** LNVPS: the invoice being paid. */
+  payment?: { invoice: string; amount_sats: number; tx: string | null } | null;
+  /** Main cannot pay the recorded invoice: it waits to be paid from another wallet. */
+  needs_funds?: boolean;
+  /** The owner paid this step's invoice from another wallet: Main pays none of it. */
+  pay_externally?: boolean;
+  /** SHC: the order waits for a review by hand. */
+  manual_review?: boolean;
+}
+
+export type GatewayProvider = "manual" | "lnvps" | "shc";
+export type ShcTerm = "day" | "week" | "month" | "year";
+
 export interface GatewayEntry {
   id: number;
   label: string;
-  provider: "manual" | "lnvps";
+  provider: GatewayProvider;
   ipv4: string | null;
   ipv6: string | null;
   mode: "dedicated" | "shared";
@@ -1274,22 +1322,34 @@ export interface GatewayEntry {
   domains: string[];
   /** Public port Lightning connections arrive on, when this gateway carries them. */
   lightning_port?: number | null;
-  /** LNVPS purchase progress. */
-  lnvps: {
-    step: "order" | "pay" | "provision" | "setup" | "done" | "renew";
-    plan: { region: string; image: string; price_msat: number; interval: string };
-    email_needed?: boolean;
-    /** A cap in a fiat currency (VAT and fees included), converted when an invoice arrives. */
-    cap?: { currency: string; amount: number } | null;
-    /** The address LNVPS was given (Allod's own `npub…@uid.ovh`, or the owner's). */
-    email?: string | null;
-    paid_sats?: number;
-    /** When the current step started (unix seconds). */
-    step_since?: number;
-    /** Failures of the current step in a row, and when it runs again (0: not waiting). */
-    failures?: number;
-    next_try_at?: number;
-  } | null;
+  /** The purchase's progress, for a gateway Allod rents (LNVPS or SHC). */
+  progress?: RentedProgress | null;
+  /** LNVPS purchase progress (older name of `progress`, LNVPS only). */
+  lnvps: RentedProgress | null;
+}
+
+/** The Sovereign Hybrid Compute account Allod uses (no secrets). */
+export interface ShcAccount {
+  connected: boolean;
+  email?: string | null;
+  /** Registered by Allod (else the owner's own). */
+  auto?: boolean;
+  signs_in_with?: "password" | "api_key";
+  terms_url: string;
+}
+
+export interface ShcQuote {
+  plans: {
+    term: ShcTerm;
+    plan: { name: string; cpu: number; memory_mb: number; disk_gb: number; region: string; template: string };
+    /** One term's price, in cents. */
+    price: { amount: number; currency: string };
+    /** The same in sats at the owner's rate source (null without one). */
+    total_sats: number | null;
+  }[];
+  /** USD credit on the account, in cents. */
+  credit: number | null;
+  account: ShcAccount;
 }
 
 export interface Domains {
@@ -1299,6 +1359,7 @@ export interface Domains {
   /** The tunnel service is configured (gateways can reach this node). */
   tunnel: boolean;
   lnvps: { account_pubkey: string | null };
+  shc?: ShcAccount;
   /** A deSEC account Allod made (or is making) with its uid.ovh address. */
   desec_signup: DesecSignup | null;
   /** A Njalla account Allod made (or is making) with its uid.ovh address. */
@@ -1425,6 +1486,15 @@ export const domains = {
           auto_renew: boolean;
           renew_max_sats?: number;
           label?: string;
+        }
+      | {
+          provider: "shc";
+          term: ShcTerm;
+          max_sats?: number;
+          cap?: { currency: string; amount: number };
+          auto_renew: boolean;
+          renew_max_sats?: number;
+          label?: string;
         },
   ) => api.post<Domains>("/api/gateways", body),
   updateGateway: (
@@ -1439,9 +1509,43 @@ export const domains = {
     },
   ) => api.patch<Domains>(`/api/gateways/${id}`, body),
   removeGateway: (id: number) => api.del<Domains>(`/api/gateways/${id}`),
+  /** The waiting invoice was paid from another wallet (Main pays none of it), or not. */
+  payExternally: (id: number, paid: boolean) => api.put<Domains>(`/api/gateways/${id}/pay-externally`, { paid }),
   setupScript: (id: number) => fetchText(`/api/gateways/${id}/setup`),
   lnvpsQuote: () => api.get<LnvpsQuote>("/api/gateways/lnvps/quote"),
   lnvpsEmail: (email: string) => api.put<Domains>("/api/gateways/lnvps/email", { email }),
+  shcQuote: () => api.get<ShcQuote>("/api/gateways/shc/quote"),
+  /** Allod registers an SHC account; the owner accepted SHC's terms. */
+  shcCreateAccount: (body: { tos_accepted: boolean; country?: string }) =>
+    api.post<Domains>("/api/gateways/shc/account", body),
+  /** The owner's own SHC account: email and password, or a full-scope API key. */
+  shcConnectAccount: (body: { email?: string; password?: string; api_key?: string }) =>
+    api.put<Domains>("/api/gateways/shc/account", body),
+  shcForgetAccount: () => api.del<Domains>("/api/gateways/shc/account"),
+  /** The billing terms SHC offers a gateway's server. */
+  shcTerms: (id: number) => api.get<ShcTerms>(`/api/gateways/${id}/shc/terms`),
+  /** What changing the term now costs (nothing is charged). */
+  shcTermPreview: (id: number, pricing_id: number) =>
+    api.post<ShcTermPreview>(`/api/gateways/${id}/shc/term-preview`, { pricing_id }),
+  /** Picks the server's term: now (approves the spend the preview showed) or at the next renewal. */
+  shcChangeTerm: (id: number, body: { pricing_id: number; now: boolean; cap: { currency: string; amount: number } }) =>
+    api.put<Domains>(`/api/gateways/${id}/shc/term`, body),
+  shcCancelTermChange: (id: number) => api.del<Domains>(`/api/gateways/${id}/shc/term`),
+};
+
+export type ShcTerms = {
+  /** SHC lets this account change terms. */
+  allowed: boolean;
+  items: { pricing_id: number; term: ShcTerm; price_cents: number; current: boolean; total_sats: number | null }[];
+};
+
+export type ShcTermPreview = {
+  allowed: boolean;
+  /** USD cents due to change now. */
+  due_cents: number | null;
+  due_sats: number | null;
+  term: ShcTerm | null;
+  price_cents: number | null;
 };
 
 // ---------------------------------------------------------------- services (SPEC §12.3–§12.6)

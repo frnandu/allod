@@ -1012,24 +1012,24 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
     let active = || crate::alerts::active(&t.svc.pool);
     // Far away: nothing.
     set_exp(now() + 30 * 86_400).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     assert!(active().await.unwrap().is_empty());
     // Within a week: one alert, raised once.
     let exp = now() + 5 * 86_400;
     set_exp(exp).await;
-    t.svc.gateway_alerts(g, "done", None).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     let a = active().await.unwrap();
     assert_eq!(a.len(), 1);
     assert_eq!(a[0].title, "Gateway Dublin expires in 5 days");
     assert!(a[0].body.contains("pay.example.com"), "{}", a[0].body);
     // Two days left: a second one.
     set_exp(now() + 86_400).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     assert!(active().await.unwrap().iter().any(|a| a.title == "Gateway Dublin expires in 1 day"));
     // Renewed: the old alerts go.
     set_exp(now() + 60 * 86_400).await;
-    t.svc.gateway_alerts(g, "done", None).await;
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
     assert!(active().await.unwrap().is_empty(), "renewal clears them");
     // Ended: an alert, also with automatic renewal on.
     sqlx::query("UPDATE gateways SET auto_renew = TRUE WHERE id = $1")
@@ -1039,7 +1039,12 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
         .unwrap();
     set_exp(now() - 60).await;
     t.svc
-        .gateway_alerts(g, "renew", Some("LNVPS asks 20000 sats, more than the 15000 allowed"))
+        .gateway_alerts(
+            g,
+            "LNVPS",
+            "renew",
+            Some("LNVPS asks 20000 sats, more than the 15000 allowed"),
+        )
         .await;
     let a = active().await.unwrap();
     assert!(a.iter().any(|a| a.title == "Gateway Dublin has expired"));
@@ -1048,7 +1053,7 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
     for x in &a {
         assert!(crate::alerts::dismiss(&t.svc.pool, x.id).await.unwrap());
     }
-    t.svc.gateway_alerts(g, "renew", Some("again")).await;
+    t.svc.gateway_alerts(g, "LNVPS", "renew", Some("again")).await;
     assert!(active().await.unwrap().is_empty());
 }
 
@@ -1453,7 +1458,7 @@ async fn an_lnvps_gateway_is_bought_paid_once_and_set_up() {
     assert_eq!(state(&t).await.state, "ordering");
     // Order, then record the invoice, then pay it, then see LNVPS has it.
     for _ in 0..8 {
-        t.svc.lnvps_upkeep().await;
+        t.svc.rented_upkeep().await;
         let row = state(&t).await;
         if row.ipv4.is_some() && row.error.is_some() {
             break;
@@ -1483,7 +1488,7 @@ async fn an_lnvps_gateway_is_bought_paid_once_and_set_up() {
     let port = t.svc.tunnel(g).unwrap().port;
     assert!(conf.contains(&format!("Endpoint = 127.0.0.1:{port}")), "{conf}");
     // More passes do not pay again.
-    t.svc.lnvps_upkeep().await;
+    t.svc.rented_upkeep().await;
     assert_eq!(m.lock().unwrap().invoices, 1);
     assert_eq!(before - t.wallet.balance(None).await.unwrap(), spent);
 }
@@ -1507,8 +1512,8 @@ async fn lnvps_keeps_invoice_when_wallet_fails_after_submission() {
     let gateway = t.svc.lnvps_buy(None, 0, true, None, cap).await.unwrap();
 
     // First pass orders VM; second records invoice without paying it.
-    t.svc.lnvps_upkeep().await;
-    t.svc.lnvps_upkeep().await;
+    t.svc.rented_upkeep().await;
+    t.svc.rented_upkeep().await;
     let before = store::gateway(&t.svc.pool, gateway).await.unwrap().unwrap();
     let before: Value = serde_json::from_str(before.provider_data.as_deref().unwrap()).unwrap();
     let payment_before = before["payment"].clone();
@@ -1521,7 +1526,7 @@ async fn lnvps_keeps_invoice_when_wallet_fails_after_submission() {
     let gate = Arc::new(BalanceGate::default());
     *t.node.bolt11_send_gate.lock().unwrap() = Some(gate.clone());
     let service = t.svc.clone();
-    let upkeep = tokio::spawn(async move { service.lnvps_upkeep().await });
+    let upkeep = tokio::spawn(async move { service.rented_upkeep().await });
     gate.entered.notified().await;
     sqlx::query("ALTER TABLE transactions RENAME TO transactions_unavailable")
         .execute(&t.svc.pool)
@@ -2612,4 +2617,679 @@ async fn live_addresses_are_verified_ones_of_the_right_wallet() {
     let k = live_addresses(pool, Some(kid)).await;
     assert_eq!(k.len(), 1);
     assert_eq!(k[0].address, "kid@pay.example.com");
+}
+
+/// What the mock SHC saw.
+#[derive(Default)]
+struct ShcMock {
+    registered: usize,
+    unconfirmed_spends: usize,
+    orders: usize,
+    order_keys: Vec<String>,
+    topups: usize,
+    checkouts: usize,
+    /// Cents of USD credit on the account.
+    credit: u64,
+    /// Credit bought, added at the next look (as BTCPay's webhook would).
+    pending_credit: u64,
+    /// Credit bought stays pending (its invoice is not paid yet).
+    hold_credit: bool,
+    /// What a credit invoice asks, in msat (0: 7.32 USD at 100,000 USD/BTC).
+    topup_msat: u64,
+    /// Catalog requests.
+    catalogs: usize,
+    invoice_paid: bool,
+    /// Renewal invoices made, and the renewal invoice paid.
+    renewals: usize,
+    renew_keys: Vec<String>,
+    renewal_paid: bool,
+    unauthenticated: usize,
+    /// The `pricing_id` of each renewal (None: the current term).
+    renew_pricing: Vec<Option<u64>>,
+    /// Term changes made now (`PATCH /vm/{id}/term`).
+    term_changes: usize,
+    /// SHC refuses term changes (as for an account not allowed them).
+    refuse_terms: bool,
+}
+
+async fn shc_mock() -> (Arc<Mutex<ShcMock>>, String) {
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::get;
+    type S = Arc<Mutex<ShcMock>>;
+    let m: S = Arc::default();
+    fn basic(m: &S, h: &HeaderMap) -> bool {
+        let ok = h
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("Basic "));
+        if !ok {
+            m.lock().unwrap().unauthenticated += 1;
+        }
+        ok
+    }
+    fn refuse_term() -> Response {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": {"code": "term_change_not_allowed", "message": "Term changes are not enabled for this account"}})),
+        )
+            .into_response()
+    }
+    /// A spend: refused until it carries the confirmation id the first answer gave.
+    fn confirmed(m: &S, h: &HeaderMap) -> Option<Response> {
+        if h.get("x-user-api-confirm").and_then(|v| v.to_str().ok()) == Some("cnf_ok") {
+            return None;
+        }
+        m.lock().unwrap().unconfirmed_spends += 1;
+        Some(
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error": {"code": "confirmation_required", "message": "approve it",
+                    "details": []}, "confirmation": {"confirmation_id": "cnf_ok"}})),
+            )
+                .into_response(),
+        )
+    }
+    let app = Router::new()
+        .route(
+            "/register",
+            post(|State(m): State<S>, Json(b): Json<Value>| async move {
+                assert_eq!(b["tos_accepted"], true);
+                assert!(b["email"].as_str().unwrap().ends_with("@uid.ovh"));
+                assert!(b["password"].as_str().unwrap().len() >= 16);
+                m.lock().unwrap().registered += 1;
+                (StatusCode::CREATED, Json(json!({"data": {"api_key": "shc_live_operate"}})))
+            }),
+        )
+        .route(
+            "/ordering/catalog",
+            get(|State(m): State<S>, h: HeaderMap| async move {
+                assert!(basic(&m, &h));
+                m.lock().unwrap().catalogs += 1;
+                Json(json!({"data": {"items": [
+                    {"package_id": 9, "name": "Kansas Starter", "cpu": 1, "memory_mb": 4096, "disk_gb": 8,
+                     "ipv4": 1, "template": "debian13-cloud", "image": {"default_user": "debian"},
+                     "module_groups": [{"id": 5, "name": "Cherryvale, KS"}], "default_module_group_id": 5,
+                     "pricing": [
+                        {"pricing_id": 30, "term": 1, "period": "month", "price": "7.32", "setup_fee": "0.00", "currency": "USD"},
+                        {"pricing_id": 31, "term": 1, "period": "year", "price": "61.45", "setup_fee": "0.00", "currency": "USD"}]}
+                ], "pagination": {}}}))
+            }),
+        )
+        .route(
+            "/account/balance",
+            get(|State(m): State<S>, h: HeaderMap| async move {
+                assert!(basic(&m, &h));
+                let c = {
+                    let mut m = m.lock().unwrap();
+                    if !m.hold_credit {
+                        m.credit += std::mem::take(&mut m.pending_credit);
+                    }
+                    m.credit
+                };
+                Json(json!({"data": {"due": [], "credit": [{"currency": "USD",
+                    "amount": format!("{}.{:02}", c / 100, c % 100)}]}}))
+            }),
+        )
+        .route(
+            "/ordering/submit",
+            post(|State(m): State<S>, h: HeaderMap, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                if let Some(r) = confirmed(&m, &h) {
+                    return r;
+                }
+                assert_eq!((b["package_id"].as_u64(), b["pricing_id"].as_u64()), (Some(9), Some(30)));
+                assert_eq!(b["module_group_id"], 5);
+                assert!(b["ssh_key"].as_str().unwrap().starts_with("ssh-ed25519 "));
+                let key = h.get("idempotency-key").unwrap().to_str().unwrap().to_string();
+                let mut m = m.lock().unwrap();
+                m.orders += 1;
+                m.order_keys.push(key);
+                (StatusCode::CREATED, Json(json!({"data": {"service_id": 353,
+                    "invoice": {"invoice_id": 1550, "total": "7.32", "balance_due": "7.32"},
+                    "next": {"payment_required": true, "manual_review": false}}})))
+                    .into_response()
+            }),
+        )
+        .route(
+            "/invoices/{id}",
+            get(|State(m): State<S>, h: HeaderMap, axum::extract::Path(id): axum::extract::Path<u64>| async move {
+                assert!(basic(&m, &h));
+                let m = m.lock().unwrap();
+                let paid = if id == 1550 { m.invoice_paid } else { m.renewal_paid };
+                Json(json!({"data": {"id": id, "total": "7.32",
+                    "paid": if paid { "7.32" } else { "0.00" },
+                    "invoice_status": if paid { "paid" } else { "open" }}}))
+            }),
+        )
+        .route(
+            "/vm/353/renew",
+            post(|State(m): State<S>, h: HeaderMap, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                if let Some(r) = confirmed(&m, &h) {
+                    return r;
+                }
+                let mut m = m.lock().unwrap();
+                m.renew_pricing.push(b["pricing_id"].as_u64());
+                if b["pricing_id"].is_u64() && m.refuse_terms {
+                    return refuse_term();
+                }
+                m.renewals += 1;
+                m.renew_keys.push(b["idempotency_key"].as_str().unwrap().to_string());
+                Json(json!({"data": {"service_id": 353, "invoice_id": 1551}})).into_response()
+            }),
+        )
+        .route(
+            "/vm/353/term-options",
+            get(|State(m): State<S>, h: HeaderMap| async move {
+                assert!(basic(&m, &h));
+                Json(json!({"data": {"service_id": 353, "term_change_allowed": true, "items": [
+                    {"pricing_id": 30, "term": 1, "period": "month", "price": "7.32", "price_renews": null, "currency": "USD", "is_current": true},
+                    {"pricing_id": 31, "term": 1, "period": "year", "price": "73.20", "price_renews": null, "currency": "USD", "is_current": false},
+                    {"pricing_id": 32, "term": 3, "period": "month", "price": "20.00", "price_renews": null, "currency": "USD", "is_current": false}]}}))
+            }),
+        )
+        .route(
+            "/vm/353/term/preview",
+            post(|State(m): State<S>, h: HeaderMap, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                assert_eq!(b["pricing_id"], 31);
+                Json(json!({"data": {"service_id": 353, "term_change_allowed": true, "due_on_change": "7.32",
+                    "current": {"pricing_id": 30, "term": 1, "period": "month", "price": "7.32"},
+                    "target": {"pricing_id": 31, "term": 1, "period": "year", "price": "73.20", "currency": "USD"}}}))
+            }),
+        )
+        .route(
+            "/vm/353/term",
+            axum::routing::patch(|State(m): State<S>, h: HeaderMap, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                if let Some(r) = confirmed(&m, &h) {
+                    return r;
+                }
+                assert_eq!(b["pricing_id"], 31);
+                assert!(b["idempotency_key"].as_str().unwrap().starts_with("allod-term-"));
+                let mut m = m.lock().unwrap();
+                if m.refuse_terms {
+                    return refuse_term();
+                }
+                m.term_changes += 1;
+                Json(json!({"data": {"service_id": 353, "invoice_id": 1551}})).into_response()
+            }),
+        )
+        .route(
+            "/account/credit",
+            post(|State(m): State<S>, h: HeaderMap, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                if let Some(r) = confirmed(&m, &h) {
+                    return r;
+                }
+                assert_eq!((b["amount"].as_str(), b["currency"].as_str()), (Some("7.32"), Some("USD")));
+                let (n, msat) = {
+                    let mut m = m.lock().unwrap();
+                    m.topups += 1;
+                    m.pending_credit += 732;
+                    (m.topups, if m.topup_msat == 0 { 7_320_000 } else { m.topup_msat })
+                };
+                let inv = allod_ln::mock::MockBackend::make_invoice(Some(msat), &format!("{:064x}", n + 900));
+                Json(json!({"data": {"status": "checkout_required", "type": "account_credit",
+                    "amount": "7.32", "currency": "USD", "bolt11": inv,
+                    "checkout_url": "https://btcpay.example/i/x"}}))
+                    .into_response()
+            }),
+        )
+        .route(
+            "/payment/{id}/checkout",
+            post(|State(m): State<S>, h: HeaderMap, axum::extract::Path(id): axum::extract::Path<u64>, Json(b): Json<Value>| async move {
+                assert!(basic(&m, &h));
+                if let Some(r) = confirmed(&m, &h) {
+                    return r;
+                }
+                assert_eq!(b["gateway"], "btcpay_server");
+                let mut m = m.lock().unwrap();
+                m.checkouts += 1;
+                assert!(m.credit >= 732, "checkout only once the credit is there");
+                m.credit -= 732;
+                if id == 1550 {
+                    m.invoice_paid = true;
+                } else {
+                    m.renewal_paid = true;
+                }
+                Json(json!({"data": {"status": "paid", "invoice_id": id, "applied_credit": "7.32"}}))
+                    .into_response()
+            }),
+        )
+        .route(
+            "/vm/353",
+            get(|State(m): State<S>, h: HeaderMap| async move {
+                assert!(basic(&m, &h));
+                let (paid, renewed) = {
+                    let m = m.lock().unwrap();
+                    (m.invoice_paid, m.renewal_paid)
+                };
+                Json(json!({"data": {"id": 353, "os_user": "debian", "service_status": "active",
+                    "provisioning_state": if paid { "ready" } else { "pending" },
+                    "ips": [{"ip": "127.0.0.1", "type": "v4"}, {"ip": "::1", "type": "v6"}],
+                    "date_renews": if renewed { "2030-02-01T00:00:00+00:00" } else { "2030-01-01T00:00:00+00:00" }}}))
+            }),
+        )
+        .with_state(m.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (m, format!("http://{addr}"))
+}
+
+#[tokio::test]
+async fn an_shc_gateway_is_bought_through_account_credit_and_set_up() {
+    let (m, url) = shc_mock().await;
+    let tunnel = tempfile::tempdir().unwrap();
+    let cfg = DomainConfig {
+        shc_url: Some(url),
+        tunnel_dir: Some(tunnel.path().to_path_buf()),
+        ..Default::default()
+    };
+    let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    t.wallet.reconcile().await.unwrap();
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 100_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+
+    // No account yet: nothing to quote; the owner must accept SHC's terms.
+    assert!(t.svc.shc_quote().await.is_err());
+    assert!(t.svc.shc_create_account(false, None).await.is_err());
+    t.svc.shc_create_account(true, Some("de")).await.unwrap();
+    assert!(t.svc.shc_create_account(true, None).await.is_err(), "one account");
+    assert_eq!(m.lock().unwrap().registered, 1);
+    let secret = t.svc.secrets.read("shc_account").unwrap().unwrap();
+    assert!(secret.contains("password"));
+    let view = t.svc.shc_view();
+    assert_eq!((view["connected"].as_bool(), view["auto"].as_bool()), (Some(true), Some(true)));
+    assert!(!view.to_string().contains("password\":"), "{view}");
+
+    let q = t.svc.shc_quote().await.unwrap();
+    let month = q["plans"].as_array().unwrap().iter().find(|p| p["term"] == "month").unwrap();
+    assert_eq!(month["price"], json!({"amount": 732, "currency": "USD"}));
+    assert_eq!(month["total_sats"], 7_320);
+    assert_eq!(q["plans"].as_array().unwrap().len(), 2, "month and year");
+    // Asked once an hour: opening the dialog again uses the same list.
+    assert_eq!(t.svc.shc_quote().await.unwrap()["plans"], q["plans"]);
+    assert_eq!(m.lock().unwrap().catalogs, 1);
+
+    // Over the cap: nothing is ordered.
+    let e = t.svc.shc_buy(None, "month", 5_000, true, Some(8_000), None).await.unwrap_err();
+    assert!(e.to_string().contains("7320 sats"), "{e}");
+    assert!(t.svc.shc_buy(None, "fortnight", 9_000, false, None, None).await.is_err());
+    assert_eq!(m.lock().unwrap().orders, 0);
+
+    let g = t.svc.shc_buy(Some("Kansas"), "month", 8_000, true, Some(8_000), None).await.unwrap();
+    let state = |t: &T| {
+        let pool = t.svc.pool.clone();
+        async move { store::gateway(&pool, g).await.unwrap().unwrap() }
+    };
+    assert_eq!(state(&t).await.state, "ordering");
+    for _ in 0..12 {
+        t.svc.rented_upkeep().await;
+        let row = state(&t).await;
+        if row.ipv4.is_some() && row.error.is_some() {
+            break;
+        }
+    }
+    let row = state(&t).await;
+    {
+        let sm = m.lock().unwrap();
+        assert_eq!(sm.orders, 1, "ordered once");
+        assert_eq!(sm.topups, 1, "one top-up");
+        assert_eq!(sm.checkouts, 1, "settled once from credit");
+        assert_eq!(sm.credit, 0);
+        assert_eq!(sm.unconfirmed_spends, 3, "order, top-up and checkout each confirmed once");
+        assert_eq!(sm.unauthenticated, 0);
+    }
+    // Exactly one payment left Main: the credit for the invoice.
+    let paid = |t: &T| {
+        let w = t.wallet.clone();
+        async move {
+            let (txs, _) = w.transactions(&Default::default()).await.unwrap();
+            txs.iter()
+                .filter(|x| x.direction == "outgoing")
+                .map(|x| (x.state.clone(), x.amount_msat))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(paid(&t).await, [("SETTLED".to_string(), 7_320_000)]);
+    assert_eq!(row.provider_ref.as_deref(), Some("353"));
+    assert_eq!(row.ipv4.as_deref(), Some("127.0.0.1"));
+    assert_eq!(row.ipv6.as_deref(), Some("::1"));
+    assert!(row.expires_at.unwrap() > now());
+    let progress: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
+    assert_eq!(progress["step"], "setup", "{row:?}");
+    assert!(row.error.as_deref().unwrap().contains("SSH"), "{row:?}");
+    // More passes do not pay or order again; the account cannot be forgotten meanwhile.
+    t.svc.rented_upkeep().await;
+    assert_eq!(m.lock().unwrap().topups, 1);
+    assert_eq!(m.lock().unwrap().orders, 1);
+    assert_eq!(paid(&t).await.len(), 1);
+    assert!(t.svc.shc_forget_account().await.is_err());
+}
+
+/// Shortly before the paid term ends, an SHC gateway with automatic renewal renews once,
+/// buys the credit for it within the renewal cap and picks up the new paid-until date.
+#[tokio::test]
+async fn an_shc_gateway_renews_itself_once_within_its_cap() {
+    let (m, url) = shc_mock().await;
+    let t = harness(
+        DomainConfig { shc_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 100_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    t.svc.shc_create_account(true, None).await.unwrap();
+    let g = t.svc.shc_buy(None, "month", 8_000, true, Some(7_000), None).await.unwrap();
+    // As if bought, set up and running: one day left.
+    m.lock().unwrap().invoice_paid = true;
+    let soon = now() + 86_400;
+    let progress = json!({"step": "done", "plan": {"package_id": 9, "pricing_id": 30, "name": "x",
+        "term": "month", "price_cents": 732, "currency": "USD", "template": "debian13-cloud",
+        "username": "debian"}, "service_id": 353, "refreshed_at": now(), "script_version": 99});
+    sqlx::query("UPDATE gateways SET provider_data = $1, expires_at = $2, provider_ref = '353', ipv4 = '127.0.0.1', state = 'setup' WHERE id = $3")
+        .bind(progress.to_string())
+        .bind(soon)
+        .bind(g)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+
+    // The renewal cap (7,000 sats) is below the price (7,320): it renews, but pays nothing.
+    for _ in 0..4 {
+        t.svc.rented_upkeep().await;
+    }
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    assert!(row.error.as_deref().unwrap_or_default().contains("7000 sats allowed"), "{row:?}");
+    assert_eq!(m.lock().unwrap().renewals, 1);
+    assert!(!m.lock().unwrap().renewal_paid);
+
+    // A higher cap: paid once, from credit bought for it.
+    t.svc.update_gateway(g, None, None, None, None, Some(8_000)).await.unwrap();
+    sqlx::query("UPDATE gateways SET provider_data = json_set(provider_data, '$.retry_at', 0, '$.next_try_at', 0) WHERE id = $1")
+        .bind(g)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        t.svc.rented_upkeep().await;
+    }
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    let sm = m.lock().unwrap();
+    assert!(sm.renewal_paid, "{row:?}");
+    assert_eq!(sm.renewals, 1, "one renewal invoice for the term");
+    assert_eq!(sm.topups, 1);
+    assert_eq!(
+        row.expires_at,
+        crate::public_name::zeus::parse_time(&json!("2030-02-01T00:00:00+00:00"))
+    );
+    let progress: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
+    assert_eq!(progress["step"], "done");
+}
+
+/// Main cannot pay: the credit invoice waits, shown to be paid from another wallet, and
+/// nothing leaves Main. Once it is paid elsewhere, Allod settles SHC's invoice with it.
+#[tokio::test]
+async fn an_shc_invoice_main_cannot_pay_waits_for_another_wallet() {
+    let (m, url) = shc_mock().await;
+    let t = harness(
+        DomainConfig { shc_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    // 7.32 USD at 500 USD/BTC is 1,464,000 sats: more than Main's 1,000,000.
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 500.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    {
+        let mut sm = m.lock().unwrap();
+        sm.hold_credit = true;
+        sm.topup_msat = 1_464_000_000;
+    }
+    t.svc.shc_create_account(true, None).await.unwrap();
+    let g = t.svc.shc_buy(None, "month", 2_000_000, false, None, None).await.unwrap();
+    for _ in 0..6 {
+        t.svc.rented_upkeep().await;
+    }
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    let progress: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
+    assert_eq!(progress["step"], "pay", "{row:?}");
+    assert_eq!(progress["needs_funds"], true, "{row:?}");
+    assert!(row.error.is_none(), "waiting for funds is no error: {row:?}");
+    let invoice = progress["topup"]["invoice"].as_str().unwrap();
+    assert!(invoice.starts_with("lnbcrtmock1464000000"));
+    assert_eq!(m.lock().unwrap().topups, 1, "the same invoice stays shown");
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"), "nothing left Main");
+
+    // Paid from another wallet: the credit lands, the invoice is settled with it.
+    m.lock().unwrap().hold_credit = false;
+    for _ in 0..3 {
+        t.svc.rented_upkeep().await;
+    }
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    let progress: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
+    assert!(m.lock().unwrap().invoice_paid);
+    assert_eq!(progress["needs_funds"], false);
+    assert_ne!(progress["step"], "pay");
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"), "still nothing from Main");
+}
+
+/// The owner says the waiting invoice was paid from another wallet: Main pays nothing of
+/// the step, even with funds, and the purchase goes on once SHC sees the payment.
+#[tokio::test]
+async fn an_shc_invoice_marked_paid_elsewhere_is_never_paid_from_main() {
+    let (m, url) = shc_mock().await;
+    let t = harness(
+        DomainConfig { shc_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 100_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    m.lock().unwrap().hold_credit = true;
+    t.svc.shc_create_account(true, None).await.unwrap();
+    let g = t.svc.shc_buy(None, "month", 8_000, false, None, None).await.unwrap();
+    // Order, then record the credit invoice (paid from Main on the pass after).
+    let progress = |t: &T| {
+        let pool = t.svc.pool.clone();
+        async move {
+            let row = store::gateway(&pool, g).await.unwrap().unwrap();
+            serde_json::from_str::<Value>(row.provider_data.as_deref().unwrap()).unwrap()
+        }
+    };
+    for _ in 0..4 {
+        if !progress(&t).await["topup"].is_null() {
+            break;
+        }
+        t.svc.rented_upkeep().await;
+    }
+    assert!(progress(&t).await["topup"]["invoice"].is_string());
+    t.svc.gateway_pay_externally(g, true).await.unwrap();
+    for _ in 0..4 {
+        t.svc.rented_upkeep().await;
+    }
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"), "Main paid nothing");
+    assert_eq!(progress(&t).await["step"], "pay");
+    assert_eq!(m.lock().unwrap().topups, 1);
+
+    // SHC sees the payment: settled from the credit; the flag ends with the step.
+    m.lock().unwrap().hold_credit = false;
+    for _ in 0..3 {
+        t.svc.rented_upkeep().await;
+    }
+    let p = progress(&t).await;
+    assert!(m.lock().unwrap().invoice_paid);
+    assert_eq!(p["pay_externally"], false);
+    assert_ne!(p["step"], "pay");
+    let (txs, _) = t.wallet.transactions(&Default::default()).await.unwrap();
+    assert!(txs.iter().all(|x| x.direction != "outgoing"));
+}
+
+/// An SHC gateway bought and running (month term), paid until `expires_at`.
+async fn shc_running(t: &T, m: &Arc<Mutex<ShcMock>>, auto_renew: bool, expires_at: i64) -> i64 {
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 100_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    t.svc.shc_create_account(true, None).await.unwrap();
+    let g = t.svc.shc_buy(None, "month", 8_000, auto_renew, Some(8_000), None).await.unwrap();
+    m.lock().unwrap().invoice_paid = true;
+    let progress = json!({"step": "done", "plan": {"package_id": 9, "pricing_id": 30, "name": "x",
+        "term": "month", "price_cents": 732, "currency": "USD", "template": "debian13-cloud",
+        "username": "debian"}, "service_id": 353, "refreshed_at": now(), "script_version": 99});
+    sqlx::query("UPDATE gateways SET provider_data = $1, expires_at = $2, provider_ref = '353', ipv4 = '127.0.0.1', state = 'setup' WHERE id = $3")
+        .bind(progress.to_string())
+        .bind(expires_at)
+        .bind(g)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+    g
+}
+
+async fn shc_progress(t: &T, g: i64) -> (Value, store::Gateway) {
+    let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+    (serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap(), row)
+}
+
+fn usd(amount: f64) -> crate::domains::lnvps::FiatCap {
+    crate::domains::lnvps::FiatCap { currency: "usd".into(), amount }
+}
+
+/// The owner moves a running server to the yearly term now: SHC's preview first, then the
+/// change, paid within the new cap; the plan follows.
+#[tokio::test]
+async fn an_shc_server_changes_its_term_now() {
+    let (m, url) = shc_mock().await;
+    let t = harness(
+        DomainConfig { shc_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    let g = shc_running(&t, &m, false, now() + 20 * 86_400).await;
+
+    let terms = t.svc.shc_terms(g).await.unwrap();
+    assert_eq!(terms["allowed"], true);
+    let items = terms["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "three months is no term Allod offers: {terms}");
+    assert_eq!(
+        (items[1]["term"].as_str(), items[1]["price_cents"].as_u64()),
+        (Some("year"), Some(7320))
+    );
+    let preview = t.svc.shc_term_preview(g, 31).await.unwrap();
+    assert_eq!(
+        (preview["due_cents"].as_u64(), preview["due_sats"].as_u64()),
+        (Some(732), Some(7_320))
+    );
+    assert_eq!(m.lock().unwrap().term_changes, 0, "a preview changes nothing");
+
+    t.svc.shc_change_term(g, 31, true, usd(80.0)).await.unwrap();
+    for _ in 0..8 {
+        t.svc.rented_upkeep().await;
+    }
+    let (p, row) = shc_progress(&t, g).await;
+    let sm = m.lock().unwrap();
+    assert_eq!(sm.term_changes, 1, "{row:?}");
+    assert!(sm.renewal_paid, "{row:?}");
+    assert_eq!(sm.renewals, 0, "the change is no extra renewal");
+    assert_eq!(p["step"], "done");
+    assert_eq!(
+        (p["plan"]["term"].as_str(), p["plan"]["pricing_id"].as_u64()),
+        (Some("year"), Some(31))
+    );
+    assert!(p["term_change"].is_null());
+    assert_eq!(p["cap"]["currency"], "USD");
+}
+
+/// A term chosen for the next renewal goes with it; when SHC refuses it, the server
+/// renews on its own term instead of not at all, and the owner sees why.
+#[tokio::test]
+async fn an_shc_term_for_the_next_renewal_goes_with_it_or_falls_back() {
+    for refuse in [false, true] {
+        let (m, url) = shc_mock().await;
+        let t = harness(
+            DomainConfig { shc_url: Some(url), ..Default::default() },
+            async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+        )
+        .await;
+        t.wallet.reconcile().await.unwrap();
+        let g = shc_running(&t, &m, true, now() + 20 * 86_400).await;
+        t.svc.shc_change_term(g, 31, false, usd(80.0)).await.unwrap();
+        for _ in 0..3 {
+            t.svc.rented_upkeep().await;
+        }
+        let (p, _) = shc_progress(&t, g).await;
+        assert_eq!(p["term_change"]["term"], "year", "waits for the renewal");
+        assert_eq!(m.lock().unwrap().renew_pricing, Vec::<Option<u64>>::new());
+
+        m.lock().unwrap().refuse_terms = refuse;
+        sqlx::query("UPDATE gateways SET expires_at = $1 WHERE id = $2")
+            .bind(now() + 86_400)
+            .bind(g)
+            .execute(&t.svc.pool)
+            .await
+            .unwrap();
+        for _ in 0..10 {
+            t.svc.rented_upkeep().await;
+            sqlx::query("UPDATE gateways SET provider_data = json_set(provider_data, '$.next_try_at', 0) WHERE id = $1")
+                .bind(g)
+                .execute(&t.svc.pool)
+                .await
+                .unwrap();
+        }
+        let (p, row) = shc_progress(&t, g).await;
+        let sm = m.lock().unwrap();
+        assert!(sm.renewal_paid, "{row:?}");
+        assert_eq!(sm.renewals, 1, "{row:?}");
+        assert!(p["term_change"].is_null());
+        if refuse {
+            assert_eq!(sm.renew_pricing, vec![Some(31), None]);
+            assert_eq!(p["plan"]["term"], "month");
+            assert_eq!(p["term_refused"], "Term changes are not enabled for this account");
+        } else {
+            assert_eq!(sm.renew_pricing, vec![Some(31)]);
+            assert_eq!(
+                (p["plan"]["term"].as_str(), p["plan"]["price_cents"].as_u64()),
+                (Some("year"), Some(7320))
+            );
+        }
+    }
+}
+
+/// No HTTPS server in the stack (its address does not resolve): a served domain says so
+/// instead of waiting for a certificate nothing will get.
+#[tokio::test]
+async fn a_stack_without_caddy_says_so_instead_of_waiting_for_a_certificate() {
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let t = T {
+        svc: DomainService::load(
+            t.db.clone(),
+            t.svc.pool.clone(),
+            t.svc.secrets.clone(),
+            DomainConfig { tls_check_addr: Some("caddy.invalid:443".into()), ..Default::default() },
+            Arc::new(OnceCell::from(t.wallet.clone())),
+            Arc::new(OnceCell::from(t.apps.clone())),
+        )
+        .await
+        .unwrap(),
+        ..t
+    };
+    t.svc.add_domain("b.example.com", None, None, true).await.unwrap();
+    t.svc.reconcile().await;
+    let v = t.svc.view().await.unwrap();
+    assert_eq!(v["domains"][0]["reach"]["state"], "no_https", "{v}");
 }

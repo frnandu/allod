@@ -1,12 +1,19 @@
 import { Key, Spinner } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { Brand } from "../components/Brand";
-import { SignerConnect } from "../components/SignerConnect";
+import { SignerConnect, StoredKeyUnlock } from "../components/SignerConnect";
 import { Alert } from "../components/ui/alert";
 import { Button } from "../components/ui/button";
 import { Card, CardContent } from "../components/ui/card";
 import { ApiError, login } from "../lib/api";
-import { chooseArchipelago, forgetSigner, hasArchipelagoSigner, restoreSigner, type Signer } from "../lib/signer";
+import {
+  chooseArchipelago,
+  forgetSigner,
+  hasArchipelagoSigner,
+  restoreSigner,
+  storedLocalNpub,
+  type Signer,
+} from "../lib/signer";
 
 /** Signs in with the chosen signer as soon as it is known; access decides the rest. */
 export function SignIn({ platform }: { platform?: string }) {
@@ -15,6 +22,9 @@ export function SignIn({ platform }: { platform?: string }) {
     () => restoreSigner() ?? (platform === "archipelago" && hasArchipelagoSigner() ? chooseArchipelago() : null),
   );
   const [busy, setBusy] = useState(false);
+  // A key stored in this browser: ask for its password, the other ways one click away.
+  const stored = storedLocalNpub();
+  const [allMethods, setAllMethods] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tried = useRef<Signer | null>(null);
 
@@ -52,7 +62,9 @@ export function SignIn({ platform }: { platform?: string }) {
               <Key size={22} weight="duotone" />
             </div>
             <h1 className="text-2xl font-semibold">Sign in</h1>
-            <p className="text-muted">Use the Nostr key that owns this node.</p>
+            <p className="text-muted">
+              {stored && !allMethods && !signer ? "Welcome back. Enter the password of your key." : "Use the Nostr key that owns this node."}
+            </p>
           </div>
 
           {signer ? (
@@ -69,6 +81,7 @@ export function SignIn({ platform }: { platform?: string }) {
                       tried.current = null;
                       setSigner(null);
                       setError(null);
+                      setAllMethods(true);
                     }}
                     disabled={busy}
                   >
@@ -81,12 +94,25 @@ export function SignIn({ platform }: { platform?: string }) {
                 </p>
               )}
             </div>
+          ) : stored && !allMethods ? (
+            <StoredKeyUnlock npub={stored} onConnected={(s) => setSigner(s)} onOther={() => setAllMethods(true)} />
           ) : (
-            <SignerConnect
-              onConnected={(s) => {
-                setSigner(s);
-              }}
-            />
+            <div className="space-y-4">
+              <SignerConnect
+                onConnected={(s) => {
+                  setSigner(s);
+                }}
+              />
+              {stored && (
+                <button
+                  type="button"
+                  onClick={() => setAllMethods(false)}
+                  className="block w-full text-center text-sm text-muted hover:text-fg"
+                >
+                  Back to the key in this browser
+                </button>
+              )}
+            </div>
           )}
           {error && <Alert tone="danger" title="Sign-in failed">{error}</Alert>}
         </CardContent>

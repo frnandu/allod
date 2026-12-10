@@ -100,9 +100,22 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   own statement, budget-free top-up/withdraw, and its own NWC connections, NIP-05 names and
   Lightning addresses.
 - **Public names**: NIP-05, Lightning addresses and BIP-353 names on domains the owner brings
-  (with DNSSEC; DNS managed at deSEC or Njalla, domains bought through Njalla, an LNVPS gateway
-  rented when the node has no public address), and third-party names on twelve.cash,
-  clank.money, ZEUS Pay and Alby.
+  (with DNSSEC; DNS managed at deSEC or Njalla, domains bought through Njalla, a gateway
+  rented at LNVPS or Sovereign Hybrid Compute when the node has no public address), and
+  third-party names on twelve.cash, clank.money, ZEUS Pay and Alby.
+- **Rented gateways** (`allod-core/src/domains/rented.rs`): Allod buys, pays from Main, sets
+  up over SSH and renews a gateway server, one step at a time kept in `gateways.provider_data`
+  (`lnvps.rs`, `shc.rs` implement the `Rented` steps). LNVPS: NIP-98 with the gateway account
+  key, BOLT11 per renewal. Sovereign Hybrid Compute (SHC, a Blesta customer API, prices in
+  USD): Allod registers an account (`npub…@uid.ovh`, generated password, after the owner
+  accepts SHC's terms) or uses the owner's (password or full-scope `shc_live_` key), kept in
+  `secrets/shc_account`. It buys account credit (`POST /account/credit` returns a BOLT11),
+  pays it within the cap, then settles the invoice from credit. SHC asks a confirmation for
+  every spend; Allod answers it only inside the purchase and automatic renewal the owner
+  approved, never above their cap. Terms: day, week, month or year; the owner can switch a
+  running server's term from its next renewal, or now after SHC's preview of the cost
+  (`/api/gateways/{id}/shc/term*`). A switch SHC refuses at renewal falls back to the
+  current term, so the server still renews.
 - **Access**: owners sign in with Nostr — NIP-07 browser extension or NIP-46 remote signer —
   and the API accepts NIP-98-authorized requests. Push notifications go to browsers/PWA.
 - **Deployment**: one Docker Compose bundle for VPS, wrapped as an umbrelOS app, a StartOS

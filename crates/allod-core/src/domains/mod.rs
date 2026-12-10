@@ -24,6 +24,8 @@ pub mod njalla;
 mod njalla_buy;
 mod njalla_signup;
 pub mod prism;
+pub mod rented;
+pub mod shc;
 pub mod ssh;
 mod store;
 mod sync;
@@ -126,6 +128,8 @@ pub struct DomainConfig {
     pub ip_echo_urls: Vec<String>,
     /// LNVPS API base URL; `None`: `https://api.lnvps.net`.
     pub lnvps_url: Option<String>,
+    /// Sovereign Hybrid Compute user API base URL; `None`: [`shc::DEFAULT_URL`].
+    pub shc_url: Option<String>,
     /// The DNSSEC resolver (`ALLOD_DNS_RESOLVER`): asked for DS records, since the system
     /// stub may drop them.
     pub dns_resolver: Option<std::net::SocketAddr>,
@@ -172,6 +176,7 @@ pub struct DomainService {
     njalla: njalla::Njalla,
     desec: desec::Desec,
     lnvps: lnvps::Lnvps,
+    shc: shc::Shc,
     cfg: DomainConfig,
     wallet: Arc<OnceCell<Arc<Wallet>>>,
     apps: Arc<OnceCell<Arc<AppService>>>,
@@ -183,13 +188,13 @@ pub struct DomainService {
     /// Since when something changed that the quick checks should follow.
     changed_since: Mutex<Option<i64>>,
     last_run: Mutex<Option<Instant>>,
-    /// Held while an LNVPS gateway is bought or renewed.
+    /// Held while a rented gateway is bought or renewed.
     buying: tokio::sync::Mutex<()>,
     /// Serializes public LNURL invoice admission and minting. `try_lock` makes overload fail
     /// closed instead of building an unbounded queue behind ldk-server.
     lnurl_invoice_lock: tokio::sync::Mutex<()>,
-    /// An LNVPS gateway is being bought (or renewed): checked every few seconds.
-    lnvps_active: std::sync::atomic::AtomicBool,
+    /// A rented gateway is being bought (or renewed): checked every few seconds.
+    rented_active: std::sync::atomic::AtomicBool,
     /// A gateway with an address has not connected yet: its tunnel is checked every few
     /// seconds, so it shows as active soon after its first handshake.
     gateway_waiting: std::sync::atomic::AtomicBool,
@@ -204,6 +209,8 @@ pub struct DomainService {
     fiat: OnceCell<Arc<crate::FiatService>>,
     /// LSPS2 fee menus asked of each LSP, until shortly before they expire.
     lsps2_offers: lsps2::OfferCache,
+    /// SHC's catalog and the account's credit, as last asked (for an hour).
+    shc_quote_cache: shc::QuoteCache,
 }
 
 pub(crate) fn now() -> i64 {
@@ -280,6 +287,7 @@ impl DomainService {
             njalla: njalla::Njalla::new(cfg.njalla_url.as_deref().unwrap_or(njalla::DEFAULT_URL)),
             desec: desec::Desec::new(cfg.desec_url.as_deref().unwrap_or(desec::DEFAULT_URL)),
             lnvps: lnvps::Lnvps::new(cfg.lnvps_url.as_deref().unwrap_or(lnvps::DEFAULT_URL)),
+            shc: shc::Shc::new(cfg.shc_url.as_deref().unwrap_or(shc::DEFAULT_URL)),
             pool,
             db,
             secrets,
@@ -294,7 +302,7 @@ impl DomainService {
             last_run: Mutex::new(None),
             buying: tokio::sync::Mutex::new(()),
             lnurl_invoice_lock: tokio::sync::Mutex::new(()),
-            lnvps_active: std::sync::atomic::AtomicBool::new(false),
+            rented_active: std::sync::atomic::AtomicBool::new(false),
             gateway_waiting: std::sync::atomic::AtomicBool::new(false),
             onion_waiting: std::sync::atomic::AtomicBool::new(false),
             desec_waiting: std::sync::atomic::AtomicBool::new(false),
@@ -302,6 +310,7 @@ impl DomainService {
             test_mail: Mutex::new(None),
             fiat: OnceCell::new(),
             lsps2_offers: Default::default(),
+            shc_quote_cache: Default::default(),
         });
         svc.migrate_legacy().await?;
         svc.ensure_env_domain().await?;
@@ -1012,6 +1021,7 @@ impl DomainService {
             "gateways": gateways_json,
             "tunnel": self.cfg.tunnel_dir.is_some(),
             "lnvps": lnvps,
+            "shc": self.shc_view(),
             "desec_signup": desec_signup,
             "njalla_signup": njalla_signup,
             "njalla_purchase": njalla_purchase,
