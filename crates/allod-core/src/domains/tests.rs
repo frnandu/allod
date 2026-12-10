@@ -3293,3 +3293,320 @@ async fn a_stack_without_caddy_says_so_instead_of_waiting_for_a_certificate() {
     let v = t.svc.view().await.unwrap();
     assert_eq!(v["domains"][0]["reach"]["state"], "no_https", "{v}");
 }
+
+/// Zap receipts, instead of relays.
+struct Capture(Mutex<Vec<(Vec<String>, ::nostr::prelude::Event)>>);
+impl external_nwc::ZapPublisher for Capture {
+    fn publish<'a>(
+        &'a self,
+        relays: Vec<String>,
+        event: ::nostr::prelude::Event,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        self.0.lock().unwrap().push((relays, event));
+        Box::pin(async { true })
+    }
+}
+
+/// A stand-in NWC wallet on a local relay: answers `get_info` (with `methods` and
+/// `notifications`), `make_invoice` and `lookup_invoice`, and keeps the requests it saw.
+/// A payment hash sent on the returned channel becomes a `payment_received` notification.
+async fn fake_nwc_wallet(
+    methods: &[&str],
+    notifications: &[&str],
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::sync::mpsc::UnboundedSender<String>, impl Drop) {
+    use futures_util::StreamExt;
+    use nostr::nips::nip44;
+    use nostr_sdk::prelude::*;
+
+    let relay = nostr_sdk::local_relay::MockRelay::run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let wallet = Keys::generate();
+    let app = Keys::generate();
+    let seen: Arc<Mutex<Vec<Value>>> = Default::default();
+    let client = Client::builder().build();
+    client.add_relay(url.as_str()).await.unwrap();
+    client.connect().and_wait(std::time::Duration::from_secs(5)).await;
+    client
+        .subscribe(Filter::new().kind(Kind::WalletConnectRequest).pubkey(wallet.public_key()))
+        .await
+        .unwrap();
+    let methods: Vec<String> = methods.iter().map(|m| m.to_string()).collect();
+    let notifications: Vec<String> = notifications.iter().map(|m| m.to_string()).collect();
+    let (paid_tx, mut paid_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (log, c, w, app_pk) = (seen.clone(), client.clone(), wallet.clone(), app.public_key());
+    let task = tokio::spawn(async move {
+        let mut n = c.notifications();
+        let mut hashes: Vec<String> = Vec::new();
+        loop {
+            let msg = tokio::select! {
+                m = n.next() => match m { Some(m) => m, None => return },
+                Some(hash) = paid_rx.recv() => {
+                    let body = json!({
+                        "notification_type": "payment_received",
+                        "notification": {"type": "incoming", "payment_hash": hash, "preimage": "ef".repeat(32)},
+                    })
+                    .to_string();
+                    let content =
+                        nip44::encrypt(w.secret_key(), &app_pk, body, nip44::Version::V2).unwrap();
+                    let note = EventBuilder::new(Kind::Custom(23197), content)
+                        .tags([Tag::public_key(app_pk)])
+                        .finalize(&w)
+                        .unwrap();
+                    c.send_event(&note).await.unwrap();
+                    continue;
+                }
+            };
+            let ClientNotification::Event { event, .. } = msg else { continue };
+            if event.kind != Kind::WalletConnectRequest {
+                continue;
+            }
+            let plain = nip44::decrypt(w.secret_key(), &event.pubkey, &event.content).unwrap();
+            let req: Value = serde_json::from_str(&plain).unwrap();
+            log.lock().unwrap().push(req.clone());
+            let result = match req["method"].as_str().unwrap() {
+                "get_info" => json!({"methods": methods, "notifications": notifications}),
+                // Invoices this node's mock backend can decode: `lnbcrtmock<amount>h<hash>`.
+                "make_invoice" => {
+                    hashes.push(req["params"]["description_hash"].as_str().unwrap().into());
+                    let hash = format!("{:064x}", hashes.len());
+                    let amount = req["params"]["amount"].as_u64().unwrap();
+                    json!({"type": "incoming", "invoice": format!("lnbcrtmock{amount}h{hash}"), "payment_hash": hash})
+                }
+                "lookup_invoice" => {
+                    let hash = req["params"]["payment_hash"].as_str().unwrap();
+                    let n = usize::from_str_radix(hash, 16).unwrap();
+                    json!({
+                        "type": "incoming", "state": "settled", "preimage": "cd".repeat(32),
+                        "payment_hash": hash, "description_hash": hashes[n - 1],
+                    })
+                }
+                _ => json!(null),
+            };
+            let body = json!({"result_type": req["method"], "result": result}).to_string();
+            let content =
+                nip44::encrypt(w.secret_key(), &event.pubkey, body, nip44::Version::V2).unwrap();
+            let resp = EventBuilder::new(Kind::WalletConnectResponse, content)
+                .tags([Tag::public_key(event.pubkey), Tag::event(event.id)])
+                .finalize(&w)
+                .unwrap();
+            c.send_event(&resp).await.unwrap();
+        }
+    });
+    struct Guard(
+        tokio::task::JoinHandle<()>,
+        #[allow(dead_code)] nostr_sdk::local_relay::MockRelay,
+    );
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let uri = format!(
+        "nostr+walletconnect://{}?relay={}&secret={}",
+        wallet.public_key().to_hex(),
+        url,
+        app.secret_key().to_secret_hex()
+    );
+    (uri, seen, paid_tx, Guard(task, relay))
+}
+
+#[tokio::test]
+async fn an_address_can_pay_into_another_wallet_over_nwc() {
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let domain = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
+
+    // A connection that may not make invoices is refused before the name is taken.
+    let (no_invoices, _, _, _g1) = fake_nwc_wallet(&["get_balance"], &[]).await;
+    let e = t.svc.add_external_nwc_address(domain, "ext", &no_invoices).await.unwrap_err();
+    assert!(e.to_string().contains("make_invoice"), "{e}");
+    assert!(store::addresses(&t.svc.pool, None).await.unwrap().is_empty());
+
+    let (uri, seen, _, _g2) = fake_nwc_wallet(&["make_invoice", "lookup_invoice"], &[]).await;
+    let a = t.svc.add_external_nwc_address(domain, "ext", &uri).await.unwrap();
+    assert!(a.external_nwc && a.lnurl && !a.bip353);
+    assert_eq!((a.app_id, a.offer_id.as_deref()), (None, None));
+    // The link is a secret file, never a database value.
+    assert!(t.svc.secrets.exists(&external_nwc::secret_name(a.id)));
+    // It is not one of Main's addresses.
+    assert!(t.svc.addresses_of(None).await.is_empty());
+
+    let view = t.svc.view().await.unwrap();
+    let row = &view["domains"][0]["addresses"][0];
+    assert_eq!(row["target"], "nwc");
+    assert!(!row["external_nwc"]["relays"].as_array().unwrap().is_empty());
+    assert!(!view.to_string().contains("secret="), "the link stays out of the view");
+
+    // Zaps: Allod announces its own zap key, as for its own addresses.
+    let pr = t.svc.lnurl_pay_request("pay.example.com", "ext").await.unwrap();
+    assert_eq!(pr["allowsNostr"], true, "{pr}");
+    let zap_pubkey = pr["nostrPubkey"].as_str().unwrap().to_string();
+
+    let q = std::collections::HashMap::from([("amount".to_string(), "1000".to_string())]);
+    let cb = t.svc.lnurl_callback("pay.example.com", "ext", &q).await.unwrap();
+    let hash1 = format!("{:064x}", 1);
+    assert_eq!(cb["pr"], format!("lnbcrtmock1000h{hash1}"));
+    let metadata =
+        allod_lnurl::server::metadata("ext@pay.example.com", "Sats for ext@pay.example.com");
+    let want_hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(metadata.as_bytes()));
+    let make =
+        seen.lock().unwrap().iter().find(|r| r["method"] == "make_invoice").cloned().unwrap();
+    assert_eq!(make["params"]["amount"], 1000);
+    assert_eq!(make["params"]["description_hash"], want_hash);
+    // Nothing was booked on this node.
+    let local: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transactions")
+        .fetch_one(&t.svc.pool)
+        .await
+        .unwrap();
+    assert_eq!(local, 0);
+
+    // LUD-21 answers for invoices this address handed out, and only those.
+    let v = t.svc.lnurl_verify("pay.example.com", "ext", &hash1).await.unwrap();
+    assert_eq!(
+        (v["settled"].clone(), v["preimage"].clone()),
+        (json!(true), json!("cd".repeat(32)))
+    );
+    assert!(t.svc.lnurl_verify("pay.example.com", "ext", &"ee".repeat(32)).await.is_err());
+
+    // A zap: the invoice commits to the zap request, and once the other wallet says it is
+    // paid, Allod signs the receipt with its zap key and sends it to the request's relays.
+    let capture = Arc::new(Capture(Mutex::new(Vec::new())));
+    t.svc.set_zap_publisher(capture.clone());
+    let zapper = ::nostr::prelude::Keys::generate();
+    let zap = allod_lnurl::zap::request_template(
+        &zap_pubkey,
+        21_000,
+        "gm",
+        &["wss://zap.example".to_string()],
+        false,
+        now() as u64,
+    )
+    .sign(&zapper)
+    .unwrap();
+    let raw = zap.as_json();
+    let q = std::collections::HashMap::from([
+        ("amount".to_string(), "21000".to_string()),
+        ("nostr".to_string(), raw.clone()),
+    ]);
+    let cb = t.svc.lnurl_callback("pay.example.com", "ext", &q).await.unwrap();
+    let hash2 = format!("{:064x}", 2);
+    let make = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "make_invoice")
+        .nth(1)
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        make["params"]["description_hash"],
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(raw.as_bytes()))
+    );
+    assert_eq!(make["params"]["description"], "gm");
+    // Not asked about before its first check is due.
+    t.svc.external_zaps_tick().await;
+    assert!(capture.0.lock().unwrap().is_empty());
+    sqlx::query("UPDATE external_invoices SET next_check_at = 0")
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+    t.svc.external_zaps_tick().await;
+    let sent = capture.0.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    let (relays, receipt) = &sent[0];
+    assert_eq!(relays, &["wss://zap.example"]);
+    assert_eq!(receipt.kind, ::nostr::prelude::Kind::ZapReceipt);
+    assert_eq!(receipt.pubkey.to_hex(), zap_pubkey);
+    let tag = |n: &str| {
+        receipt.tags.iter().find(|t| t.as_slice()[0] == n).map(|t| t.as_slice()[1].clone())
+    };
+    assert_eq!(tag("bolt11").as_deref(), cb["pr"].as_str());
+    assert_eq!(tag("description"), Some(raw));
+    assert_eq!(tag("preimage"), Some("cd".repeat(32)));
+    let row = t.svc.external_invoice(a.id, &hash2).await.unwrap().unwrap();
+    assert_eq!(row.zap_receipt, Some(receipt.id.to_hex()));
+    // Published once.
+    t.svc.external_zaps_tick().await;
+    assert_eq!(capture.0.lock().unwrap().len(), 1);
+
+    // LNURL only, and no prism.
+    assert!(t.svc.set_address_kinds(a.id, None, Some(true)).await.is_err());
+    assert!(t.svc.set_prism_splits(a.id, &[("bob@example.com".into(), 1_000)]).await.is_err());
+
+    // Back to Main: an offer and a BIP-353 record again, and the link is forgotten.
+    t.svc.set_address_target(a.id, None).await.unwrap();
+    let a = t.svc.address_by_id(a.id).await.unwrap();
+    assert!(!a.external_nwc && a.bip353 && a.offer_id.is_some());
+    assert!(!t.svc.secrets.exists(&external_nwc::secret_name(a.id)));
+    assert_eq!(t.svc.addresses_of(None).await.len(), 1);
+}
+
+#[tokio::test]
+async fn zaps_follow_the_other_wallets_notifications() {
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let domain = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
+    let (uri, seen, paid, _g) =
+        fake_nwc_wallet(&["make_invoice", "lookup_invoice"], &["payment_received"]).await;
+    let a = t.svc.add_external_nwc_address(domain, "ext", &uri).await.unwrap();
+    let capture = Arc::new(Capture(Mutex::new(Vec::new())));
+    t.svc.set_zap_publisher(capture.clone());
+
+    // The wallet sends notifications: Allod subscribes to them.
+    t.svc.sync_external_listeners().await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !t.svc.external_notified(a.id).await {
+        assert!(std::time::Instant::now() < deadline, "never subscribed");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let pr = t.svc.lnurl_pay_request("pay.example.com", "ext").await.unwrap();
+    let zap = allod_lnurl::zap::request_template(
+        pr["nostrPubkey"].as_str().unwrap(),
+        21_000,
+        "gm",
+        &["wss://zap.example".to_string()],
+        false,
+        now() as u64,
+    )
+    .sign(&::nostr::prelude::Keys::generate())
+    .unwrap()
+    .as_json();
+    let q = std::collections::HashMap::from([
+        ("amount".to_string(), "21000".to_string()),
+        ("nostr".to_string(), zap),
+    ]);
+    t.svc.lnurl_callback("pay.example.com", "ext", &q).await.unwrap();
+    let hash = format!("{:064x}", 1);
+    // With notifications, the next backup check is minutes away.
+    let row = t.svc.external_invoice(a.id, &hash).await.unwrap().unwrap();
+    let next: i64 = sqlx::query_scalar("SELECT next_check_at FROM external_invoices WHERE id = $1")
+        .bind(row.id)
+        .fetch_one(&t.svc.pool)
+        .await
+        .unwrap();
+    assert!(next >= row.created_at + 300, "{next} vs {}", row.created_at);
+
+    // A payment to another of the wallet's invoices is ignored; this one is recorded.
+    paid.send("ee".repeat(32)).unwrap();
+    paid.send(hash.clone()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let row = t.svc.external_invoice(a.id, &hash).await.unwrap().unwrap();
+        if row.settled_at.is_some() {
+            assert_eq!(row.preimage, Some("ef".repeat(32)));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the notification never arrived");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    t.svc.external_zaps_tick().await;
+    assert_eq!(capture.0.lock().unwrap().len(), 1);
+    // Learned from the notification: the wallet was never asked.
+    assert!(!seen.lock().unwrap().iter().any(|r| r["method"] == "lookup_invoice"));
+
+    // Back to Main: the subscription ends.
+    t.svc.set_address_target(a.id, None).await.unwrap();
+    t.svc.sync_external_listeners().await;
+    assert!(t.svc.external_listeners.lock().await.is_empty());
+}

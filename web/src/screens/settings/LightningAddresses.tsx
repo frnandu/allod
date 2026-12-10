@@ -317,7 +317,8 @@ function AddressList({
 }) {
   const steps = ladder(data);
   const targets = useTargets();
-  const name = (t: string) => targets.find((x) => x.id === t)?.name ?? "Closed account";
+  const name = (t: string) =>
+    t === "nwc" ? "External wallet" : (targets.find((x) => x.id === t)?.name ?? "Closed account");
   const [checking, setChecking] = useState(false);
   const waiting = namesWaiting(data);
   return (
@@ -592,7 +593,14 @@ function AddressDetail({
         {item.own && tab === "settings" && <TargetEditor own={item.own} onDomains={onDomains} />}
         {item.own && tab === "settings" && <AddressOffer item={item} />}
         {item.own && tab === "settings" && <NatureEditor own={item.own} onDomains={onDomains} trailing={trash} />}
-        {item.own && tab === "prism" && <PrismSplits a={item.own.a} onDomains={onDomains} />}
+        {item.own && tab === "prism" &&
+          (item.own.a.target === "nwc" ? (
+            <p className="text-muted">
+              This address is paid by another wallet: its payments never reach this node, so they cannot be split.
+            </p>
+          ) : (
+            <PrismSplits a={item.own.a} onDomains={onDomains} />
+          ))}
         {item.own && tab === "records" && (
           <section className="space-y-2">
             <h3 className="font-medium">BIP-353 DNS records of {item.address}</h3>
@@ -737,8 +745,10 @@ function ZeusTargetEditor({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: P
   );
 }
 
-/** Which account an own-domain address pays into. A change gives it a new offer, owned by
- * the new account (the old one is disabled), so its TXT record changes too. */
+/** What an own-domain address pays into: Main, an account (a change gives it a new offer,
+ * owned by the new account, so its TXT record changes too), or another wallet over Nostr
+ * Wallet Connect, which then makes the LNURL invoices (LNURL only: no offer or prism; zaps
+ * still work, Allod watches the invoices and publishes the receipts). */
 function TargetEditor({
   own: { a, d },
   onDomains,
@@ -748,18 +758,23 @@ function TargetEditor({
 }) {
   const targets = useTargets();
   const [target, setTarget] = useState(a.target);
+  const [uri, setUri] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toNwc = target === "nwc";
+  const uriOk = /^nostr\+walletconnect:/i.test(uri.trim());
+  const changed = toNwc ? uriOk : target !== a.target;
   return (
     <section className="space-y-2">
       <form
-        className="flex flex-wrap items-end gap-2"
+        className="space-y-2"
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
           setError(null);
           try {
-            onDomains(await domainsApi.updateAddress(a.id, { target }));
+            onDomains(await domainsApi.updateAddress(a.id, toNwc ? { target, nwc_uri: uri.trim() } : { target }));
+            setUri("");
           } catch (err) {
             setError(message(err));
           } finally {
@@ -767,33 +782,63 @@ function TargetEditor({
           }
         }}
       >
-        <div className="min-w-48 flex-1">
-          <Field label="Pays into">
-            <select
-              className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm"
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-            >
-              {targets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </Field>
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-48 flex-1">
+            <Field label="Pays into">
+              <select
+                className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm"
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+              >
+                {targets.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+                <option value="nwc">Another wallet (Nostr Wallet Connect)</option>
+              </select>
+            </Field>
+          </div>
+          <Button type="submit" size="sm" variant="secondary" disabled={busy || !changed}>
+            {busy ? (toNwc ? "Asking the wallet…" : "Saving…") : "Change"}
+          </Button>
         </div>
-        <Button type="submit" size="sm" variant="secondary" disabled={busy || target === a.target}>
-          {busy ? "Saving…" : "Change"}
-        </Button>
+        {a.target === "nwc" && a.external_nwc && (
+          <p className="text-xs text-muted">
+            Invoices come from wallet{" "}
+            <span className="font-mono">{a.external_nwc.wallet_pubkey ? `${a.external_nwc.wallet_pubkey.slice(0, 12)}…` : "?"}</span>
+            {a.external_nwc.relays.length > 0 && <> over {a.external_nwc.relays.join(", ")}</>}.
+          </p>
+        )}
+        {toNwc && (
+          <Field
+            label={a.target === "nwc" ? "New connection link (optional)" : "Connection link"}
+            hint="nostr+walletconnect://… from the wallet that should receive. It needs make_invoice, plus lookup_invoice and payment notifications for payment checks and zap receipts; give it no pay permission."
+          >
+            <Input
+              type="password"
+              value={uri}
+              onChange={(e) => setUri(e.target.value)}
+              placeholder="nostr+walletconnect://…"
+              autoComplete="off"
+              name="nwc-uri"
+              data-1p-ignore
+              data-lpignore="true"
+            />
+          </Field>
+        )}
       </form>
       {target !== a.target && (
         <p className="text-xs text-muted">
-          The address gets a new offer owned by that account, and the old one stops working.{" "}
-          {!a.bip353
-            ? ""
-            : d.dns_provider_id
-              ? "Allod updates its TXT record at the DNS provider."
-              : "Then update its TXT record at your DNS host (BIP-353 DNS records tab)."}
+          {toNwc
+            ? "Allod asks that wallet for every invoice, so payments never reach this node: the address answers LNURL only (no BOLT12 offer or BIP-353 record), and has no prism. Zaps still work: Allod learns each zap is paid from the wallet's payment notifications (or asks it, if it sends none) and publishes the receipt."
+            : "The address gets a new offer owned by that account, and the old one stops working. "}
+          {!toNwc &&
+            (!a.bip353 && a.target !== "nwc"
+              ? ""
+              : d.dns_provider_id
+                ? "Allod updates its TXT record at the DNS provider."
+                : "Then update its TXT record at your DNS host (BIP-353 DNS records tab).")}
         </p>
       )}
       {error && <Alert tone="danger" title="Could not change it">{error}</Alert>}
@@ -842,7 +887,8 @@ function NatureEditor({
       setBusy(false);
     }
   };
-  const options: { id: Wallets; label: string; body: string }[] = [
+  // Another wallet's address has no BOLT12 offer here: LNURL only.
+  const allOptions: { id: Wallets; label: string; body: string }[] = [
     { id: "both", label: "Both", body: "Every wallet (LNURL), and BIP-353 wallets privately through DNS." },
     {
       id: "lnurl",
@@ -855,6 +901,7 @@ function NatureEditor({
       body: "Nothing connects to this machine. Only wallets supporting BOLT12/BIP-353 can pay.",
     },
   ];
+  const options = a.target === "nwc" ? allOptions.filter((o) => o.id === "lnurl") : allOptions;
   return (
     <section className="space-y-2">
       <h3 className="font-medium">Which wallets can pay it</h3>

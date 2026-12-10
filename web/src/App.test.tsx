@@ -2831,6 +2831,44 @@ describe("accounts", () => {
     expect(await screen.findByText("Sovereign Hybrid Compute", { selector: "span" })).toBeTruthy();
   });
 
+  it("points an own address at another wallet over Nostr Wallet Connect", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let patch = "";
+    const address = {
+      id: 8,
+      domain_id: 2,
+      username: "pay",
+      address: "pay@example.org",
+      target: "main",
+      account_name: "Main",
+      lnurl_enabled: true,
+      bip353: true,
+    };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/accounts": () => ({ items: [], total: 0 }),
+      "/api/public-name": () => ({ status: { errors: [], synced_at: null }, twelve_cash: [], clank: [], alby: [], zeus: null, prefs: {} }),
+      "/api/domains": () => ({ domains: [{ id: 2, name: "example.org", served: true, addresses: [address] }] }),
+      "/api/addresses/8": (init) => {
+        patch = String(init?.body);
+        return { domains: [{ id: 2, name: "example.org", served: true, addresses: [] }], gateways: [], dns_providers: [] };
+      },
+    });
+    renderAt("/settings/lightning-addresses");
+    fireEvent.click(await screen.findByRole("button", { name: "Open pay@example.org" }));
+    fireEvent.change(screen.getByLabelText("Pays into"), { target: { value: "nwc" } });
+    expect(screen.getByText(/answers LNURL only/)).toBeTruthy();
+    const change = screen.getByRole("button", { name: "Change" }) as HTMLButtonElement;
+    // Nothing to send until a connection link is pasted.
+    expect(change.disabled).toBe(true);
+    const link = `nostr+walletconnect://${"ab".repeat(32)}?relay=wss://relay.example&secret=${"cd".repeat(32)}`;
+    fireEvent.change(screen.getByPlaceholderText("nostr+walletconnect://…"), { target: { value: link } });
+    expect(change.disabled).toBe(false);
+    fireEvent.click(change);
+    await waitFor(() => expect(patch).not.toBe(""));
+    expect(JSON.parse(patch)).toEqual({ target: "nwc", nwc_uri: link });
+  });
+
   it("splits an own address's payments with a prism and keeps the rest", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let put = "";

@@ -225,7 +225,11 @@ async fn record_on_payer(wallet: &Wallet, id: i64, receipt: &str) {
 
 /// Sends to the zap request's relays with a short-lived client; true when one accepted.
 async fn publish(relays: &[String], event: &Event) -> bool {
-    let client = crate::relay_egress::client(false);
+    publish_with(relays, event, false).await
+}
+
+async fn publish_with(relays: &[String], event: &Event, allow_private: bool) -> bool {
+    let client = crate::relay_egress::client(allow_private);
     for r in relays {
         let _ = client.add_relay(r.as_str()).await;
     }
@@ -235,4 +239,31 @@ async fn publish(relays: &[String], event: &Event) -> bool {
         client.send_event(event).to(relays.to_vec()).await.is_ok_and(|o| !o.success.is_empty());
     client.disconnect().await;
     ok
+}
+
+/// Publishes the zap receipts of addresses paid by another wallet (allod-core watches
+/// those payments) through the same public-only relay egress as this node's receipts.
+pub struct RelayZapPublisher {
+    allow_private: bool,
+}
+
+impl RelayZapPublisher {
+    pub fn new() -> Arc<Self> {
+        Arc::new(RelayZapPublisher { allow_private: false })
+    }
+
+    /// Local `ws://` relays too: in-process tests and regtest only.
+    pub fn allow_private_relays() -> Arc<Self> {
+        Arc::new(RelayZapPublisher { allow_private: true })
+    }
+}
+
+impl allod_core::domains::external_nwc::ZapPublisher for RelayZapPublisher {
+    fn publish<'a>(
+        &'a self,
+        relays: Vec<String>,
+        event: Event,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move { publish_with(&relays, &event, self.allow_private).await })
+    }
 }

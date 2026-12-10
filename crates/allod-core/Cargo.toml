@@ -43,6 +43,7 @@ nostr-sdk = { workspace = true }
 zeromq = { workspace = true }
 
 [dev-dependencies]
+nostr-sdk = { workspace = true, features = ["local-relay"] }
 axum = { workspace = true }
 tempfile = { workspace = true }
 allod-ln = { workspace = true, features = ["mock"] }

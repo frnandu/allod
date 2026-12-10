@@ -205,8 +205,10 @@ pub async fn remove(
 #[derive(Deserialize)]
 pub struct NewAddress {
     username: String,
-    /// `main` or an account id.
+    /// `main`, an account id, or `nwc` (another wallet: `nwc_uri`).
     target: String,
+    /// The `nostr+walletconnect://` link when `target` is `nwc`.
+    nwc_uri: Option<String>,
     /// What it answers (both when left out).
     lnurl: Option<bool>,
     bip353: Option<bool>,
@@ -224,8 +226,19 @@ pub async fn add_address(
     if req.lnurl == Some(false) && req.bip353 == Some(false) {
         return Err(ApiError::bad_request("an address needs LNURL, BIP-353 or both"));
     }
-    let a = svc.add_address(id, &req.username, parse_target(&req.target)?).await?;
-    if req.lnurl.is_some() || req.bip353.is_some() {
+    let a = if req.target.trim() == "nwc" {
+        let uri = req.nwc_uri.as_deref().filter(|u| !u.trim().is_empty());
+        let uri = uri.ok_or_else(|| ApiError::bad_request("nwc_uri is required"))?;
+        if req.bip353 == Some(true) {
+            return Err(ApiError::bad_request(
+                "an address paid by another wallet answers LNURL only",
+            ));
+        }
+        svc.add_external_nwc_address(id, &req.username, uri).await?
+    } else {
+        svc.add_address(id, &req.username, parse_target(&req.target)?).await?
+    };
+    if req.target.trim() != "nwc" && (req.lnurl.is_some() || req.bip353.is_some()) {
         svc.set_address_kinds(a.id, req.lnurl, req.bip353).await?;
     }
     audit(
@@ -245,8 +258,11 @@ pub struct AddressPatch {
     username: Option<String>,
     lnurl: Option<bool>,
     bip353: Option<bool>,
-    /// `main` or an account id: the account it pays into.
+    /// `main`, an account id, or `nwc` (another wallet: `nwc_uri`): what it pays into.
     target: Option<String>,
+    /// The `nostr+walletconnect://` link when `target` is `nwc` (also replaces the link
+    /// of an address that already uses one).
+    nwc_uri: Option<String>,
 }
 
 /// `PATCH /api/addresses/{id} {lnurl?, target?}`: BIP-353 only or LNURL too (on a served
@@ -268,8 +284,14 @@ pub async fn update_address(
         )
         .await?;
     }
-    if let Some(t) = req.target.as_deref() {
-        svc.set_address_target(id, parse_target(t)?).await?;
+    match req.target.as_deref().map(str::trim) {
+        Some("nwc") => {
+            let uri = req.nwc_uri.as_deref().filter(|u| !u.trim().is_empty());
+            let uri = uri.ok_or_else(|| ApiError::bad_request("nwc_uri is required"))?;
+            svc.set_address_external_nwc(id, uri).await?;
+        }
+        Some(t) => svc.set_address_target(id, parse_target(t)?).await?,
+        None => {}
     }
     if req.lnurl.is_some() || req.bip353.is_some() {
         svc.set_address_kinds(id, req.lnurl, req.bip353).await?;

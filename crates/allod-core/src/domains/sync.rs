@@ -28,6 +28,7 @@ impl DomainService {
     /// soon after [`Self::trigger`].
     pub fn start(self: &Arc<Self>) {
         self.spawn_prism();
+        self.spawn_external_zaps();
         let this = self.clone();
         tokio::spawn(async move {
             loop {
@@ -205,7 +206,7 @@ impl DomainService {
             return out;
         };
         let names: HashMap<i64, String> = domains.into_iter().map(|d| (d.id, d.name)).collect();
-        for a in addresses {
+        for a in addresses.into_iter().filter(|a| !a.external_nwc) {
             if a.offer_id.as_ref().is_some_and(|o| active.contains_key(o)) {
                 continue;
             }

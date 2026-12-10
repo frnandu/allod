@@ -1,24 +1,27 @@
 //! LNURL-pay for Lightning addresses on served domains (SPEC §12): who an address pays
-//! (Main or an account), its payRequest, the callback's invoice and LUD-21 verify. The
-//! HTTP routes are in `allod-api`; zap receipts are published by `allod-nwc`.
+//! (Main, an account, or another wallet over Nostr Wallet Connect), its payRequest, the
+//! callback's invoice and LUD-21 verify. The HTTP routes are in `allod-api`; zap receipts
+//! are published by `allod-nwc`.
 
 use std::collections::HashMap;
 
 use allod_lnurl::server;
 use serde_json::{json, Value};
 
-use super::{store, DomainService};
+use super::{external_nwc, store, DomainService};
 use crate::wallet::InvoiceRequest;
 
 /// How long an LNURL invoice stays payable.
 const INVOICE_EXPIRY_SECS: u32 = 3_600;
 
-/// An address that answers: `username@domain`, paying into `app_id` (`None`: Main).
+/// An address that answers: `username@domain`, paying into `app_id` (`None`: Main), or
+/// into another wallet when `external_nwc`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LnurlTarget {
     /// The `ln_addresses` row, for the address's prism splits.
     pub address_id: i64,
     pub app_id: Option<i64>,
+    pub external_nwc: bool,
     pub username: String,
     pub domain: String,
 }
@@ -71,7 +74,13 @@ impl DomainService {
             .ok()?
             .into_iter()
             .find(|a| a.username == username && a.lnurl)?;
-        Some(LnurlTarget { address_id: a.id, app_id: a.app_id, username, domain: d.name })
+        Some(LnurlTarget {
+            address_id: a.id,
+            app_id: a.app_id,
+            external_nwc: a.external_nwc,
+            username,
+            domain: d.name,
+        })
     }
 
     fn base_url(&self, domain: &str) -> String {
@@ -90,6 +99,7 @@ impl DomainService {
             .await
             .ok_or_else(|| LnurlFailure::new(404, "no such Lightning address"))?;
         let callback = format!("{}/lnurlp/{}/callback", self.base_url(&t.domain), t.username);
+        // Also for another wallet's address: Allod watches those zap invoices itself.
         let zap = self.apps.get().and_then(|a| a.zap_key().ok()).map(|k| k.public_hex);
         Ok(server::pay_request(&callback, &t.metadata(), zap.as_deref()))
     }
@@ -107,6 +117,9 @@ impl DomainService {
             .await
             .ok_or_else(|| LnurlFailure::new(404, "no such Lightning address"))?;
         let c = server::parse_callback(q).map_err(|e| LnurlFailure::new(400, e))?;
+        if t.external_nwc {
+            return self.external_callback(&t, &c).await;
+        }
         let wallet =
             self.wallet.get().ok_or_else(|| LnurlFailure::new(503, "the wallet is starting"))?;
         let _mint = self
@@ -155,6 +168,95 @@ impl DomainService {
         }))
     }
 
+    /// The callback of an address paid by another wallet: that wallet makes the invoice,
+    /// committing to the zap request for a zap (NIP-57) or to the metadata (LUD-06). The
+    /// invoice is checked (when this node can decode it) and kept, for LUD-21 and for the
+    /// zap receipt once the other wallet says it is paid.
+    async fn external_callback(
+        &self,
+        t: &LnurlTarget,
+        c: &server::Callback,
+    ) -> Result<Value, LnurlFailure> {
+        let uri = self.external_nwc_of(t.address_id).ok_or_else(|| {
+            tracing::warn!(address = %t.address(), "LNURL: the external wallet's link is missing");
+            LnurlFailure::new(503, "this address's wallet is not configured")
+        })?;
+        let admitted = self.admit_external_invoice(t.address_id).await.map_err(|e| {
+            tracing::warn!(address = %t.address(), error = %e, "LNURL: cannot check invoice quota");
+            LnurlFailure::new(500, "could not check invoice capacity")
+        })?;
+        if !admitted {
+            return Err(LnurlFailure::new(
+                429,
+                "too many unpaid invoices; try again after one expires",
+            ));
+        }
+        let hash = c.description_hash(&t.metadata());
+        let description = c.note().unwrap_or_else(|| format!("Payment to {}", t.address()));
+        let mut inv = external_nwc::make_invoice(
+            &uri,
+            c.amount_msat,
+            &description,
+            &hash,
+            INVOICE_EXPIRY_SECS,
+        )
+        .await
+        .map_err(|e| {
+            tracing::warn!(address = %t.address(), error = %e, "LNURL: the external wallet made no invoice");
+            LnurlFailure::new(502, "the receiving wallet could not create an invoice")
+        })?;
+        // The payer's wallet refuses an invoice for another amount or description; so
+        // would a zap client. Say so here rather than hand out one that cannot be paid.
+        if let Some(d) = self.decode_external(&inv.invoice).await {
+            let wrong_amount = d.amount_msat.is_some_and(|a| a != c.amount_msat);
+            let wrong_hash =
+                d.description_hash.as_deref().is_some_and(|h| !h.eq_ignore_ascii_case(&hash));
+            if wrong_amount || wrong_hash {
+                tracing::warn!(address = %t.address(), wrong_amount, wrong_hash, "LNURL: the external wallet's invoice does not match");
+                return Err(LnurlFailure::new(
+                    502,
+                    "the receiving wallet made an invoice that does not match the request",
+                ));
+            }
+            inv.payment_hash = d.payment_hash;
+        }
+        inv.payment_hash = inv.payment_hash.to_ascii_lowercase();
+        let mut out = json!({"pr": inv.invoice, "routes": []});
+        if inv.payment_hash.is_empty() {
+            // Neither the wallet nor this node said which payment it is: no LUD-21, no zap
+            // receipt.
+            return Ok(out);
+        }
+        if let Err(e) = self
+            .record_external_invoice(
+                t.address_id,
+                &inv,
+                c.amount_msat,
+                &hash,
+                c.zap_request.as_deref(),
+                INVOICE_EXPIRY_SECS,
+            )
+            .await
+        {
+            tracing::warn!(address = %t.address(), error = %e, "LNURL: cannot keep the external invoice");
+        }
+        out["verify"] = json!(format!(
+            "{}/lnurlp/{}/verify/{}",
+            self.base_url(&t.domain),
+            t.username,
+            inv.payment_hash
+        ));
+        Ok(out)
+    }
+
+    async fn decode_external(&self, invoice: &str) -> Option<allod_ln::types::DecodedInvoice> {
+        let w = self.wallet.get()?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), w.node().decode_invoice(invoice))
+            .await
+            .ok()?
+            .ok()
+    }
+
     /// LUD-21: whether the address's invoice with `payment_hash` is paid.
     pub async fn lnurl_verify(
         &self,
@@ -164,6 +266,35 @@ impl DomainService {
     ) -> Result<Value, LnurlFailure> {
         let not_found = || LnurlFailure::new(404, "Not found");
         let t = self.lnurl_target(host, username).await.ok_or_else(not_found)?;
+        if t.external_nwc {
+            let inv = self
+                .external_invoice(t.address_id, payment_hash)
+                .await
+                .map_err(|_| not_found())?
+                .ok_or_else(not_found)?;
+            if inv.settled_at.is_none() {
+                // Ask the other wallet; a paid zap's receipt follows from this too.
+                if let Some(uri) = self.external_nwc_of(t.address_id) {
+                    if let Ok((true, preimage, _)) =
+                        external_nwc::lookup_invoice(&uri, &inv.payment_hash, &inv.description_hash)
+                            .await
+                    {
+                        let _ = self.mark_external_paid(inv.id, preimage.as_deref()).await;
+                        return Ok(json!({
+                            "status": "OK", "settled": true,
+                            "preimage": preimage, "pr": inv.invoice,
+                        }));
+                    }
+                }
+            }
+            let settled = inv.settled_at.is_some();
+            return Ok(json!({
+                "status": "OK",
+                "settled": settled,
+                "preimage": if settled { inv.preimage.map(Value::from).unwrap_or(Value::Null) } else { Value::Null },
+                "pr": inv.invoice,
+            }));
+        }
         let wallet =
             self.wallet.get().ok_or_else(|| LnurlFailure::new(503, "the wallet is starting"))?;
         let tx = wallet

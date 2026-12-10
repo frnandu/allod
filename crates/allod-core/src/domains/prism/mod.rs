@@ -597,9 +597,16 @@ impl DomainService {
         address_id: i64,
         input: &[SplitInput],
     ) -> Result<Vec<Split>, DomainError> {
-        store::address(&self.pool, address_id)
+        let address = store::address(&self.pool, address_id)
             .await?
             .ok_or_else(|| DomainError::NotFound("no such Lightning address".into()))?;
+        if address.external_nwc && !input.is_empty() {
+            return Err(DomainError::BadRequest(
+                "this address is paid by another wallet: its payments never reach this node, \
+                 so they cannot be split"
+                    .into(),
+            ));
+        }
         let mut clean = normalize_splits(input)?;
         // Check what each destination really is: a plain name must answer BIP-353 or
         // LNURL, and one of ours must have the kind it is named by. An address that
@@ -1106,7 +1113,7 @@ impl DomainService {
         app_id: Option<i64>,
     ) -> Result<Option<super::Address>, DomainError> {
         if let Some(id) = ln_address_id {
-            return Ok(store::address(&self.pool, id).await?.filter(|a| a.app_id == app_id));
+            return Ok(store::address(&self.pool, id).await?.filter(|a| a.pays_into(app_id)));
         }
         if let Some(offer_id) = offer_id {
             let row = sqlx::query(
