@@ -284,6 +284,12 @@ impl DomainService {
             .map(|(k, m)| (k.clone(), m.clone()))
             .collect();
         for (k, m) in stale {
+            // A record that was there before Allod and is no longer needed stays as the
+            // owner made it; one whose value must change is replaced like Allod's own.
+            if m.adopted && !want.contains_key(&k) {
+                managed.remove(&k);
+                continue;
+            }
             match self.dns_remove(&kind, &token, &m.zone, &m.id).await {
                 Ok(()) => {
                     managed.remove(&k);
@@ -311,7 +317,14 @@ impl DomainService {
             {
                 managed.insert(
                     key,
-                    ManagedRecord { id: same.id.clone(), zone, kind: rtype, name, content },
+                    ManagedRecord {
+                        id: same.id.clone(),
+                        zone,
+                        kind: rtype,
+                        name,
+                        content,
+                        adopted: true,
+                    },
                 );
                 continue;
             }
@@ -325,7 +338,10 @@ impl DomainService {
             }
             match self.dns_add(&kind, &token, &zone, &rtype, &name, &content, 3600).await {
                 Ok(id) => {
-                    managed.insert(key, ManagedRecord { id, zone, kind: rtype, name, content });
+                    managed.insert(
+                        key,
+                        ManagedRecord { id, zone, kind: rtype, name, content, adopted: false },
+                    );
                 }
                 Err(e) => errors.push(format!("adding {rtype} {name}: {e}")),
             }

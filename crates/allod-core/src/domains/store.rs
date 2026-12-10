@@ -8,7 +8,8 @@ use sqlx::{AnyPool, Row};
 
 use super::{now, DomainError};
 
-/// A record Allod created at a DNS provider.
+/// A record Allod keeps at a DNS provider: one it created, or one that was already there
+/// with the same value (`adopted`), which stays when Allod no longer needs it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ManagedRecord {
     pub id: String,
@@ -16,6 +17,8 @@ pub struct ManagedRecord {
     pub kind: String,
     pub name: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adopted: bool,
 }
 
 #[derive(Debug, Clone)]

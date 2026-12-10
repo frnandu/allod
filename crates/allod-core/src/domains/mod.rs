@@ -632,12 +632,13 @@ impl DomainService {
         Ok(())
     }
 
-    /// Removes the records Allod created at a domain's provider (best effort).
+    /// Removes the records Allod created at a domain's provider (best effort). Records
+    /// that were already there when Allod found them stay.
     async fn remove_managed(&self, d: &Domain) {
         let Some(p) = d.dns_provider_id else { return };
         let Ok(Some(token)) = self.secrets.read(&provider_secret(p)) else { return };
         let kind = self.provider_kind(p).await;
-        for r in d.managed.values() {
+        for r in d.managed.values().filter(|r| !r.adopted) {
             if let Err(e) = self.dns_remove(&kind, &token, &r.zone, &r.id).await {
                 tracing::warn!(error = %e, name = %r.name, "DNS: could not remove a record");
             }

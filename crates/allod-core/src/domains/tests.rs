@@ -701,6 +701,53 @@ async fn the_env_domain_is_fixed() {
     assert!(t.svc.allows_certificate("wallet.example.org").await);
 }
 
+/// A record that was already at the provider with the value Allod wants is used, not
+/// duplicated, and stays when the domain goes: the owner made it (their website may need it).
+#[tokio::test]
+async fn removing_a_domain_keeps_the_records_that_were_there_before() {
+    let (recs, url) = njalla_mock().await;
+    let cfg = DomainConfig { njalla_url: Some(url), ..Default::default() };
+    let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let p = t.svc.add_provider("njalla", None, "good-token").await.unwrap();
+    // The gateway is the server the owner's A record already points at.
+    let g = t.svc.add_gateway(None, "198.51.100.1", "shared").await.unwrap();
+    connect(&t.svc, g).await;
+    let a = |recs: &Arc<Mutex<Vec<Value>>>| -> Vec<(u64, String)> {
+        recs.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["type"] == "A" && r["name"] == "pay")
+            .map(|r| (r["id"].as_u64().unwrap(), r["content"].as_str().unwrap().to_string()))
+            .collect()
+    };
+    let d = t.svc.add_domain("pay.example.net", Some(p), Some(g), false).await.unwrap();
+    t.svc.reconcile().await;
+    assert_eq!(a(&recs), vec![(1, "198.51.100.1".to_string())], "the owner's record is used");
+    assert_eq!(t.svc.view().await.unwrap()["domains"][0]["error"], json!(null));
+
+    // Off the gateway: Allod needs no A record any more, and the owner's stays.
+    t.svc.update_domain(d, None, Some(None), None).await.unwrap();
+    t.svc.reconcile().await;
+    assert_eq!(a(&recs), vec![(1, "198.51.100.1".to_string())]);
+
+    // Back on it, then removed: still there.
+    t.svc.update_domain(d, None, Some(Some(g)), None).await.unwrap();
+    t.svc.reconcile().await;
+    t.svc.remove_domain(d).await.unwrap();
+    assert_eq!(a(&recs), vec![(1, "198.51.100.1".to_string())]);
+
+    // A record Allod made itself does go with the domain.
+    let g2 = t.svc.add_gateway(None, "203.0.113.20", "dedicated").await.unwrap();
+    connect(&t.svc, g2).await;
+    let d = t.svc.add_domain("pay.example.net", Some(p), Some(g2), false).await.unwrap();
+    t.svc.reconcile().await;
+    let made = a(&recs);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].1, "203.0.113.20", "Allod's A record replaces the owner's");
+    t.svc.remove_domain(d).await.unwrap();
+    assert!(a(&recs).is_empty());
+}
+
 #[tokio::test]
 async fn njalla_keeps_the_records_of_a_domain_behind_a_gateway() {
     let (recs, url) = njalla_mock().await;
