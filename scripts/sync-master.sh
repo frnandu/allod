@@ -8,11 +8,12 @@
 # each side), it stops and says so, and the merge is done by hand.
 # The local master is fast-forwarded too, when that is possible without touching work.
 #
-# Remotes: ALLOD_NOSTR_REMOTE (default nostr), ALLOD_GITHUB_REMOTE (default origin).
+# Remotes: ALLOD_NOSTR_REMOTE (default origin, the canonical Nostr repository) and
+# ALLOD_GITHUB_REMOTE (default github, the mirror).
 set -euo pipefail
 
-nostr=${ALLOD_NOSTR_REMOTE:-nostr}
-github=${ALLOD_GITHUB_REMOTE:-origin}
+nostr=${ALLOD_NOSTR_REMOTE:-origin}
+github=${ALLOD_GITHUB_REMOTE:-github}
 branch=master
 dry=
 [ "${1:-}" = "--dry-run" ] && dry=1

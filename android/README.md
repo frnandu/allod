@@ -156,8 +156,8 @@ Each release:
 just android-version 0.4.3        # version.properties + a "## 0.4.3" section in CHANGELOG.md
 $EDITOR android/CHANGELOG.md      # the release notes
 just android-check
-git commit -am "Android 0.4.3" && git push
-git tag android-v0.4.3 && git push origin android-v0.4.3
+git commit -am "Android 0.4.3" && git push && just sync-master
+git tag android-v0.4.3 && git push github android-v0.4.3
 export ALLOD_ANDROID_KEYSTORE=~/.config/allod/android-release.jks ALLOD_ANDROID_KEYSTORE_PASSWORD=...
 scripts/publish-nostr.sh 0.4.3 --android-only
 ```
@@ -174,7 +174,7 @@ The server's 0.4.1 is already on Nostr, so the app goes out alone:
 
 ```sh
 scripts/android-release-key.sh                     # once; commit android/release-cert.sha256
-git tag android-v0.4.1 <merged commit> && git push origin android-v0.4.1
+git tag android-v0.4.1 <merged commit> && git push github android-v0.4.1
 export ALLOD_ANDROID_KEYSTORE=~/.config/allod/android-release.jks ALLOD_ANDROID_KEYSTORE_PASSWORD=...
 just android-check
 scripts/publish-nostr.sh 0.4.1 --android-only

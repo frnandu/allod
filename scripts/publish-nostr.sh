@@ -36,7 +36,7 @@
 #   --yes            do not ask before publishing
 #
 # Needs: git, docker, jq, curl, ngit with the Allod account (ngit account login), and
-# a git remote named "nostr" for the Allod repository.
+# a git remote with a nostr:// URL for the Allod repository (origin, in a clone made with ngit).
 # The Android step also needs JDK 17, an Android SDK with build-tools (ANDROID_HOME or
 # android/local.properties), unzip, and the release signing key:
 #   ALLOD_ANDROID_KEYSTORE           path to the keystore (keep it out of the repository)
@@ -96,7 +96,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 tools=(git ngit); [ "$server" = 1 ] && tools+=(docker jq curl)
 for t in "${tools[@]}"; do command -v "$t" >/dev/null || die "missing $t"; done
-git remote get-url nostr >/dev/null 2>&1 || die "no git remote named nostr"
+# The remote with a nostr:// push URL, whatever its name (origin in an ngit clone).
+nostr_remote=$(git remote -v | awk '$2 ~ /^nostr:\/\// && $3 == "(push)" { print $1; exit }')
+[ -n "$nostr_remote" ] || die "no git remote with a nostr:// URL"
 commit=$(git rev-parse --verify -q "$ref^{commit}") || die "unknown git ref $ref"
 if [ "$channel" = main ] && [ "$server" = 1 ] && [ -z "$notes" ]; then
   # The "## <version>" section of CHANGELOG.md (scripts/release-notes.sh), then what the
@@ -230,8 +232,8 @@ relay_args=()
 for r in "${RELAYS[@]}"; do relay_args+=(--relay "$r"); done
 
 if [ -n "$release_tag" ]; then
-  step "Pushing tag $release_tag to the nostr remote"
-  git push nostr "refs/tags/$release_tag:refs/tags/$release_tag" </dev/null
+  step "Pushing tag $release_tag to the nostr remote ($nostr_remote)"
+  git push "$nostr_remote" "refs/tags/$release_tag:refs/tags/$release_tag" </dev/null
 fi
 
 if [ "$server" = 1 ]; then

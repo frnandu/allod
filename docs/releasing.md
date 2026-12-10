@@ -9,9 +9,14 @@ are released separately: different tags, versions and Nostr apps (see the end).
    `CHANGELOG.md` from the commit titles since the last tag. Rewrite them for people who
    run Allod (short bullets, newest section first). These notes go to the GitHub release,
    the Nostr release and umbrelOS; without a section, both releases get a bare commit list.
-2. Commit straight to `master` and push **both** remotes: `git push origin master` and
-   `git push nostr master`. Every push to either one must also go to the other.
-3. Pick the commit to tag: the current head of `origin/master`, after its CI run passed
+Remotes: `origin` is the canonical Nostr (Grasp) repository, `github` the GitHub mirror
+where CI and the release workflow run. Older clones may still call them `nostr` and
+`origin`; rename them (`git remote rename origin github && git remote rename nostr origin`).
+
+2. Commit straight to `master`, `git push`, then `just sync-master`: it fast-forwards
+   GitHub to the same commit (and stops if the two masters diverged). Every push to
+   either one must also go to the other.
+3. Pick the commit to tag: the current head of `github/master`, after its CI run passed
    `rust`, `web`, `deny` and `deploy-files`. `regtest` and `e2e-ui` take long; the owner
    does not hold a release for them (say that they were still running).
    - A push or a merged PR starts a new CI run and **cancels** the running one: "cancelled"
@@ -29,10 +34,11 @@ are released separately: different tags, versions and Nostr apps (see the end).
 
 ```sh
 git tag vX.Y.Z <commit>          # lightweight, like the earlier ones
-git push origin vX.Y.Z           # starts .github/workflows/release.yml
+git push github vX.Y.Z           # starts .github/workflows/release.yml
 ```
 
-Do not push the tag to `nostr` by hand: `publish-nostr.sh` does. The workflow builds the
+`git push origin vX.Y.Z` (old habit) sends the tag to Nostr instead: no workflow runs,
+and nothing tells you. Do not push the tag to Nostr by hand: `publish-nostr.sh` does. The workflow builds the
 images (unchanged ones are reused, so some digests stay the same), signs them, and
 creates the GitHub release with the bundle, `install.sh` and the CHANGELOG notes. Wait
 for it to finish before step 2.
@@ -43,10 +49,10 @@ Check first that the release tags agree on both remotes; they have diverged befo
 (Nostr's `v0.5.2` and `v0.5.3` pointed at an older commit, and the tag push failed):
 
 ```sh
-git ls-remote nostr 'refs/tags/v*'; git ls-remote origin 'refs/tags/v*'
+git ls-remote origin 'refs/tags/v*'; git ls-remote github 'refs/tags/v*'
 ```
 
-A Nostr tag that differs is fixed with `git push --force nostr refs/tags/vX.Y.Z:…`, but
+A Nostr tag that differs is fixed with `git push --force origin refs/tags/vX.Y.Z:…`, but
 only after the owner agrees: it rewrites a published ref.
 
 ```sh
@@ -76,7 +82,7 @@ umbrelOS offers an update only when `version` in `allod/umbrel-app.yml` changes.
 3. `allod/umbrel-app.yml`: `version: "X.Y.Z"` and `releaseNotes` = the same bullets as
    `CHANGELOG.md` (CI's `deploy-files` fails otherwise: `scripts/release-notes.sh --check-umbrel`).
 4. `docker compose -f allod/docker-compose.yml config -q` (warnings about unset `APP_*`
-   variables are expected), commit `umbrel version X.Y.Z`, push both remotes.
+   variables are expected), commit `umbrel version X.Y.Z`, `git push && just sync-master`.
 
 ## 4. After the release
 
