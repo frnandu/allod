@@ -360,6 +360,8 @@ impl DomainService {
         }
         sqlx::query("DELETE FROM gateways WHERE id = $1").bind(id).execute(&self.pool).await?;
         self.secrets.remove(&gateway_secret(id))?;
+        // Its expiry and renewal alerts are about a server that is no longer Allod's.
+        let _ = crate::alerts::resolve(&self.pool, &format!("gateway:{id}:")).await;
         self.trigger();
         Ok(())
     }

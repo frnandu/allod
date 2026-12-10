@@ -1055,6 +1055,32 @@ async fn an_expiring_gateway_alerts_the_owner_once_per_stage() {
     }
     t.svc.gateway_alerts(g, "LNVPS", "renew", Some("again")).await;
     assert!(active().await.unwrap().is_empty());
+
+    // Removed: its alerts go with it.
+    set_exp(now() + 86_400 - 123).await;
+    sqlx::query("UPDATE gateways SET auto_renew = FALSE WHERE id = $1")
+        .bind(g)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+    t.svc.gateway_alerts(g, "LNVPS", "done", None).await;
+    assert_eq!(active().await.unwrap().len(), 1);
+    let d = store::list_domains(&t.svc.pool).await.unwrap();
+    t.svc.remove_domain(d.iter().find(|d| d.gateway_id == Some(g)).unwrap().id).await.unwrap();
+    t.svc.remove_gateway(g).await.unwrap();
+    assert!(active().await.unwrap().is_empty(), "a removed gateway's alerts go");
+
+    // Left behind by an older version: cleared at the next reconcile.
+    crate::alerts::raise(&t.svc.pool, "gateway:999:1:2d", "gateway", "Gateway X expires", "", None)
+        .await
+        .unwrap();
+    crate::alerts::raise(&t.svc.pool, "other:1", "other", "Something else", "", None)
+        .await
+        .unwrap();
+    super::sync::orphan_gateway_alerts(&t.svc.pool, &[]).await;
+    let left = active().await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].key, "other:1");
 }
 
 #[tokio::test]

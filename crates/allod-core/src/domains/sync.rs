@@ -102,6 +102,7 @@ impl DomainService {
         }
         let offers = self.ensure_offers(&mut errors).await;
         let gateways = store::list_gateways(&self.pool).await.unwrap_or_default();
+        orphan_gateway_alerts(&self.pool, &gateways).await;
         self.gateway_health(&gateways, &mut errors).await;
         self.lightning_files(&gateways, &mut errors).await;
         self.lightning_check(&gateways).await;
@@ -420,4 +421,17 @@ async fn resolves_to(name: &str, ipv4: &str) -> bool {
     crate::wallet::bip353::authoritative_a(name)
         .await
         .is_some_and(|a| a.iter().any(|ip| ip == ipv4))
+}
+
+/// Clears the alerts of gateways that no longer exist (removed by a version that left
+/// them shown).
+pub(super) async fn orphan_gateway_alerts(pool: &sqlx::AnyPool, gateways: &[super::Gateway]) {
+    let ids: std::collections::HashSet<i64> = gateways.iter().map(|g| g.id).collect();
+    let _ = crate::alerts::resolve_where(pool, |k| {
+        k.strip_prefix("gateway:")
+            .and_then(|r| r.split(':').next())
+            .and_then(|id| id.parse::<i64>().ok())
+            .is_some_and(|id| !ids.contains(&id))
+    })
+    .await;
 }

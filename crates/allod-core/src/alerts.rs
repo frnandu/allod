@@ -135,9 +135,22 @@ pub async fn get(pool: &AnyPool, id: i64) -> Result<Option<Alert>, sqlx::Error> 
 /// Clears the shown alerts whose key starts with `prefix` but not with `keep` (a
 /// gateway renewed: the alerts about its old end date go).
 pub async fn resolve_except(pool: &AnyPool, prefix: &str, keep: &str) -> Result<u64, sqlx::Error> {
+    resolve_where(pool, |k| k.starts_with(prefix) && !k.starts_with(keep)).await
+}
+
+/// Clears the shown alerts whose key starts with `prefix` (what they were about is gone).
+pub async fn resolve(pool: &AnyPool, prefix: &str) -> Result<u64, sqlx::Error> {
+    resolve_where(pool, |k| k.starts_with(prefix)).await
+}
+
+/// Clears the shown alerts whose key `matches`, and their undelivered pushes.
+pub async fn resolve_where(
+    pool: &AnyPool,
+    matches: impl Fn(&str) -> bool,
+) -> Result<u64, sqlx::Error> {
     let mut n = 0;
     for a in active(pool).await? {
-        if a.key.starts_with(prefix) && !a.key.starts_with(keep) {
+        if matches(&a.key) {
             sqlx::query("UPDATE alerts SET dismissed_at = $1 WHERE id = $2")
                 .bind(now())
                 .bind(a.id)
