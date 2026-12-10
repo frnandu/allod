@@ -54,6 +54,11 @@ host-dev:
 ship target=env_var_or_default("ALLOD_SHIP_HOST", "") services="allod" dir="":
     scripts/ship.sh "{{target}}" "{{services}}" "{{dir}}"
 
+# Fast-forward whichever master (Nostr or GitHub) is behind; stops if they diverged.
+# `just sync-master --dry-run` only shows what it would push.
+sync-master *args:
+    scripts/sync-master.sh {{args}}
+
 # Run the Vite dev server against a Allod on 127.0.0.1:8029
 web-dev: web-install
     cd web && corepack pnpm dev
