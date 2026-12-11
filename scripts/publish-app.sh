@@ -22,7 +22,7 @@
 #   --skip-desktop   Android only, no Linux desktop packages
 #   --yes            do not ask before publishing
 #
-# Needs: git, ngit with the Allod account (ngit account login), a git remote with a nostr://
+# Needs: git, ngit with the Allod account (ngit account login), nak and python3 (Zapstore relay), a git remote with a nostr://
 # URL, JDK 17 (with jpackage), an Android SDK with build-tools (ANDROID_HOME or
 # android/local.properties), unzip, curl, dpkg-deb and fakeroot (desktop), and the release
 # signing key:
@@ -36,6 +36,7 @@ set -euo pipefail
 
 SIGNER=${ALLOD_NOSTR_SIGNER:-allod}
 RELAYS=(wss://relay.ditto.pub wss://relay.primal.net)
+ZAPSTORE_RELAY=wss://relay.zapstore.dev
 # Blossom servers for the release files, first one in the asset URLs (instead of the key's
 # kind 10063 list, which starts with blossom.primal.net: it sends a bare
 # "Content-Disposition: attachment", so browsers save the hash-named URL without an extension).
@@ -73,7 +74,7 @@ ref=${ref:-android-v$version}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-tools=(git ngit unzip); [ "$desktop" = 1 ] && tools+=(curl dpkg-deb fakeroot)
+tools=(git ngit nak python3 unzip); [ "$desktop" = 1 ] && tools+=(curl dpkg-deb fakeroot)
 for t in "${tools[@]}"; do command -v "$t" >/dev/null || die "missing $t$([ "$desktop" = 1 ] && echo " (--skip-desktop leaves out the desktop packages)")"; done
 # The remote with a nostr:// push URL, whatever its name (origin in an ngit clone).
 nostr_remote=$(git remote -v | awk '$2 ~ /^nostr:\/\// && $3 == "(push)" { print $1; exit }')
@@ -150,7 +151,7 @@ About to publish on Nostr, signed by the "$SIGNER" account (public, hard to retr
   files     $(cd "$work/dist" && echo *)
   git tag   push $ref to nostr
   app       $([ "$app_new" = 1 ] && echo "create NIP-82 app $APP (first release)" || echo "-")
-  relays    ${RELAYS[*]} and relay.zapstore.dev
+  relays    ${RELAYS[*]}, and $ZAPSTORE_RELAY for the APK
   notes:
 EOF
 while IFS= read -r line; do echo "    $line"; done <<<"$notes" >&2
@@ -206,8 +207,26 @@ step "Publishing release $APP@$version"
 ngit --signer "$SIGNER" release publish "$version" --app "$APP" --channel main --tag "$ref" \
   --commit "$commit" --notes="$notes" \
   "${asset_args[@]}" "${blossom_args[@]}" \
-  --add-application-platforms --zapstore-relay \
+  --add-application-platforms \
   "${relay_args[@]}" </dev/null
+
+# The Zapstore relay takes Android assets only ("platform must include android-arm64-v8a"), and
+# one refused asset kept the whole release off it. So ngit publishes without it, and the signed
+# events Zapstore needs (application, release, APK asset) are sent there as they are.
+step "Sending $APP@$version to the Zapstore relay (Android only)"
+view=$(ngit release view "$APP@$version" --json </dev/null 2>/dev/null) || die "cannot read $APP@$version back; send its events to $ZAPSTORE_RELAY by hand"
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])["result"]
+apk = [a["raw_event"] for a in d["assets"]
+       if ["m", "application/vnd.android.package-archive"] in a["raw_event"]["tags"]]
+if len(apk) != 1 or not d["release"].get("raw_event") or not d["application"].get("raw_event"):
+    sys.exit("expected the application, the release and one APK asset")
+for e in [d["application"]["raw_event"], apk[0], d["release"]["raw_event"]]:
+    print(json.dumps(e))
+' "$view" | while IFS= read -r event; do
+  printf '%s\n' "$event" | nak event "$ZAPSTORE_RELAY" >/dev/null || die "the Zapstore relay refused an event of $APP@$version"
+done
 
 step "Done: $APP@$version"
 echo "  zapstore: https://zapstore.dev/apps/$APP" >&2
