@@ -1,10 +1,10 @@
 # Zapstore listing for the Android app (me.allod). Zapstore's catalog reads this file from
 # the repository for the app's metadata. Releases are published only by
-# scripts/publish-nostr.sh (ngit), with the notes from android/CHANGELOG.md: do not run
+# scripts/publish-app.sh (ngit), with the notes from android/CHANGELOG.md: do not run
 # `zsp publish`, it would publish whatever APK the local build left behind.
 #
 # Keep name, summary, description, icon, website and license in step with the
-# `ngit release app init` call in scripts/publish-nostr.sh and android/app-description.md.
+# `ngit release app init` call in scripts/publish-app.sh and android/app-description.md.
 repository: https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
 
 # A local release build (`./gradlew assembleRelease` in android/, signed with the release key).

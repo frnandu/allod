@@ -298,11 +298,21 @@ bundle version digests_file="":
 # Android app: unit tests, debug build, release settings (as CI)
 android-check:
     scripts/android-release-check.sh consistency
-    cd android && ./gradlew -q testDebugUnitTest assembleDebug
+    cd android && ./gradlew -q testDebugUnitTest desktopTest assembleDebug
+
+# Run the desktop app (Kotlin Multiplatform, android/app) against its own data folder,
+# e.g. just desktop-run, or just desktop-run 'nostr+walletconnect://...'.
+desktop-run *args:
+    cd android && ./gradlew -q :app:run {{ if args == "" { "" } else { "--args='" + args + "'" } }}
+
+# Build the Linux desktop packages for this computer's CPU (scripts/desktop-package.sh): a .deb
+# and an AppImage, in android/app/build/dist; releases publish both (scripts/publish-app.sh).
+desktop-package:
+    scripts/desktop-package.sh android/app/build/dist
 
 # Set the Android app version (android/version.properties) and start its CHANGELOG section,
-# e.g. just android-version 0.4.3. Then commit, tag the commit android-v<version> (or
-# v<version> with a server release) and run scripts/publish-nostr.sh.
+# e.g. just android-version 0.4.3. Then commit, tag the commit android-v<version> and run
+# just publish-app <version>.
 android-version version:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -330,9 +340,14 @@ release-notes version:
     mv CHANGELOG.md.tmp CHANGELOG.md
     echo "CHANGELOG.md: edit the \"## $v\" section, then the same bullets in allod/umbrel-app.yml"
 
-# Publish a GitHub + Docker Hub release on Nostr, e.g. just publish-nostr 0.3.1
+# Publish a server release (GitHub + Docker Hub) on Nostr, e.g. just publish-nostr 0.3.1
 publish-nostr version *args:
     scripts/publish-nostr.sh {{version}} {{args}}
+
+# Publish the wallet app (Android + Linux desktop) from tag android-v<version> on Nostr,
+# e.g. just publish-app 0.4.7
+publish-app version *args:
+    scripts/publish-app.sh {{version}} {{args}}
 
 _dev-dirs:
     @mkdir -p deploy/.dev/alice deploy/.dev/bob deploy/.dev/carol deploy/.dev/handoff && chmod a+rwx deploy/.dev deploy/.dev/alice deploy/.dev/bob deploy/.dev/carol deploy/.dev/handoff 2>/dev/null || true
