@@ -363,6 +363,24 @@ export interface ActiveChainSource {
 }
 
 /** `GET /api/settings/chain-source` (SPEC §2.3.2). */
+/** `GET /api/onchain/watch-only`: the node's on-chain wallet for a watch-only wallet app. */
+export interface WatchOnlyExport {
+  network: string;
+  script_type: "p2wpkh";
+  /** Master key fingerprint, 8 hex digits. */
+  fingerprint: string;
+  /** `m/84'/0'/0'`, or `m/84'/1'/0'` off mainnet. */
+  path: string;
+  xpub: string;
+  /** SLIP-132 form: `zpub…` or `vpub…`. */
+  zpub: string;
+  /** `[fingerprint/84h/0h/0h]zpub…` (Dove, Goldfish). */
+  key_origin: string;
+  /** `wpkh([…]xpub…/<0;1>/*)#checksum` (Sparrow, Bitcoin Core). */
+  descriptor: string;
+  first_address: string;
+}
+
 export interface ChainSourceSettings {
   /** ALLOD_CHAIN of the stack. */
   default_mode: string | null;

@@ -536,3 +536,21 @@ async fn fiat_settings_round_trip() {
     let (_, s) = call(&app, patch(json!({"fiat_currency": "none"}))).await;
     assert_eq!(s["fiat_currency"], "none");
 }
+
+#[tokio::test]
+async fn watch_only_export_is_owner_only_and_never_guesses_the_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&dir).await;
+    let owner = Keys::generate();
+    let setup_cookie = setup_cookie(&app, &dir).await;
+    let body = json!({"mode": "create"}).to_string();
+    let (_, created) = call(&app, post_setup(&owner, &body, &setup_cookie)).await;
+    let token = created["token"].as_str().unwrap().to_string();
+
+    let anonymous = Request::get("/api/onchain/watch-only").body(Body::empty()).unwrap();
+    assert_eq!(call(&app, anonymous).await.0, StatusCode::UNAUTHORIZED);
+    // No ALLOD_NETWORK and no ldk-server to ask: the coin type would be a guess.
+    let (status, err) = call(&app, bearer("GET", "/api/onchain/watch-only", &token, None)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{err}");
+    assert_eq!(err["error"]["code"], "NODE_NOT_READY");
+}

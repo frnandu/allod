@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use allod_db::{config_keys, ConfigEntry, Db};
-use allod_keys::{secret_names, write_file_with_mode, RecoveryPhrase, SecretStore};
+use allod_keys::{
+    secret_names, watch_only, write_file_with_mode, RecoveryPhrase, SecretStore, WatchOnly,
+};
 use allod_ln::{missing_permissions, LdkServerBackend, LdkServerConfig, REQUIRED_PERMISSIONS};
 use allod_types::{DeploymentMode, Network};
 use rand::RngCore;
@@ -887,6 +889,23 @@ impl SetupService {
         Ok(self.secrets.read(secret_names::RECOVERY_PHRASE)?)
     }
 
+    /// The node's on-chain wallet as a watch-only export (account key, descriptor, first
+    /// address) for `network`. None without a stored phrase (standalone: the
+    /// owner's own ldk-server keeps it).
+    pub fn watch_only(&self, network: Network) -> Result<Option<WatchOnly>, SetupError> {
+        let Some(words) = self.recovery_phrase()? else { return Ok(None) };
+        let phrase =
+            RecoveryPhrase::parse(&words).map_err(|e| SetupError::Internal(e.to_string()))?;
+        let network = match network {
+            Network::Bitcoin => bitcoin::Network::Bitcoin,
+            Network::Testnet => bitcoin::Network::Testnet,
+            Network::Testnet4 => bitcoin::Network::Testnet4,
+            Network::Signet => bitcoin::Network::Signet,
+            Network::Regtest => bitcoin::Network::Regtest,
+        };
+        watch_only(&phrase, network).map(Some).map_err(|e| SetupError::Internal(e.to_string()))
+    }
+
     /// Credentials Allod uses for ldk-server: stored address and certificate plus the
     /// macaroon secret file. None until they exist.
     pub async fn node_credentials(&self) -> Result<Option<LdkServerConfig>, SetupError> {
@@ -1533,6 +1552,21 @@ mod tests {
         assert!(out.generated_phrase.is_none());
         let h = std::fs::read_to_string(t.handoff.join("rescan_from_height")).unwrap();
         assert_eq!(h.trim(), "800000");
+    }
+
+    #[tokio::test]
+    async fn watch_only_follows_the_stored_phrase() {
+        let t = managed().await;
+        assert!(t.svc.watch_only(Network::Regtest).unwrap().is_none(), "no phrase yet");
+        let words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                     abandon abandon about";
+        let req =
+            SetupRequest::Restore { phrase: Zeroizing::new(words.into()), birthday_height: None };
+        t.svc.run(req, "aa", 10).await.unwrap();
+        let w = t.svc.watch_only(Network::Bitcoin).unwrap().unwrap();
+        assert_eq!(w.fingerprint, "73c5da0a");
+        assert_eq!(w.first_address, "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
+        assert_eq!(t.svc.watch_only(Network::Regtest).unwrap().unwrap().path, "m/84'/1'/0'");
     }
 
     #[tokio::test]

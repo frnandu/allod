@@ -1184,6 +1184,44 @@ describe("setup wizard", () => {
     expect(screen.getByText(new RegExp(`echo ${os}${body.client_entropy}`))).toBeTruthy();
   });
 
+  it("shows the phrase as a SeedQR only when asked, and hides it with the page", async () => {
+    const phrase = "forum undo fragile fade shy sign arrest garment culture tube off merit";
+    mockApi({
+      "/api/info": () => info(false),
+      "/api/setup/progress": () => ({ setup_completed: true, mode: "managed", seed_handoff: "waiting_for_ldk_server" }),
+      "/api/setup": () => ({ token: "tok", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk, recovery_phrase: phrase }),
+    });
+    renderAt("/");
+    fireEvent.click(await screen.findByText("Get started"));
+    fireEvent.click(await screen.findByText("Use extension"));
+    fireEvent.click(await screen.findByText("Continue"));
+    fireEvent.click(await screen.findByText("Create my node"));
+    expect(await screen.findByText("Write down your recovery phrase")).toBeTruthy();
+
+    // Closed until asked for, separately from the words.
+    expect(screen.queryByRole("img", { name: /SeedQR/ })).toBeNull();
+    fireEvent.click(screen.getByText("Show as QR"));
+    expect(screen.getByRole("img", { name: "SeedQR, 25 by 25" })).toBeTruthy();
+    expect(screen.getByText("Anyone who scans this code can take your funds")).toBeTruthy();
+    // Where a signing device finds the on-chain coins, for the node's network.
+    expect(await screen.findByText("m/84'/1'/0'")).toBeTruthy();
+    expect(screen.getByText("bcrt1q…")).toBeTruthy();
+    // The fingerprint a device shows once it holds this seed.
+    expect(await screen.findByText("0948d268")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Compact" }));
+    expect(screen.getByRole("img", { name: "SeedQR, 21 by 21" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Grid to copy by hand" }));
+    expect(screen.getByRole("img", { name: "SeedQR grid, 21 by 21" })).toBeTruthy();
+
+    // Switching tabs hides it again.
+    const state = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    state.mockRestore();
+    await waitFor(() => expect(screen.queryByRole("img", { name: /SeedQR/ })).toBeNull());
+    expect(screen.getByText("Show as QR")).toBeTruthy();
+    // Deriving the fingerprint runs PBKDF2 (2048 rounds): slow on a busy CI machine.
+  }, 20_000);
+
   it("skips the backup check only when the node allows it", async () => {
     let verified = false;
     mockApi({
@@ -1954,6 +1992,48 @@ describe("setup wizard", () => {
     renderAt("/settings/bitcoin");
     expect(await screen.findByText(/Allod does not manage this Lightning node/)).toBeTruthy();
     expect(screen.queryByText("Use this source")).toBeNull();
+  });
+
+  it("exports the on-chain wallet as watch-only, only when asked", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let loaded = 0;
+    const w = {
+      network: "bitcoin",
+      script_type: "p2wpkh",
+      fingerprint: "73c5da0a",
+      path: "m/84'/0'/0'",
+      xpub: "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V",
+      zpub: "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs",
+      key_origin: "[73c5da0a/84h/0h/0h]zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs",
+      descriptor: "wpkh([73c5da0a/84h/0h/0h]xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)#abcd1234",
+      first_address: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+    };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings/chain-source": () => ({
+        default_mode: null, network: "bitcoin", editable: false, active: null, requested: null,
+        restart_pending: false, presets: [],
+      }),
+      "/api/onchain/watch-only": () => {
+        loaded += 1;
+        return w;
+      },
+    });
+    renderAt("/settings/bitcoin");
+    // Its own tab, next to the chain source.
+    fireEvent.click(await screen.findByRole("tab", { name: "Watch-only wallet" }));
+    expect((await screen.findByRole("link", { name: "Sparrow" })).getAttribute("href")).toBe("https://sparrowwallet.com/");
+    expect(screen.getByRole("link", { name: "Dove" }).getAttribute("href")).toBe("https://goldfish.getalby.com/wallet/");
+    fireEvent.click(await screen.findByText("Show watch-only key"));
+    expect(await screen.findByText(w.key_origin)).toBeTruthy();
+    expect(screen.getByText(w.first_address)).toBeTruthy();
+    expect(screen.getByText("m/84'/0'/0'")).toBeTruthy();
+    expect(screen.getByText("73c5da0a")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Descriptor" }));
+    expect(screen.getByText(w.descriptor)).toBeTruthy();
+    // Nothing was asked for before the owner opened it.
+    expect(loaded).toBe(1);
   });
 
   it("offers fast sync on Home while Bitcoin is still syncing", async () => {

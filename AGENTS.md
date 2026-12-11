@@ -28,6 +28,12 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   signs with the owner's signer; anonymous zaps use a throwaway key derived from the zap key
   and the zap's random id. Allod publishes anonymous BOLT12 zaps itself; public ones need a
   second signature after payment (Send, or Activity → the payment → Publish zap).
+- **Watch-only export**: Settings → Bitcoin → Watch-only wallet gives the on-chain wallet's
+  account key (`[fingerprint/84h/0h/0h]zpub…`, for Dove), its descriptor
+  (`wpkh(…/<0;1>/*)#checksum`, for Sparrow) and first receive address, from
+  `GET /api/onchain/watch-only` (owner only, audited; `allod-keys/src/watch.rs`). The
+  network comes from `ALLOD_NETWORK`, else ldk-server: never guessed, since the coin type
+  depends on it. Only on-chain coins; channel funds need the node.
 - **Prisms**: an own Lightning address can forward a share of every payment it receives to
   other Lightning targets (LNURL, a Lightning address, a BIP-353 name or a BOLT12 offer).
   Percentages need not add up to 100%: the rest stays in the address's wallet. Each payout's
@@ -183,6 +189,13 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   refused; this is also the recovery path when a key is lost.
 - After sign-in the browser holds a session token; the web UI never sees the recovery phrase
   again except on the Backup screen.
+- The setup wizard's and Backup screen's phrase step can also show the phrase as a SeedQR
+  (Standard or Compact, plus a grid to copy by hand), behind its own button and hidden again
+  when the page is hidden. It is drawn in the browser (`web/src/lib/seedqr.ts`) with plain
+  square black modules: quirc, the decoder in Krux, Jade and Goldfish, misreads rounded
+  finders and dot modules. Next to it: the master fingerprint and the on-chain wallet's
+  BIP84 path (`m/84'/0'/0'`, `1'` off mainnet, no passphrase), which is how ldk-node derives
+  its BDK wallet from the same phrase.
 
 ## Run it
 

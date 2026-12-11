@@ -1,9 +1,20 @@
-import { useState } from "react";
+import {
+  ArrowsClockwise,
+  CheckCircle,
+  Cube,
+  Eye,
+  Globe,
+  HardDrives,
+  Plug,
+  ShieldCheck,
+} from "@phosphor-icons/react";
+import { useState, type ReactNode } from "react";
 import useSWR, { type KeyedMutator } from "swr";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
+import { Tabs } from "../../components/ui/extras";
 import { Input, Label } from "../../components/ui/input";
 import {
   fetcher,
@@ -16,6 +27,7 @@ import {
 } from "../../lib/api";
 import { cn } from "../../lib/utils";
 import { SettingsGroup } from "./SettingsLayout";
+import { WatchOnlyCard } from "./WatchOnly";
 
 const KEY = "/api/settings/chain-source";
 
@@ -34,10 +46,22 @@ function host(url: string): string {
   return url.replace(/^[a-z]+:\/\//, "");
 }
 
+type Tab = "chain" | "watch";
+
 export function BitcoinSettings() {
+  const [tab, setTab] = useState<Tab>("chain");
   return (
-    <SettingsGroup title="Bitcoin">
-      <ChainSourceCard />
+    <SettingsGroup title="Bitcoin" description="How your node reads the blockchain, and its on-chain wallet.">
+      <Tabs
+        tabs={[
+          { id: "chain", label: "Chain source" },
+          { id: "watch", label: "Watch-only wallet" },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+      {tab === "chain" && <ChainSourceCard />}
+      {tab === "watch" && <WatchOnlyCard />}
     </SettingsGroup>
   );
 }
@@ -54,9 +78,10 @@ function ChainSourceCard() {
         <CardTitle>Chain source</CardTitle>
         <CardDescription>Where your Lightning node reads the Bitcoin blockchain.</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-6">
         {error && <Alert tone="danger" title="Could not load the chain source" />}
         {!data && !error && <p className="text-sm text-muted">Loading…</p>}
+        {data && <CurrentSource data={data} />}
         {data && !data.editable && (
           <p className="text-sm text-muted">
             Allod does not manage this Lightning node; its chain source is set in LDK Server&apos;s configuration.
@@ -78,11 +103,15 @@ function initialChoice(data: ChainSourceSettings): Choice {
   return data.presets.find((p) => p.kind === r.kind && p.url === r.url)?.id ?? "custom";
 }
 
+/** Stack defaults that read the chain from a Bitcoin Core node rather than a server. */
+const NODE_MODES = new Set(["bundled", "bundled-rest", "external-bitcoind"]);
+
 function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: KeyedMutator<ChainSourceSettings> }) {
   const r = data.requested;
-  const [choice, setChoice] = useState<Choice>(() => initialChoice(data));
+  const saved = initialChoice(data);
+  const [choice, setChoice] = useState<Choice>(saved);
   const [kind, setKind] = useState<"electrum" | "esplora">(() => (r?.kind === "electrum" ? "electrum" : "esplora"));
-  const [url, setUrl] = useState(() => (initialChoice(data) === "custom" ? (r?.url ?? "") : ""));
+  const [url, setUrl] = useState(() => (saved === "custom" ? (r?.url ?? "") : ""));
   const [rpcAddress, setRpcAddress] = useState(r?.standby ? "" : (r?.rpc_address ?? ""));
   const [rpcUser, setRpcUser] = useState(r?.standby ? "" : (r?.rpc_user ?? ""));
   const [rpcPassword, setRpcPassword] = useState("");
@@ -90,6 +119,7 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
   const [err, setErr] = useState<string | null>(null);
 
   const defaultName = MODE_NAME[data.default_mode ?? ""] ?? "The stack settings";
+  const defaultIsNode = NODE_MODES.has(data.default_mode ?? "");
   const hasStoredPassword = r?.kind === "bitcoind" && !r.standby;
   const preset = data.presets.find((p) => p.id === choice);
 
@@ -104,6 +134,7 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
   else if (preset) picked = { kind: preset.kind, url: preset.url };
 
   const unchanged = !!picked && sameRequest(picked, r ?? { kind: "default" });
+  const external = !!preset || choice === "custom" || (choice === "default" && !defaultIsNode);
 
   async function save() {
     if (!picked) return;
@@ -120,107 +151,211 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
     }
   }
 
-  return (
-    <div className="space-y-4">
-      <CurrentSource data={data} />
+  const tile = (id: Choice) => ({ selected: choice === id, current: saved === id, onSelect: () => setChoice(id) });
+  const defaultTile = (
+    <Tile
+      {...tile("default")}
+      icon={defaultIsNode ? <HardDrives /> : <Globe />}
+      title={defaultName}
+      badge={<Badge>Default</Badge>}
+      privacy={defaultIsNode ? "private" : "shared"}
+    >
+      As configured when the stack was installed (ALLOD_CHAIN)
+    </Tile>
+  );
 
-      <div className="space-y-2" role="radiogroup" aria-label="Chain source">
-        <Option selected={choice === "default"} onSelect={() => setChoice("default")}>
-          <span className="flex items-center gap-2 font-medium">
-            {defaultName} <Badge>Default</Badge>
-          </span>
-          <span className="block text-xs text-muted">As configured when the stack was installed (ALLOD_CHAIN)</span>
-        </Option>
-        {data.standby && (
-          <Option selected={choice === "standby"} onSelect={() => setChoice("standby")}>
-            <span className="flex items-center gap-2 font-medium">
-              Allod&apos;s built-in node {data.standby.enabled && <Badge>Running</Badge>}
-            </span>
-            <span className="block text-xs text-muted">
-              Pruned Bitcoin Core inside this app. A first start downloads the blockchain (hours to days); the
-              Lightning node waits for it.
-            </span>
-          </Option>
-        )}
-        <Option selected={choice === "bitcoind"} onSelect={() => setChoice("bitcoind")}>
-          <span className="font-medium">Your own Bitcoin Core node</span>
-          <span className="block text-xs text-muted">Most private: the node checks the chain itself over RPC</span>
-        </Option>
-        {data.presets.map((p) => (
-          <Option key={p.id} selected={choice === p.id} onSelect={() => setChoice(p.id)}>
-            <span className="flex items-center gap-2 font-medium">
-              {p.name} <Badge>{KIND_NAME[p.kind]}</Badge>
-            </span>
-            <span className="block break-all font-mono text-xs text-muted">{host(p.url)}</span>
-          </Option>
-        ))}
-        <Option selected={choice === "custom"} onSelect={() => setChoice("custom")}>
-          <span className="font-medium">Your own Electrum or Esplora server</span>
-          <span className="block text-xs text-muted">Any server you run or trust</span>
-        </Option>
+  return (
+    <div className="space-y-6">
+      <div className="space-y-5" role="radiogroup" aria-label="Chain source">
+        <TileGroup title="Your own node" hint="Your node checks every block itself. No one else learns your addresses.">
+          {defaultIsNode && defaultTile}
+          {data.standby && (
+            <Tile
+              {...tile("standby")}
+              icon={<Cube />}
+              title="Allod's built-in node"
+              badge={data.standby.enabled ? <Badge tone="ok">Running</Badge> : undefined}
+              privacy="private"
+            >
+              Pruned Bitcoin Core inside this app. A first start downloads the blockchain (hours to days); the Lightning
+              node waits for it.
+            </Tile>
+          )}
+          <Tile {...tile("bitcoind")} icon={<HardDrives />} title="Your own Bitcoin Core node" privacy="private">
+            A node you run elsewhere, reached over RPC
+          </Tile>
+          {choice === "bitcoind" && (
+            <Panel>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1 sm:col-span-2">
+                  <Label htmlFor="rpc-address">RPC address</Label>
+                  <Input id="rpc-address" value={rpcAddress} onChange={(e) => setRpcAddress(e.target.value)} placeholder="192.168.1.10:8332" />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="rpc-user">RPC user</Label>
+                  <Input id="rpc-user" value={rpcUser} onChange={(e) => setRpcUser(e.target.value)} autoComplete="off" />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="rpc-password">RPC password</Label>
+                  <Input
+                    id="rpc-password"
+                    type="password"
+                    value={rpcPassword}
+                    onChange={(e) => setRpcPassword(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder={hasStoredPassword ? "Unchanged" : ""}
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-muted">
+                The node must be reachable from the Lightning container. A pruned node works only while it still has the
+                blocks since your Lightning node last read the chain.
+              </p>
+            </Panel>
+          )}
+        </TileGroup>
+
+        <TileGroup title="A server" hint="Quick to start, no blockchain to download. The server sees your node's addresses.">
+          {!defaultIsNode && defaultTile}
+          {data.presets.map((p) => (
+            <Tile
+              key={p.id}
+              {...tile(p.id)}
+              icon={<Globe />}
+              title={p.name}
+              badge={<Badge>{KIND_NAME[p.kind]}</Badge>}
+              privacy="shared"
+            >
+              <span className="font-mono break-all">{host(p.url)}</span>
+            </Tile>
+          ))}
+          <Tile {...tile("custom")} icon={<Plug />} title="Your own Electrum or Esplora server" privacy="yours">
+            Any server you run or trust
+          </Tile>
+          {choice === "custom" && (
+            <Panel>
+              <Tabs
+                tabs={[
+                  { id: "esplora", label: KIND_NAME.esplora },
+                  { id: "electrum", label: KIND_NAME.electrum },
+                ]}
+                value={kind}
+                onChange={setKind}
+              />
+              <div className="space-y-1">
+                <Label htmlFor="chain-url">Server URL</Label>
+                <Input
+                  id="chain-url"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  placeholder={kind === "electrum" ? "ssl://electrum.example.com:50002" : "https://esplora.example.com/api"}
+                />
+              </div>
+            </Panel>
+          )}
+        </TileGroup>
       </div>
 
-      {choice === "bitcoind" && (
-        <div className="space-y-3 rounded-lg border border-line p-3">
-          <div className="space-y-1">
-            <Label htmlFor="rpc-address">RPC address</Label>
-            <Input id="rpc-address" value={rpcAddress} onChange={(e) => setRpcAddress(e.target.value)} placeholder="192.168.1.10:8332" />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="rpc-user">RPC user</Label>
-            <Input id="rpc-user" value={rpcUser} onChange={(e) => setRpcUser(e.target.value)} autoComplete="off" />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="rpc-password">RPC password</Label>
-            <Input
-              id="rpc-password"
-              type="password"
-              value={rpcPassword}
-              onChange={(e) => setRpcPassword(e.target.value)}
-              autoComplete="new-password"
-              placeholder={hasStoredPassword ? "Unchanged" : ""}
-            />
-          </div>
-          <p className="text-xs text-muted">
-            The node must be reachable from the Lightning container. A pruned node works only while it still has the
-            blocks since your Lightning node last read the chain.
-          </p>
-        </div>
-      )}
-
-      {choice === "custom" && (
-        <div className="space-y-3 rounded-lg border border-line p-3">
-          <div className="flex gap-2">
-            {(["esplora", "electrum"] as const).map((k) => (
-              <Button key={k} size="sm" variant={kind === k ? "primary" : "secondary"} onClick={() => setKind(k)}>
-                {KIND_NAME[k]}
-              </Button>
-            ))}
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="chain-url">Server URL</Label>
-            <Input
-              id="chain-url"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder={kind === "electrum" ? "ssl://electrum.example.com:50002" : "https://esplora.example.com/api"}
-            />
-          </div>
-        </div>
-      )}
-
-      <p className="text-xs text-muted">
-        {preset || choice === "custom"
-          ? "An external server learns your node's on-chain addresses and its IP address. "
-          : ""}
-        Saving restarts the Lightning node, which takes about a minute; payments pause meanwhile.
-      </p>
       {err && <Alert tone="danger" title="Could not save">{err}</Alert>}
-      <Button disabled={busy || !picked || (unchanged && !rpcPassword)} onClick={() => void save()}>
-        Use this source
-      </Button>
+      <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface-2/60 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-xs text-muted">
+          {external && (
+            <span className="block text-warn">An external server learns your node&apos;s on-chain addresses and its IP address.</span>
+          )}
+          Saving restarts the Lightning node, which takes about a minute; payments pause meanwhile.
+        </p>
+        <Button className="shrink-0" disabled={busy || !picked || (unchanged && !rpcPassword)} onClick={() => void save()}>
+          {busy ? <ArrowsClockwise size={16} className="animate-spin" /> : <CheckCircle size={16} />} Use this source
+        </Button>
+      </div>
     </div>
   );
+}
+
+/** Tiles in a grid; a settings `Panel` among the children spans the whole row under them. */
+function TileGroup({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+  return (
+    <div className="space-y-2">
+      <div>
+        <p className="text-[11px] font-medium tracking-wide text-muted uppercase">{title}</p>
+        <p className="text-xs text-muted">{hint}</p>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">{children}</div>
+    </div>
+  );
+}
+
+const PRIVACY = {
+  private: { label: "Private", icon: ShieldCheck, className: "bg-ok/15 text-ok" },
+  shared: { label: "Sees your addresses", icon: Eye, className: "bg-warn/15 text-warn" },
+  yours: { label: "Private if you run it", icon: ShieldCheck, className: "bg-surface-2 text-muted" },
+} as const;
+
+function Tile({
+  selected,
+  current,
+  onSelect,
+  icon,
+  title,
+  badge,
+  privacy,
+  children,
+}: {
+  selected: boolean;
+  current: boolean;
+  onSelect: () => void;
+  icon: ReactNode;
+  title: string;
+  badge?: ReactNode;
+  privacy: keyof typeof PRIVACY;
+  children: ReactNode;
+}) {
+  const p = PRIVACY[privacy];
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className={cn(
+        "group relative flex h-full gap-3 rounded-xl border p-4 text-left text-sm transition",
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        selected
+          ? "border-accent bg-accent-soft/40 shadow-[0_8px_30px_-12px_var(--v-accent)]"
+          : "border-line hover:-translate-y-0.5 hover:border-muted/40 hover:bg-surface-2",
+      )}
+    >
+      <span
+        className={cn(
+          "flex size-9 shrink-0 items-center justify-center rounded-lg text-lg transition [&>svg]:size-5",
+          selected ? "bg-accent text-accent-fg" : "bg-surface-2 text-muted group-hover:text-fg",
+        )}
+      >
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1 space-y-1.5">
+        <span className="flex flex-wrap items-center gap-1.5 pr-6 font-medium">
+          {title} {badge}
+          {current && <Badge tone="accent">In use</Badge>}
+        </span>
+        <span className="block text-xs text-muted">{children}</span>
+        <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium", p.className)}>
+          <p.icon size={12} weight="bold" /> {p.label}
+        </span>
+      </span>
+      <CheckCircle
+        size={20}
+        weight="fill"
+        aria-hidden
+        className={cn("absolute top-3 right-3 text-accent transition", selected ? "scale-100 opacity-100" : "scale-50 opacity-0")}
+      />
+    </button>
+  );
+}
+
+/** Settings of the selected source, just under the tiles. */
+function Panel({ children }: { children: ReactNode }) {
+  return <div className="space-y-3 rounded-xl border border-accent/30 bg-accent-soft/20 p-4 sm:col-span-2">{children}</div>;
 }
 
 function sameRequest(a: ChainSourceRequest, b: ChainSourceView): boolean {
@@ -239,36 +374,36 @@ function describe(a: ActiveChainSource, requested: ChainSourceView | null): stri
   return `${KIND_NAME[a.kind]} · ${host(a.url ?? "")}`;
 }
 
+/** The source the node runs with now: a hero card, or the restart in progress. */
 function CurrentSource({ data }: { data: ChainSourceSettings }) {
   if (data.restart_pending) {
     return (
-      <Alert title="Restarting the Lightning node">
-        It starts again with the new chain source. This page updates when it is back.
-      </Alert>
+      <div className="card-wash-bitcoin flex items-center gap-4 rounded-2xl border border-line p-4">
+        <span className="relative flex size-11 shrink-0 items-center justify-center rounded-xl bg-btc/15 text-btc">
+          <ArrowsClockwise size={22} className="animate-spin [animation-duration:2.5s]" />
+        </span>
+        <div role="alert">
+          <p className="font-medium">Restarting the Lightning node</p>
+          <p className="text-sm text-muted">It starts again with the new chain source. This page updates when it is back.</p>
+        </div>
+      </div>
     );
   }
   if (!data.active) return null;
+  const node = data.active.kind === "bitcoind";
   return (
-    <div className="rounded-lg bg-surface-2 px-3 py-2 text-sm">
-      <span className="text-muted">In use: </span>
-      <span className="break-all font-medium">{describe(data.active, data.requested)}</span>
+    <div className="card-wash-bitcoin flex items-center gap-4 rounded-2xl border border-line p-4">
+      <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-btc text-white shadow-[0_8px_24px_-8px_var(--color-btc)]">
+        {node ? <HardDrives size={22} weight="duotone" /> : <Globe size={22} weight="duotone" />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[11px] font-medium tracking-wide text-muted uppercase">In use</p>
+        <p className="font-medium break-all">{describe(data.active, data.requested)}</p>
+      </div>
+      <div className="hidden shrink-0 flex-col items-end gap-1 sm:flex">
+        <Badge>{data.network}</Badge>
+        {node ? <Badge tone="ok">Private</Badge> : <Badge tone="warn">Server</Badge>}
+      </div>
     </div>
-  );
-}
-
-function Option({ selected, onSelect, children }: { selected: boolean; onSelect: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      onClick={onSelect}
-      className={cn(
-        "w-full rounded-lg border px-4 py-3 text-left text-sm",
-        selected ? "border-accent bg-accent-soft/50" : "border-line hover:bg-surface-2",
-      )}
-    >
-      {children}
-    </button>
   );
 }
