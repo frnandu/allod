@@ -36,6 +36,11 @@ set -euo pipefail
 
 SIGNER=${ALLOD_NOSTR_SIGNER:-allod}
 RELAYS=(wss://relay.ditto.pub wss://relay.primal.net)
+# Blossom servers for the release files, first one in the asset URLs (instead of the key's
+# kind 10063 list, which starts with blossom.primal.net: it sends a bare
+# "Content-Disposition: attachment", so browsers save the hash-named URL without an extension).
+# ditto and data.haus send the file's MIME type and no Content-Disposition.
+BLOSSOM=(https://blossom.ditto.pub https://blossom.data.haus https://blossom.primal.net)
 APP=me.allod
 ICON=https://allod.me/icon-512.png
 # Screenshots for Zapstore, same as images in android/zapstore.yaml.
@@ -156,6 +161,8 @@ fi
 
 relay_args=()
 for r in "${RELAYS[@]}"; do relay_args+=(--relay "$r"); done
+blossom_args=()
+for b in "${BLOSSOM[@]}"; do blossom_args+=(--blossom-server "$b"); done
 
 step "Pushing tag $ref to the nostr remote ($nostr_remote)"
 git push "$nostr_remote" "refs/tags/$ref:refs/tags/$ref" </dev/null
@@ -198,7 +205,7 @@ fi
 step "Publishing release $APP@$version"
 ngit --signer "$SIGNER" release publish "$version" --app "$APP" --channel main --tag "$ref" \
   --commit "$commit" --notes="$notes" \
-  "${asset_args[@]}" \
+  "${asset_args[@]}" "${blossom_args[@]}" \
   --add-application-platforms --zapstore-relay \
   "${relay_args[@]}" </dev/null
 
