@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -84,6 +86,9 @@ class NwcClient(val uri: NwcUri) {
 
         /** Seconds a request stays valid after the app stops waiting for its answer. */
         const val EXPIRY_MARGIN_SECS = 30uL
+
+        /** How long to wait for the first relay of a link to connect. */
+        val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(15)
     }
 
     private val keys = Keys.parse(uri.secret)
@@ -96,9 +101,10 @@ class NwcClient(val uri: NwcUri) {
 
     suspend fun connect() {
         for (r in uri.relays) client.addRelay(RelayUrl.parse(r))
-        // connect() only starts connecting: wait, so the first request is not dropped.
+        // connect() only starts connecting: wait, so the first request is not dropped. One
+        // relay is enough; the others keep connecting and get the subscription when they do.
         client.connect()
-        client.waitForConnection(Duration.ofSeconds(15))
+        waitForAnyRelay()
         // Responses are ephemeral: subscribe before sending any request. Allow for a
         // phone clock that runs ahead of the wallet's.
         val since = Timestamp.fromSecs((Timestamp.now().asSecs() - 120u).coerceAtLeast(0u))
@@ -148,22 +154,22 @@ class NwcClient(val uri: NwcUri) {
         val waiter = CompletableDeferred<JSONObject>()
         pending[id] = waiter
         try {
-            var sent = client.sendEvent(event)
-            if (sent.success.isEmpty()) {
+            var sent = sendFirstOk(event)
+            if (sent.accepted == null) {
                 // Android closes sockets of background apps: reconnect once and retry.
                 client.connect()
-                client.waitForConnection(Duration.ofSeconds(15))
-                sent = client.sendEvent(event)
+                waitForAnyRelay()
+                sent = sendFirstOk(event)
             }
-            if (sent.success.isEmpty()) {
-                val why = sent.failed.entries.joinToString { "${it.key}: ${it.value}" }
-                throw NwcException("RELAY", "no relay accepted the request ($why)")
-            }
+            val relay = sent.accepted
+                ?: throw NwcException(
+                    "RELAY",
+                    "no relay accepted the request (${sent.failed.entries.joinToString { "${it.key}: ${it.value}" }})",
+                )
             val response = try {
                 withTimeout(timeoutMs) { waiter.await() }
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                val relays = sent.success.joinToString()
-                throw NwcException("TIMEOUT", "no answer from the wallet in ${timeoutMs / 1000} s (request sent to $relays)")
+                throw NwcException("TIMEOUT", "no answer from the wallet in ${timeoutMs / 1000} s (request sent to $relay)")
             }
             response.optJSONObject("error")?.let {
                 throw NwcException(it.optString("code"), it.optString("message"))
@@ -172,6 +178,50 @@ class NwcClient(val uri: NwcUri) {
         } finally {
             pending.remove(id)
         }
+    }
+
+    /** Waits until one relay of the link is connected, at most [timeout]. */
+    private suspend fun waitForAnyRelay(timeout: Duration = CONNECT_TIMEOUT) {
+        val deadline = System.nanoTime() + timeout.toNanos()
+        while (System.nanoTime() < deadline) {
+            val any = uri.relays.any { r ->
+                runCatching { client.relay(RelayUrl.parse(r)).isConnected() }.getOrDefault(false)
+            }
+            if (any) return
+            delay(100)
+        }
+    }
+
+    /** The relay that accepted an event first, or why each relay refused it. */
+    private class SendResult(val accepted: String?, val failed: Map<String, String>)
+
+    /**
+     * Sends [event] to every relay of the link at once and returns when the first one
+     * accepts it. Sending to all together would wait for each relay's `OK`, so one relay
+     * that is down held every request for rust-nostr's whole `OK` timeout (10 s). The
+     * other sends finish in the background.
+     */
+    private suspend fun sendFirstOk(event: Event): SendResult {
+        val relays = uri.relays.distinct()
+        val results = Channel<Pair<String, String?>>(relays.size)
+        for (r in relays) {
+            scope.launch {
+                val error = try {
+                    val out = client.sendEventTo(listOf(RelayUrl.parse(r)), event)
+                    if (out.success.isNotEmpty()) null else out.failed.values.firstOrNull() ?: "refused"
+                } catch (e: Exception) {
+                    e.message ?: e.toString()
+                }
+                results.send(r to error)
+            }
+        }
+        val failed = LinkedHashMap<String, String>()
+        repeat(relays.size) {
+            val (relay, error) = results.receive()
+            if (error == null) return SendResult(relay, failed)
+            failed[relay] = error
+        }
+        return SendResult(null, failed)
     }
 
     suspend fun getInfo() = request("get_info")
