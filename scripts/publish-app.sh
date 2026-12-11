@@ -77,11 +77,10 @@ app_version=$(git show "$commit:android/version.properties" 2>/dev/null | sed -n
   || die "android/version.properties at $ref is ${app_version:-missing}, not $version: run \`just android-version $version\`, commit, and tag that commit"
 git show "$commit:android/app/build.gradle.kts" | grep -q "namespace = \"$APP\"" \
   || die "android/app/build.gradle.kts at $ref does not declare namespace \"$APP\": Zapstore would flag the APK as differing from its source"
-# Zapstore finds the source of an APK by its version: a tag v<version> (a server release) wins
-# over android-v<version>, so it must not name other code.
-if v_commit=$(git rev-parse -q --verify "refs/tags/v$version^{commit}"); then
-  [ "$v_commit" = "$commit" ] \
-    || die "tag v$version (server release) is on another commit than $ref; Zapstore would check the app against it: release the app as another version"
+# App and server versions are separate: the release event names its commit (the tag's, passed
+# as --commit below), so an app version may share its number with a server tag v<version>.
+if v_commit=$(git rev-parse -q --verify "refs/tags/v$version^{commit}") && [ "$v_commit" != "$commit" ]; then
+  echo "note: server tag v$version is on other code; the release names $ref's commit ${commit:0:12}" >&2
 fi
 if [ -z "${ALLOD_ANDROID_KEYSTORE:-}" ] || [ ! -f "$ALLOD_ANDROID_KEYSTORE" ]; then
   die "ALLOD_ANDROID_KEYSTORE must name the Android release keystore"
@@ -183,7 +182,7 @@ EOF
 fi
 step "Publishing release $APP@$version"
 ngit --signer "$SIGNER" release publish "$version" --app "$APP" --channel main --tag "$ref" \
-  --notes="$notes" \
+  --commit "$commit" --notes="$notes" \
   "${asset_args[@]}" \
   --add-application-platforms --zapstore-relay \
   "${relay_args[@]}" </dev/null

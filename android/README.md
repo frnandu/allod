@@ -209,8 +209,8 @@ export ALLOD_ANDROID_KEYSTORE=~/.config/allod/android-release.jks ALLOD_ANDROID_
 scripts/publish-app.sh 0.4.3
 ```
 
-An app version must not reuse a number that has a `v<version>` server tag on other code:
-Zapstore would check the app against it, and the script refuses. `--skip-desktop` leaves out
+An app version may share its number with a server release (app 0.5.0 next to server
+`v0.5.0`): the release event names the commit of `android-v<version>`. `--skip-desktop` leaves out
 the Linux packages. Publish only with the script, never `zsp publish`.
 It needs JDK 17, the Android SDK and `ngit` logged in to the Allod account.
 

@@ -1,9 +1,17 @@
-# Allod for Android: changes
+# Allod app (Android and Linux desktop): changes
 
-Each release has a `## <version>` section (the Allod release version, e.g. `## 0.4.2`).
+Each release has a `## <version>` section (the app version, `android/version.properties`).
 `scripts/publish-app.sh` publishes that section as the NIP-82 release notes: Zapstore shows
 them, and the app shows them in "What's new" after updating. Write for users, newest first.
 The app shows the notes as plain text: short one-line bullets, no headings.
+
+## 0.5.0
+
+- New: Allod for Linux desktop, as a .deb or an AppImage, from the same release
+- Android and desktop now share one codebase (Kotlin Multiplatform)
+- The desktop app updates itself from signed releases, like the Android app
+- One unreachable relay no longer slows down every payment and refresh
+- Connect links from apps that send other nostrnwc:// forms (such as Yana) now work
 
 ## 0.4.6
 
