@@ -26,7 +26,7 @@ import {
   type JitQuote,
   type JitQuoteLsp,
 } from "../../lib/api";
-import { parseSats } from "../../lib/format";
+import { parseSats, satAmount, unitLabel, unitWord } from "../../lib/format";
 
 type Tab = "address" | "invoice" | "offer" | "unified" | "onchain";
 
@@ -203,7 +203,7 @@ function useAmountDesc() {
   const [description, setDescription] = useState("");
   const fields = (optional: boolean) => (
     <>
-      <Field label={`Amount (sats${optional ? ", optional" : ""})`}>
+      <Field label={`Amount (${unitLabel()}${optional ? ", optional" : ""})`}>
         <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 21,000" />
       </Field>
       <Field label="Description (optional)">
@@ -243,8 +243,8 @@ function feeRule(l: JitQuoteLsp): string | null {
   if (!ppm && !min) return null;
   const share = `${(ppm / 10_000).toLocaleString(undefined, { maximumFractionDigits: 4 })}% of the payment`;
   if (!min) return share;
-  if (!ppm) return `a flat ${min.toLocaleString()} sats`;
-  return `${share}, at least ${min.toLocaleString()} sats`;
+  if (!ppm) return `a flat ${satAmount(min)}`;
+  return `${share}, at least ${satAmount(min)}`;
 }
 
 function JitQuoteView({ quote, loading, error }: { quote?: JitQuote; loading: boolean; error?: Error }) {
@@ -376,7 +376,7 @@ function InvoiceTab({ account }: { account: AccountId }) {
         <JitQuoteView quote={quoted} loading={quote.isLoading || quoteAmount !== f.amount} error={quote.error} />
       ) : null}
       {jitAvailable && jit && (
-        <UnverifiedBackupWarning what="A just-in-time channel puts the received sats in a new channel on this node." />
+        <UnverifiedBackupWarning what={`A just-in-time channel puts the received ${unitWord()} in a new channel on this node.`} />
       )}
       {error && <Alert tone="danger" title="Could not create the invoice">{error}</Alert>}
       <Button
@@ -453,7 +453,7 @@ function OfferTab({ account }: { account: AccountId }) {
             <div key={o.offer_id} className="flex items-center justify-between gap-3 rounded-lg border border-line p-3">
               <button className="min-w-0 text-left" onClick={() => setShown(o)}>
                 <p className="truncate text-sm font-medium">{o.description || "No description"}</p>
-                <p className="text-xs text-muted">{o.amount_msat ? `${Math.floor(o.amount_msat / 1000).toLocaleString()} sats` : "Any amount"}</p>
+                <p className="text-xs text-muted">{o.amount_msat ? `${satAmount(Math.floor(o.amount_msat / 1000))}` : "Any amount"}</p>
               </button>
               <div className="flex items-center gap-2">
                 <Badge tone={o.state === "active" ? "ok" : "neutral"}>{o.state}</Badge>

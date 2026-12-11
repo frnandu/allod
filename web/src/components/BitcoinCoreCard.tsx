@@ -8,6 +8,7 @@ import { FeeEstimatesSection, feeRate, feeTone, useFeeEstimates } from "./FeeEst
 import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Brief, CollapsibleCard } from "./ui/collapsible-card";
+import { satAmount } from "../lib/format";
 
 /** Oldest Bitcoin Core major release still receiving security fixes (the last three
  * majors are maintained; a new one ships every ~6 months). Bump with each release. */
@@ -228,7 +229,7 @@ function MempoolPanel({
           <div>
             <dt className="text-xs text-muted">Fees waiting</dt>
             <dd className="font-mono text-btc tabular-nums">
-              {m.total_fee_sat != null ? `${m.total_fee_sat.toLocaleString()} sat` : "—"}
+              {m.total_fee_sat != null ? satAmount(m.total_fee_sat) : "—"}
             </dd>
           </div>
           <div>

@@ -1,4 +1,4 @@
-import { sats } from "../lib/format";
+import { satAmount } from "../lib/format";
 import type { Channel } from "../lib/api";
 import { Alert } from "./ui/alert";
 
@@ -22,11 +22,11 @@ export function AnchorReserveWarning({
   return (
     <Alert tone="warn" title="Low on-chain reserve for anchor channels">
       Your {channels.length} channel{channels.length === 1 ? "" : "s"} would need{" "}
-      {sats(required * 1000)} sats on-chain to keep the recommended{" "}
-      {sats(ANCHOR_RESERVE_PER_CHANNEL_SAT * 1000)} sats per channel, but only{" "}
-      {sats(spendableSat * 1000)} sats are spendable. If a channel has to be force-closed,
+      {satAmount(required)} on-chain to keep the recommended{" "}
+      {satAmount(ANCHOR_RESERVE_PER_CHANNEL_SAT)} per channel, but only{" "}
+      {satAmount(spendableSat)} are spendable. If a channel has to be force-closed,
       the node may not be able to raise the closing fee, and your funds stay locked until
-      you add on-chain sats. This does not stop channels from opening or being used.
+      you add on-chain funds. This does not stop channels from opening or being used.
     </Alert>
   );
 }

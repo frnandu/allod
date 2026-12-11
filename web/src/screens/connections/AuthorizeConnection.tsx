@@ -5,7 +5,7 @@ import { Alert } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { api, type AppConn } from "../../lib/api";
-import { dateTime, sats } from "../../lib/format";
+import { dateTime, msatAmount } from "../../lib/format";
 import {
   METHODS,
   NOTIFICATIONS,
@@ -201,7 +201,7 @@ function Confirm({ request }: { request: AuthRequest }) {
             <dd>
               {request.maxAmount == null
                 ? "None"
-                : `${sats(request.maxAmount)} sats${
+                : `${msatAmount(request.maxAmount)}${
                     request.renewalPeriod && request.renewalPeriod !== "never" ? `, renewed ${request.renewalPeriod}` : " in total"
                   }`}
             </dd>

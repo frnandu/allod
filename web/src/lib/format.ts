@@ -1,5 +1,76 @@
 // Amount and time formatting. Amounts are millisatoshis internally (SPEC §6.1).
 
+import { useSyncExternalStore } from "react";
+
+/**
+ * How bitcoin amounts are written (Settings → Display → Bitcoin unit): `sats`
+ * ("21,000 sats") or `bip177` ("₿21,000": BIP 177 calls the smallest unit bitcoin).
+ * Stored on the node; this browser keeps a copy so the first paint is already right.
+ */
+export type BitcoinUnit = "sats" | "bip177";
+
+const UNIT_KEY = "allod.bitcoin_unit";
+let unit: BitcoinUnit = readStoredUnit();
+const unitListeners = new Set<() => void>();
+
+function readStoredUnit(): BitcoinUnit {
+  try {
+    return localStorage.getItem(UNIT_KEY) === "bip177" ? "bip177" : "sats";
+  } catch {
+    return "sats";
+  }
+}
+
+export function bitcoinUnit(): BitcoinUnit {
+  return unit;
+}
+
+export function setBitcoinUnit(next: BitcoinUnit) {
+  if (next === unit) return;
+  unit = next;
+  try {
+    localStorage.setItem(UNIT_KEY, next);
+  } catch {
+    // Private mode: the node's setting still applies once loaded.
+  }
+  unitListeners.forEach((l) => l());
+}
+
+/** The current unit; re-renders when it changes. */
+export function useBitcoinUnit(): BitcoinUnit {
+  return useSyncExternalStore(
+    (l) => {
+      unitListeners.add(l);
+      return () => unitListeners.delete(l);
+    },
+    () => unit,
+  );
+}
+
+/** The unit's name in labels: "Amount (sats)" or "Amount (₿)". */
+export function unitLabel(): string {
+  return unit === "bip177" ? "₿" : "sats";
+}
+
+/** The unit as a word in a sentence: "paid in sats" or "paid in bitcoin". */
+export function unitWord(): string {
+  return unit === "bip177" ? "bitcoin" : "sats";
+}
+
+/** Whole sats with their unit: "21,000 sats" or "₿21,000". */
+export function satAmount(value: number | null | undefined, opts?: { sign?: "+" | "-" | "~" }): string {
+  if (value == null) return "—";
+  const n = Math.floor(value).toLocaleString();
+  const sign = opts?.sign ?? "";
+  return unit === "bip177" ? `${sign}₿${n}` : `${sign}${n} sats`;
+}
+
+/** Millisats as whole sats with their unit: "21,000 sats" or "₿21,000". */
+export function msatAmount(value: number | null | undefined, opts?: { sign?: "+" | "-" | "~" }): string {
+  return value == null ? "—" : satAmount(Math.floor(value / 1000), opts);
+}
+
+/** The bare number of whole sats ("21,000"), for places that write the unit apart. */
 export function sats(msat: number | null | undefined): string {
   if (msat == null) return "—";
   return Math.floor(msat / 1000).toLocaleString();

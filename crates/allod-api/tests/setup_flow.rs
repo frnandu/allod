@@ -468,12 +468,13 @@ async fn fiat_settings_round_trip() {
         .unwrap(),
     );
     let fiat = Arc::new(allod_core::FiatService::new());
-    // No network in tests: preload the source the settings will use.
+    // No network in tests: preload the sources the settings will use.
     fiat.preload(
         allod_core::RateSource::Yadio,
         [("EUR".to_string(), 73000.0), ("ARS".to_string(), 1.3e8)].into(),
     )
     .await;
+    fiat.preload(allod_core::RateSource::Blockchain, [("EUR".to_string(), 75000.0)].into()).await;
     let auth = Arc::new(AuthState::new());
     let app = allod_api::router(AppState {
         version: "test".into(),
@@ -514,7 +515,7 @@ async fn fiat_settings_round_trip() {
     };
     let (_, s) = call(&app, get("/api/settings")).await;
     assert_eq!(s["fiat_currency"], "USD", "USD until the owner picks another");
-    assert_eq!(s["fiat_source"], "yadio");
+    assert_eq!(s["fiat_sources"][2]["host"], "blockchain.info", "{s}");
 
     let (status, list) = call(&app, get("/api/fiat/currencies")).await;
     assert_eq!(status, StatusCode::OK);
@@ -533,8 +534,23 @@ async fn fiat_settings_round_trip() {
     assert_eq!(s["fiat_currency"], "ARS");
     let (_, r) = call(&app, get("/api/fiat/rate")).await;
     assert_eq!(r["btc_price"], 1.3e8);
+    // EUR is quoted by two sources: the price is their average.
+    call(&app, patch(json!({"fiat_currency": "EUR"}))).await;
+    let (_, r) = call(&app, get("/api/fiat/rate")).await;
+    assert_eq!(r["btc_price"], 74000.0);
+    assert_eq!(r["sources"].as_array().unwrap().len(), 2, "{r}");
     let (_, s) = call(&app, patch(json!({"fiat_currency": "none"}))).await;
     assert_eq!(s["fiat_currency"], "none");
+
+    // Bitcoin unit: sats until the owner picks BIP 177; unknown units are refused.
+    assert_eq!(s["bitcoin_unit"], "sats");
+    assert_eq!(call(&app, patch(json!({"bitcoin_unit": "btc"}))).await.0, StatusCode::BAD_REQUEST);
+    let (status, s) = call(&app, patch(json!({"bitcoin_unit": "bip177"}))).await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(s["bitcoin_unit"], "bip177");
+    assert_eq!(s["fiat_currency"], "none", "the unit alone leaves the currency as it was");
+    let (_, s) = call(&app, get("/api/settings")).await;
+    assert_eq!(s["bitcoin_unit"], "bip177");
 }
 
 #[tokio::test]

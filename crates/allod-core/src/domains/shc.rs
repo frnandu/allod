@@ -161,8 +161,8 @@ pub(super) struct Progress {
     /// Most the first payment may cost.
     #[serde(default)]
     max_sats: u64,
-    /// A cap in a fiat currency (e.g. 10 USD), converted to sats at the rate source's
-    /// price when an invoice arrives; it replaces the sats caps.
+    /// A cap in a fiat currency (e.g. 10 USD), converted to sats at the average exchange
+    /// rate when an invoice arrives; it replaces the sats caps.
     #[serde(default)]
     cap: Option<FiatCap>,
     /// The order's `Idempotency-Key`, chosen before it is sent.
@@ -657,7 +657,7 @@ impl DomainService {
         Ok(())
     }
 
-    /// Sats for `cents` of USD at the owner's rate source, when there is one.
+    /// Sats for `cents` of USD at the average exchange rate, when there is one.
     async fn usd_sats(&self, cents: u64) -> Option<u64> {
         let price = self.btc_price("USD").await.ok()?;
         Some((cents as f64 / 100.0 / price * 100_000_000.0).ceil() as u64)

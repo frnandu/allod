@@ -1,5 +1,6 @@
 // API client. Types mirror crates/allod-types and the allod-api routes; from M2 on
 // they are generated from openapi.yaml (SPEC §11.3).
+import type { BitcoinUnit } from "./format";
 import { nip98Header } from "./nip98";
 import { clearSession, getSession, setSession, type Session } from "./session";
 import { forgetSigner, lockLocalKey, type Signer } from "./signer";
@@ -305,21 +306,19 @@ export async function logout() {
   }
 }
 
-export type RateSource = "yadio" | "mempool" | "coingecko";
+export type RateSource = "yadio" | "coingecko" | "blockchain";
 
 export interface Settings {
   fiat_currency: string;
-  fiat_source: RateSource;
-  fiat_source_host: string;
+  /** Every rate source; the price is their average. */
+  fiat_sources: { id: RateSource; name: string; host: string }[];
+  /** How bitcoin amounts are written: "21,000 sats" or "₿21,000" (BIP 177). */
+  bitcoin_unit: BitcoinUnit;
 }
 
-export const RATE_SOURCES: { id: RateSource; name: string; host: string; note: string }[] = [
-  { id: "yadio", name: "Yadio", host: "api.yadio.io", note: "About 145 currencies" },
-  { id: "mempool", name: "mempool.space", host: "mempool.space", note: "7 major currencies" },
-  { id: "coingecko", name: "CoinGecko", host: "api.coingecko.com", note: "About 45 currencies" },
-];
-
-export async function saveSettings(patch: Partial<{ fiat_currency: string; fiat_source: RateSource }>): Promise<Settings> {
+export async function saveSettings(
+  patch: Partial<{ fiat_currency: string; bitcoin_unit: BitcoinUnit }>,
+): Promise<Settings> {
   return parse<Settings>(
     await fetch("/api/settings", {
       method: "PATCH",
@@ -1376,7 +1375,7 @@ export interface ShcQuote {
     plan: { name: string; cpu: number; memory_mb: number; disk_gb: number; region: string; template: string };
     /** One term's price, in cents. */
     price: { amount: number; currency: string };
-    /** The same in sats at the owner's rate source (null without one). */
+    /** The same in sats at the average exchange rate (null without one). */
     total_sats: number | null;
   }[];
   /** USD credit on the account, in cents. */

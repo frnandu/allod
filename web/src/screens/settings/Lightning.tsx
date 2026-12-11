@@ -7,7 +7,7 @@ import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
-import { Field, Tabs } from "../../components/ui/extras";
+import { Field, Switch, Tabs } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import {
   fetcher,
@@ -21,6 +21,7 @@ import { gatewayNotReady, gatewayReady } from "../../lib/gateways";
 import { cn } from "../../lib/utils";
 import { Liquidity } from "./Liquidity";
 import { SettingsGroup } from "./SettingsLayout";
+import { unitWord } from "../../lib/format";
 
 type Tab = "connectivity" | "liquidity";
 
@@ -79,7 +80,7 @@ function NoGateway() {
           </li>
           <li className="flex gap-2">
             <CloudArrowUp size={16} weight="duotone" className="mt-0.5 shrink-0" />
-            <span>or let Allod rent one at LNVPS or Sovereign Hybrid Compute, paid in sats from Main, set up and renewed by itself.</span>
+            <span>or let Allod rent one at LNVPS or Sovereign Hybrid Compute, paid in {unitWord()} from Main, set up and renewed by itself.</span>
           </li>
         </ul>
         <p>The same gateway can also serve your domains over HTTPS.</p>
@@ -133,27 +134,6 @@ function outcome(d: Draft): { tone: Tone; label: string; text: string } {
       `${d.tor ? ", and Tor peers at an onion address" : ""}.` +
       (gateway ? " Your home IP stays hidden." : " Your home IP is public."),
   };
-}
-
-/** An on/off switch (WAI-ARIA `switch`). */
-function Switch({ checked, onChange, disabled, label }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-        checked ? "bg-accent" : "bg-line",
-        disabled && "cursor-not-allowed opacity-50",
-      )}
-    >
-      <span className={cn("inline-block h-5 w-5 rounded-full bg-white shadow transition", checked ? "translate-x-5" : "translate-x-0.5")} />
-    </button>
-  );
 }
 
 function Section({

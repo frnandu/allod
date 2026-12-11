@@ -13,7 +13,7 @@ import { Avatar } from "../../components/Person";
 import { ZapPublication } from "../../components/ZapPublication";
 import { appIdOf, type AccountId } from "../../lib/account";
 import { api, fetcher, type Balances, type Decoded, type PayTarget, type Profile, type Tx } from "../../lib/api";
-import { dateTime, parseSats, sats } from "../../lib/format";
+import { dateTime, msatAmount, parseSats, satAmount, unitLabel } from "../../lib/format";
 import { prepareZap } from "../../lib/zap";
 import { ContactSuggestions, TargetChoice, useContactMatches, usePastedContact } from "./ContactSearch";
 
@@ -106,7 +106,7 @@ export function Send() {
           {ok ? <CheckCircle size={56} weight="duotone" className="mx-auto text-ok" /> : result.state === "PENDING" ? <Spinner size={56} className="mx-auto animate-spin text-warn" /> : <WarningCircle size={56} weight="duotone" className="mx-auto text-danger" />}
           <h1 className="text-2xl font-semibold">{ok ? "Paid" : result.state === "PENDING" ? "Payment in progress" : "Payment failed"}</h1>
           <Amount msat={result.amount_msat} big />
-          {ok && <p className="text-sm text-muted">Fee {Math.ceil(result.fee_msat / 1000)} sats · {dateTime(result.settled_at)}</p>}
+          {ok && <p className="text-sm text-muted">Fee {satAmount(Math.ceil(result.fee_msat / 1000))} · {dateTime(result.settled_at)}</p>}
           {result.state === "PENDING" && <p className="text-sm text-muted">It completes in the background; you will see it in Activity.</p>}
           {result.failure_reason && <Alert tone="danger" title="Reason">{result.failure_reason}</Alert>}
           {zapping && target?.kind === "bolt12" && result.state !== "FAILED" && (
@@ -188,8 +188,8 @@ export function Send() {
               {preview.kind === "onchain" && <Alert tone="info" title="On-chain payment">Use Node → On-chain to send to a Bitcoin address.</Alert>}
               {!preview.amount_msat && preview.kind !== "onchain" && (
                 <Field
-                  label="Amount (sats)"
-                  hint={preview.min_msat != null && preview.max_msat != null ? `Between ${sats(preview.min_msat)} and ${sats(preview.max_msat)} sats.` : undefined}
+                  label={`Amount (${unitLabel()})`}
+                  hint={preview.min_msat != null && preview.max_msat != null ? `Between ${msatAmount(preview.min_msat)} and ${msatAmount(preview.max_msat)}.` : undefined}
                 >
                   <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 5,000" />
                 </Field>
@@ -225,7 +225,7 @@ export function Send() {
                 </Field>
               )}
               {preview.kind !== "onchain" && !preview.self_payment && (
-                <Field label="Maximum routing fee (sats, optional)" hint="Default: 1% of the amount, at least 10 sats.">
+                <Field label={`Maximum routing fee (${unitLabel()}, optional)`} hint={`Default: 1% of the amount, at least ${satAmount(10)}.`}>
                   <Input inputMode="numeric" value={maxFee} onChange={(e) => setMaxFee(e.target.value)} />
                 </Field>
               )}

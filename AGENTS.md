@@ -28,6 +28,17 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   signs with the owner's signer; anonymous zaps use a throwaway key derived from the zap key
   and the zap's random id. Allod publishes anonymous BOLT12 zaps itself; public ones need a
   second signature after payment (Send, or Activity → the payment → Publish zap).
+- **Display**: Settings → Display has tabs Fiat currency, Bitcoin unit and Mode. The unit is
+  `sats` ("21,000 sats") or `bip177` ("₿21,000"), kept on the node as
+  `display.bitcoin_unit` in `config` (`bitcoin_unit` in `/api/settings`) so every browser
+  and push notification (`unit` in the payload) agrees. The web UI writes every amount
+  through `web/src/lib/format.ts` (`satAmount`, `msatAmount`, `unitLabel`, `unitWord`, or
+  `<Amount>`); never append a literal "sats". Mode (system, light, dark) is per browser
+  (`allod.mode` in localStorage, `web/src/lib/mode.ts`); "theme" is kept for colour themes.
+  Fiat rates have no source to pick: the node asks Yadio, CoinGecko and blockchain.info
+  (`allod-core/src/fiat.rs`) and uses the average of those that quote the currency
+  (`GET /api/fiat/rate` lists each one's price); a source that fails is left out for a
+  minute. The currency list is every currency any source offers.
 - **Watch-only export**: Settings → Bitcoin → Watch-only wallet gives the on-chain wallet's
   account key (`[fingerprint/84h/0h/0h]zpub…`, for Dove), its descriptor
   (`wpkh(…/<0;1>/*)#checksum`, for Sparrow) and first receive address, from

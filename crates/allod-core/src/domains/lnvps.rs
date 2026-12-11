@@ -138,7 +138,7 @@ pub(super) struct Progress {
     #[serde(default)]
     email_since: i64,
     /// A cap in a fiat currency (e.g. 10 EUR, VAT and fees included), converted to sats
-    /// at the rate source's price when an invoice arrives; it replaces the sats caps.
+    /// at the average exchange rate when an invoice arrives; it replaces the sats caps.
     #[serde(default)]
     cap: Option<FiatCap>,
     /// `gateway::SCRIPT_VERSION` of the setup script last run on the server (0: before

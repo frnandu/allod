@@ -1,5 +1,5 @@
 import { useAccounts, type AccountId } from "../lib/account";
-import { sats } from "../lib/format";
+import { msatAmount } from "../lib/format";
 
 /** A form select of Main and the open accounts, with their balances. */
 export function AccountSelect({
@@ -23,10 +23,10 @@ export function AccountSelect({
         value={String(value)}
         onChange={(e) => onChange(e.target.value === "main" ? "main" : Number(e.target.value))}
       >
-        <option value="main">Main{mainBalanceMsat != null ? ` · ${sats(mainBalanceMsat)} sats` : ""}</option>
+        <option value="main">Main{mainBalanceMsat != null ? ` · ${msatAmount(mainBalanceMsat)}` : ""}</option>
         {open.map((a) => (
           <option key={a.id} value={a.id}>
-            {a.name} · {sats(a.balance_msat)} sats
+            {a.name} · {msatAmount(a.balance_msat)}
           </option>
         ))}
       </select>

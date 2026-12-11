@@ -2,12 +2,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./index.css";
+import { initMode } from "./lib/mode";
 
-// Follow the system colour scheme.
-const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-const applyTheme = () => document.documentElement.classList.toggle("dark", !!media?.matches);
-applyTheme();
-media?.addEventListener?.("change", applyTheme);
+// Light or dark: the owner's choice in Settings → Display, else the system's.
+initMode();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

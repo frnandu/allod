@@ -11,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/ca
 import { Empty, Field, Modal } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { api, closeAccount, fetcher, type Account, type Balances, type Statement } from "../../lib/api";
-import { ago, dateTime, parseSats, sats } from "../../lib/format";
+import { ago, dateTime, msatAmount, parseSats, sats, unitLabel } from "../../lib/format";
 import { restoreSigner } from "../../lib/signer";
 import { cn } from "../../lib/utils";
 import { SecretLink, SetupTips } from "./shared";
@@ -163,8 +163,8 @@ function StatementCard({ id }: { id: number }) {
               <tr>
                 <th className="px-5 py-2 font-medium">Date</th>
                 <th className="px-2 py-2 font-medium">Description</th>
-                <th className="px-2 py-2 text-right font-medium">Amount</th>
-                <th className="px-5 py-2 text-right font-medium">Balance</th>
+                <th className="px-2 py-2 text-right font-medium">Amount ({unitLabel()})</th>
+                <th className="px-5 py-2 text-right font-medium">Balance ({unitLabel()})</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -232,7 +232,7 @@ function MoveFunds({ account, kind, onClose }: { account: Account; kind: "topup"
   return (
     <Modal open onClose={onClose} title={kind === "topup" ? `Top up ${account.name}` : `Withdraw from ${account.name}`}>
       <div className="space-y-4">
-        <Field label="Amount (sats)" hint={available != null ? `Available: ${sats(available)} sats` : undefined}>
+        <Field label={`Amount (${unitLabel()})`} hint={available != null ? `Available: ${msatAmount(available)}` : undefined}>
           <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus />
         </Field>
         {available != null && available > 0 && (
@@ -359,7 +359,7 @@ function CloseAccount({ account, onClose }: { account: Account; onClose: () => v
       onClose={onClose}
       body={
         funded
-          ? `The account still holds ${sats(account.balance_msat)} sats. They move to Main, and your Nostr signer is asked to confirm. The connection stops working; the history stays.`
+          ? `The account still holds ${msatAmount(account.balance_msat)}. They move to Main, and your Nostr signer is asked to confirm. The connection stops working; the history stays.`
           : "The connection stops working and the account disappears from the list. Its history stays in Activity."
       }
       run={async () => {

@@ -9,6 +9,8 @@ import { _resetProgress } from "./lib/eta";
 import { phraseFromSources } from "./lib/entropy";
 import { clearSession, setSession } from "./lib/session";
 import { versionLabel } from "./screens/settings/SettingsLayout";
+import { bitcoinUnit, setBitcoinUnit } from "./lib/format";
+import { setMode } from "./lib/mode";
 import { lockLocalKey, saveLocalKey } from "./lib/signer";
 
 const sk = generateSecretKey();
@@ -51,6 +53,8 @@ const NODE_CARDS = ["node.allod", "node.lightning", "node.bitcoin"];
 beforeEach(() => {
   clearSession();
   localStorage.clear();
+  setBitcoinUnit("sats");
+  setMode("system");
   for (const id of NODE_CARDS) localStorage.setItem(`allod.card.${id}`, "open");
   window.history.replaceState(null, "", "/");
   window.nostr = {
@@ -676,7 +680,7 @@ describe("fee estimates", () => {
     expect(await screen.findByText("Fee estimates")).toBeTruthy();
     expect(screen.getByText("Mempool & blocks")).toBeTruthy();
     expect(screen.getByText("1,200 tx")).toBeTruthy();
-    expect(screen.getByText("1,000 sat")).toBeTruthy();
+    expect(screen.getByText("1,000 sats")).toBeTruthy();
     // The fee boxes start at the mempool's entry floor.
     expect(await screen.findByText("No priority")).toBeTruthy();
     expect(screen.getByText("High priority")).toBeTruthy();
@@ -1087,7 +1091,7 @@ describe("setup wizard", () => {
       },
       "/api/info": () => info(false),
       "/api/fiat/currencies": () => ({ source: "yadio", host: "api.yadio.io", currencies: ["ARS", "EUR", "USD"] }),
-      "/api/settings": () => ({ fiat_currency: "ARS", fiat_source: "yadio", fiat_source_host: "api.yadio.io" }),
+      "/api/settings": () => ({ fiat_currency: "ARS", fiat_sources: [] }),
       "/api/setup/progress": () => ({
         setup_completed: true,
         mode: "managed",
@@ -1356,36 +1360,136 @@ describe("setup wizard", () => {
 
   it("changes the display currency in Settings (USD by default)", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
-    let saved = "";
+    const patches: unknown[] = [];
+    const sources = [
+      { id: "yadio", name: "Yadio", host: "api.yadio.io" },
+      { id: "coingecko", name: "CoinGecko", host: "api.coingecko.com" },
+      { id: "blockchain", name: "blockchain.info", host: "blockchain.info" },
+    ];
+    let current = { fiat_currency: "USD", fiat_sources: sources, bitcoin_unit: "sats" };
     mockApi({
       "/api/info": () => info(true),
       "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
-      "/api/fiat/currencies": () => ({ source: "yadio", host: "api.yadio.io", currencies: ["ARS", "EUR", "USD"] }),
+      "/api/fiat/currencies": () => ({ currencies: ["ARS", "EUR", "USD"] }),
+      "/api/fiat/rate": () => ({
+        currency: current.fiat_currency,
+        btc_price: 100_000,
+        sources: [
+          { id: "yadio", name: "Yadio", price: 99_000 },
+          { id: "blockchain", name: "blockchain.info", price: 101_000 },
+        ],
+      }),
       "/api/settings": (init) => {
         if (init?.method === "PATCH") {
-          saved = String(init.body);
-          return { fiat_currency: "ARS", fiat_source: "yadio", fiat_source_host: "api.yadio.io" };
+          const patch = JSON.parse(String(init.body)) as Record<string, string>;
+          patches.push(patch);
+          current = { ...current, ...patch };
         }
-        return { fiat_currency: "USD", fiat_source: "yadio", fiat_source_host: "api.yadio.io" };
+        return current;
       },
     });
     renderAt("/settings");
-    expect(await screen.findByRole("heading", { name: "Display currency" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Fiat currency" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Display/ })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
     // The running version sits next to the Settings title.
     expect(await screen.findByText("Allod v0.1.0")).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("option", { name: /US Dollar/ }).getAttribute("aria-selected")).toBe("true"));
-    // The saved currency is stated and listed first, not only highlighted somewhere in the list.
+    // The saved currency is stated with a live conversion, and listed first.
     expect(screen.getByText("US Dollar (USD)")).toBeTruthy();
+    expect(await screen.findByText("≈ $100")).toBeTruthy();
     expect(screen.getAllByRole("option")[0]!.textContent).toMatch(/US Dollar/);
-    // Currencies come from the node (server-side rates), with names from Intl.
-    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "peso" } });
+    // The sources are a quiet note, with each one's price a fold away.
+    expect(screen.getByText(/Rates are the average of Yadio, CoinGecko and blockchain.info/)).toBeTruthy();
+    expect(screen.getByText("Average of 2 sources")).toBeTruthy();
+    const prices = within(screen.getByRole("list", { name: "Each source's price" }));
+    expect(prices.getByText("$99,000")).toBeTruthy();
+    expect(prices.getByText("$100,000")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "CoinGecko" })).toBeNull();
+    // Search narrows the list; a click applies at once, with no Save step.
+    fireEvent.change(screen.getByRole("combobox", { name: "Currency" }), { target: { value: "peso" } });
     const peso = await screen.findByRole("option", { name: /Argentine Peso/ });
     expect(screen.queryByRole("option", { name: /Euro/ })).toBeNull();
     fireEvent.click(peso);
-    fireEvent.click(screen.getByText("Save"));
-    expect(await screen.findByText("Saved.")).toBeTruthy();
-    expect(JSON.parse(saved)).toEqual({ fiat_currency: "ARS", fiat_source: "yadio" });
+    expect(await screen.findByText(/now show their value in Argentine Peso/)).toBeTruthy();
+    expect(patches).toEqual([{ fiat_currency: "ARS" }]);
+
+    // The keyboard picks too: the search box moves through the list, Enter applies.
+    const search = screen.getByRole("combobox", { name: "Currency" });
+    fireEvent.change(search, { target: { value: "eur" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]).toEqual({ fiat_currency: "EUR" });
+
+    // Off hides fiat values and stops fetching rates; on brings the last currency back.
+    fireEvent.click(screen.getByRole("switch", { name: "Show fiat value" }));
+    await waitFor(() => expect(patches[2]).toEqual({ fiat_currency: "none" }));
+    expect(await screen.findByText(/no exchange rates are fetched/)).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Currency" })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Show fiat value" }));
+    await waitFor(() => expect(patches[3]).toEqual({ fiat_currency: "EUR" }));
+  });
+
+  it("writes amounts as ₿ (BIP 177) once chosen in Settings > Display", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let unit = "sats";
+    const patches: unknown[] = [];
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings": (init) => {
+        if (init?.method === "PATCH") {
+          const body = JSON.parse(String(init.body)) as { bitcoin_unit: string };
+          patches.push(body);
+          unit = body.bitcoin_unit;
+        }
+        return { fiat_currency: "none", fiat_sources: [], bitcoin_unit: unit };
+      },
+    });
+    renderAt("/settings?tab=unit");
+    const bip177 = await screen.findByRole("radio", { name: /BIP 177/ });
+    expect(screen.getByRole("radio", { name: /Sats/ }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(bip177);
+    // The screen redraws in the new unit and stays on the same tab.
+    await waitFor(() => expect(screen.getByRole("radio", { name: /BIP 177/ }).getAttribute("aria-checked")).toBe("true"));
+    expect(patches).toEqual([{ bitcoin_unit: "bip177" }]);
+    expect(bitcoinUnit()).toBe("bip177");
+    expect(localStorage.getItem("allod.bitcoin_unit")).toBe("bip177");
+  });
+
+  it("follows the node's bitcoin unit when it loads", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings": () => ({ fiat_currency: "none", fiat_sources: [], bitcoin_unit: "bip177" }),
+    });
+    renderAt("/settings?tab=unit");
+    await waitFor(() => expect(bitcoinUnit()).toBe("bip177"));
+    fireEvent.click(screen.getByRole("tab", { name: "Fiat currency" }));
+    expect(await screen.findByText(/amounts are shown in bitcoin only/)).toBeTruthy();
+  });
+
+  it("switches between system, light and dark mode in Settings > Display", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings": () => ({ fiat_currency: "USD", fiat_sources: [], bitcoin_unit: "sats" }),
+    });
+    renderAt("/settings");
+    fireEvent.click(await screen.findByRole("tab", { name: "Mode" }));
+    expect(screen.getByRole("radio", { name: /System/ }).getAttribute("aria-checked")).toBe("true");
+    // What the browser asks pages for is stated, since a browser theme may not reach pages.
+    expect(screen.getByRole("radio", { name: /Your browser asks for (light|dark) right now/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: /Dark/ }));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(localStorage.getItem("allod.mode")).toBe("dark");
+    fireEvent.click(screen.getByRole("radio", { name: /Light/ }));
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(localStorage.getItem("allod.mode")).toBe("light");
+    fireEvent.click(screen.getByRole("radio", { name: /System/ }));
+    expect(localStorage.getItem("allod.mode")).toBeNull();
   });
 
   it("switches the chain source in Settings > Bitcoin", async () => {
@@ -2048,7 +2152,7 @@ describe("setup wizard", () => {
     mockApi({
       "/api/info": () => info(true),
       "/api/health": () => ({ status: "degraded", db: { ok: true }, ldk_server: { ok: false } }),
-      "/api/settings": () => ({ fiat_currency: "none", fiat_source: "yadio", fiat_source_host: "api.yadio.io" }),
+      "/api/settings": () => ({ fiat_currency: "none", fiat_sources: [] }),
       "/api/setup/progress": () => ({
         setup_completed: true,
         mode: "managed",
@@ -2083,7 +2187,7 @@ describe("setup wizard", () => {
     mockApi({
       "/api/info": () => info(true),
       "/api/health": () => ({ status: "degraded", db: { ok: true }, ldk_server: { ok: false } }),
-      "/api/settings": () => ({ fiat_currency: "none", fiat_source: "yadio", fiat_source_host: "api.yadio.io" }),
+      "/api/settings": () => ({ fiat_currency: "none", fiat_sources: [] }),
       "/api/setup/progress": () => ({
         setup_completed: true,
         mode: "managed",
@@ -2121,7 +2225,7 @@ describe("setup wizard", () => {
     const carol = "cc".repeat(32);
     mockApi({
       "/api/info": () => info(true),
-      "/api/settings": () => ({ fiat_currency: "none", fiat_source: "yadio", fiat_source_host: "api.yadio.io" }),
+      "/api/settings": () => ({ fiat_currency: "none", fiat_sources: [] }),
       "/api/contacts": () => ({ discovering: false, contacts: [
         {
           pubkey: carol,
@@ -2184,7 +2288,7 @@ describe("setup wizard", () => {
     let receipt = "";
     mockApi({
       "/api/info": () => info(true),
-      "/api/settings": () => ({ fiat_currency: "none", fiat_source: "yadio", fiat_source_host: "api.yadio.io" }),
+      "/api/settings": () => ({ fiat_currency: "none", fiat_sources: [] }),
       "/api/contacts": () => ({ discovering: false, contacts: [
         { pubkey: carol, name: "Carol", targets: [{ kind: "bolt12", value: "lno1carol", source: "nip-b1", zappable: true }] },
       ] }),
@@ -3327,7 +3431,7 @@ describe("accounts", () => {
     expect(screen.getByText(/Rent to Bob · bob@example.org/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show older" }));
     expect(await screen.findByText("1 try")).toBeTruthy();
-    expect(screen.getByText("fee 1")).toBeTruthy();
+    expect(screen.getByText("fee 1 sats")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
 
     // Clearing the failed total asks once, then sends nothing: it marks it canceled.

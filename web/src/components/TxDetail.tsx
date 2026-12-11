@@ -1,7 +1,7 @@
 import { nip19 } from "nostr-tools";
 import useSWR from "swr";
 import { fetcher, type Tx } from "../lib/api";
-import { dateTime, sats } from "../lib/format";
+import { dateTime, msatAmount } from "../lib/format";
 import { BOLT12_ZAP_NOTE } from "../lib/zap";
 import { Amount } from "./Amount";
 import { npub, personLabel, useProfile } from "./Person";
@@ -52,7 +52,7 @@ export function TxDetail({ id, onClose }: { id: string | null; onClose: () => vo
             <Row k="Type" v={`${tx.payment_type}${tx.hold ? " (hold)" : ""}${tx.jit ? " (just-in-time)" : ""}${tx.self_payment ? " · internal" : ""}`} />
             <Row k="Zap receipt" v={zapStatus(tx)} />
             <Row k="Zap event" v={tx.zap?.receipt ? nip19.noteEncode(tx.zap.receipt) : null} copy />
-            <Row k="Fee" v={tx.direction === "outgoing" ? `${sats(tx.fee_msat)} sats` : null} />
+            <Row k="Fee" v={tx.direction === "outgoing" ? `${msatAmount(tx.fee_msat)}` : null} />
             <Row k="Created" v={dateTime(tx.created_at)} />
             <Row k="Settled" v={tx.settled_at ? dateTime(tx.settled_at) : null} />
             <Row k="Expires" v={tx.state === "PENDING" && tx.expires_at ? dateTime(tx.expires_at) : null} />
