@@ -194,6 +194,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    lint {
+        // lifecycle 2.9's LiveData check is built for a newer lint than AGP 8.7's and crashes
+        // the release build's lintVital ("Found class KaCallableMemberCall, but interface was
+        // expected"). The app has no LiveData. Drop this once AGP is upgraded.
+        disable += "NullSafeMutableLiveData"
+    }
     buildFeatures {
         compose = true
         buildConfig = true
