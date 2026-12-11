@@ -5,7 +5,7 @@ Each release has a `## <version>` section (the app version, `android/version.pro
 them, and the app shows them in "What's new" after updating. Write for users, newest first.
 The app shows the notes as plain text: short one-line bullets, no headings.
 
-## 0.5.0
+## 0.5.1
 
 - New: Allod for Linux desktop, as a .deb or an AppImage, from the same release
 - Android and desktop now share one codebase (Kotlin Multiplatform)
