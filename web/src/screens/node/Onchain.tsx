@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/ca
 import { Empty, Field, QrBlock } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { api, fetcher, type Balances, type LnPayment, type NodeInfo } from "../../lib/api";
-import { ago, parseSats } from "../../lib/format";
+import { ago, parseSats, sats } from "../../lib/format";
 import { shorten, txUrl } from "../../lib/utils";
 
 export function Onchain() {
@@ -81,14 +81,17 @@ export function Onchain() {
               <div key={p.id} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
                 <div>
                   <p className="text-xs">{p.kind.txid ? <TxLink network={node?.network} txid={p.kind.txid} short /> : <span className="font-mono">{shorten(p.id, 10, 8)}</span>}</p>
-                  <p className="text-xs text-muted">{ago(p.updated_at)}</p>
+                  <p className="text-xs text-muted">
+                    {ago(p.updated_at)}
+                    {p.direction === "outbound" && !!p.fee_msat && ` · includes ${sats(p.fee_msat)} sats fee`}
+                  </p>
                 </div>
                 <div className="flex items-center gap-3">
                   {p.kind.confirmed_height ? <Badge tone="ok">confirmed</Badge> : <Badge tone="warn">unconfirmed</Badge>}
                   {!p.kind.confirmed_height && p.direction === "outbound" && (
                     <Button size="sm" variant="ghost" onClick={async () => { await api.post("/api/onchain/bump-fee", { payment_id: p.id }); void mutate(); }}>Bump fee</Button>
                   )}
-                  <Amount msat={p.amount_msat} sign={p.direction === "inbound" ? "+" : "-"} />
+                  <Amount msat={total(p)} sign={p.direction === "inbound" ? "+" : "-"} />
                 </div>
               </div>
             ))
@@ -99,6 +102,12 @@ export function Onchain() {
       </Card>
     </div>
   );
+}
+
+/** What left or reached the wallet: the node reports a send's amount without its fee. */
+function total(p: LnPayment) {
+  if (p.direction === "inbound" || p.amount_msat == null) return p.amount_msat;
+  return p.amount_msat + (p.fee_msat ?? 0);
 }
 
 /** A transaction id, linked to mempool.space where the network has one. */
