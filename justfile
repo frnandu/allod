@@ -298,7 +298,17 @@ bundle version digests_file="":
 # Android app: unit tests, debug build, release settings (as CI)
 android-check:
     scripts/android-release-check.sh consistency
-    cd android && ./gradlew -q testDebugUnitTest assembleDebug
+    cd android && ./gradlew -q testDebugUnitTest desktopTest assembleDebug
+
+# Run the desktop app (Kotlin Multiplatform, android/app) against its own data folder,
+# e.g. just desktop-run, or just desktop-run 'nostr+walletconnect://...'.
+desktop-run *args:
+    cd android && ./gradlew -q :app:run {{ if args == "" { "" } else { "--args='" + args + "'" } }}
+
+# Build the Linux desktop packages in android/app/build/compose/binaries: a .deb, and an
+# app folder for appimagetool (AppImage).
+desktop-package:
+    cd android && ./gradlew -q :app:packageDeb :app:packageAppImage
 
 # Set the Android app version (android/version.properties) and start its CHANGELOG section,
 # e.g. just android-version 0.4.3. Then commit, tag the commit android-v<version> (or

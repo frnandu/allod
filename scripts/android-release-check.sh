@@ -39,7 +39,7 @@ version_code() {
 
 consistency() {
   local gradle=$root/android/app/build.gradle.kts
-  local updater=$root/android/app/src/main/java/net/allod/wallet/update/Updater.kt
+  local updater=$root/android/app/src/jvmSharedMain/kotlin/net/allod/wallet/update/Updater.kt
   local release_rs=$root/crates/allod-core/src/release.rs
   local rust_key kotlin_key
   rust_key=$(sed -n 's/^ *"\([0-9a-f]\{64\}\)";$/\1/p' "$release_rs" | head -n1)

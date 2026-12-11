@@ -180,7 +180,7 @@ a REST API, and Nostr Wallet Connect. License: MIT.
 | `web/` | React 19 + Vite + Tailwind UI (embedded into the binary); Vitest + Playwright |
 | `images/`, `deploy/` | Dockerfiles/entrypoints and the production Compose bundle + regtest overlay |
 | `allod/`, `umbrel-app-store.yml`, `packaging/startos`, `iso/` | platform packages and appliance images |
-| `android/` | Android NWC wallet (`me.allod`), Kotlin/Compose; published on Nostr (NIP-82, Zapstore) by `scripts/publish-nostr.sh` |
+| `android/` | NWC wallet app (`me.allod`), Kotlin Multiplatform + Compose: Android (published on Nostr, NIP-82/Zapstore, by `scripts/publish-nostr.sh`) and Linux desktop (`just desktop-run`, `just desktop-package`); shared code in `app/src/jvmSharedMain` |
 
 ## First run and sign-in
 

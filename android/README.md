@@ -51,6 +51,34 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 A debug build is the package `me.allod.debug`, labelled "allod debug", so it installs next to a
 release build. Each has its own wallets and settings.
 
+## Desktop (Linux)
+
+The app is Kotlin Multiplatform with Compose Multiplatform: the same code runs as a desktop
+app (JVM; Linux packages for now, macOS and Windows need only their packaging).
+
+```sh
+cd android
+./gradlew :app:run                       # run it (just desktop-run)
+./gradlew :app:run --args='nostr+walletconnect://…'   # open a link, as Android would
+./gradlew :app:packageDeb                # .deb in app/build/compose/binaries/main/deb
+./gradlew :app:packageAppImage           # app folder for appimagetool
+```
+
+Packages are built on the OS and CPU they are for (jpackage), and carry only that platform's
+rust-nostr native library. Settings and the encrypted wallet list live in
+`~/.config/allod` (`$XDG_CONFIG_HOME/allod`, or `ALLOD_DESKTOP_DIR`); `ALLOD_DEBUG=1` prints
+the activity log to stderr.
+
+What differs from Android:
+
+- Secrets are encrypted with AES-256-GCM under a random key in `secret.key` next to them,
+  readable only by the user: it guards against other accounts and stray copies of the
+  settings, not against software running as the user. There is no hardware keystore.
+- No unlock before paying (no system prompt to ask), no push notifications (no UnifiedPush
+  distributor: balances refresh while the app is open), no camera (paste, type, or import a
+  picture of a QR code), and no in-app updates (the package manager updates it).
+- Escape goes back. Share copies to the clipboard.
+
 ## Try push notifications
 
 1. Run an Allod build that has `register_push` (Settings → Notifications lists devices
@@ -74,17 +102,22 @@ ciphertext. No Allod or app developer server is involved.
 
 ## How it works
 
+Source sets (`app/src`): `jvmSharedMain` holds nearly everything and is shared by Android and
+desktop (both JVMs, so it may use JDK APIs); `androidMain` and `desktopMain` hold the platform
+edges behind the `expect` declarations in `Platform.kt`, `ui/PlatformUi.kt`, `ui/Scanner.kt`
+and `update/Updater.kt` (`AppPackage`); `commonMain/composeResources` holds the fonts and icons.
+
 - `Nwc.kt`: NIP-47 requests (kind 23194) and responses (kind 23195), NIP-44 encrypted,
   using the rust-nostr bindings for keys, encryption and relays.
-- `App.kt`: the wallet list (`Wallets`), push (`Push`, the UnifiedPush `PushReceiverService`)
-  and the notification channel.
+- `Wallets.kt`: the wallet list (`Wallets`) and push (`Push`); `AndroidPlatform.kt` has the
+  UnifiedPush `PushReceiverService`, the notification channel, Keystore and unlock prompt.
 - `pay/`: decoders for BOLT11, BOLT12 offers, BIP-321 and LNURL (`Codec.kt`), BIP-353 with
   DNSSEC (`Bip353.kt`), LNURL-pay (`Lnurl.kt`), and `Resolve.kt`, which turns any pasted or
   scanned string into something to pay. `Payer.kt` pays it with the right NWC method.
 - `Fiat.kt`: exchange rates (averaged over three sources), the chosen currency and the unit.
 - `ui/`: Compose screens (Home, Send, Receive, Transactions, Settings) and a small back stack.
 
-Unit tests: `./gradlew testDebugUnitTest` (BOLT 11/12 test vectors, BIP-321, names, LNURL).
+Unit tests: `./gradlew testDebugUnitTest desktopTest` (the shared tests run on both; BOLT 11/12 test vectors, BIP-321, names, LNURL).
 `ALLOD_BIP353_LIVE=1` also resolves a real BIP-353 name over the internet.
 
 ## Safety checks
