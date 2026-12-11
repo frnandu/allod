@@ -170,7 +170,15 @@ a REST API, and Nostr Wallet Connect. License: MIT.
 - Interactive: `allod setup-link` prints a one-time browser link (`#setup=<token>`); the wizard
   connects a signer (becomes the owner), then creates or restores the recovery phrase and hands
   it to ldk-server. `--rotate` invalidates earlier links.
-- Headless: `allod setup --owner <npub|hex> [--restore-file phrase.txt --birthday-height N]`.
+- Headless: `allod setup --owner <npub|hex> [--restore-file phrase.txt --birthday-height N]`;
+  a new phrase can also take `--dice`, `--coins` (throws typed on stdin) or `--entropy-file`.
+- A new phrase never comes from one random number generator alone:
+  `BIP39(SHA-256("allod/seed/v1" ‖ 32 OS bytes ‖ client)[..16])`, where `client` (32 bytes,
+  `client_entropy` in `POST /api/setup`) hashes the browser's own `getRandomValues`, its
+  pointer/touch/key timings and optional dice or coin throws (`allod-keys/src/entropy.rs`,
+  `web/src/lib/entropy.ts`, same test vectors). The response returns the sources
+  (`seed_sources`) once, so the backup screen can check the phrase and print shell commands
+  that recompute it offline.
 - Owner keys are managed on the host: `allod owner add|list|remove`. Removing the last owner is
   refused; this is also the recovery path when a key is lost.
 - After sign-in the browser holds a session token; the web UI never sees the recovery phrase

@@ -344,6 +344,36 @@ async fn generated_phrase_stays_unverified_until_checked() {
 }
 
 #[tokio::test]
+async fn create_mixes_the_browser_entropy_into_the_phrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = app(&dir).await;
+    let owner = Keys::generate();
+    let setup_claim = setup_cookie(&router, &dir).await;
+
+    let bad = json!({"mode": "create", "client_entropy": "abcd"}).to_string();
+    let (status, err) = call(&router, post_setup(&owner, &bad, &setup_claim)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    assert!(!err.to_string().contains("abcd"), "the value is never echoed: {err}");
+
+    let client = "07".repeat(32);
+    let body = json!({"mode": "create", "client_entropy": client}).to_string();
+    let (status, created) = call(&router, post_setup(&owner, &body, &setup_claim)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let phrase = created["recovery_phrase"].as_str().unwrap();
+    assert_eq!(created["seed_sources"]["client"], client);
+    let mut os = [0u8; 32];
+    hex::decode_to_slice(created["seed_sources"]["os"].as_str().unwrap(), &mut os).unwrap();
+    let expected = allod_keys::RecoveryPhrase::from_sources(&os, Some(&[7u8; 32])).unwrap();
+    assert_eq!(expected.expose_words().as_str(), phrase);
+
+    // A retry returns the stored phrase without sources.
+    let (status, retried) = call(&router, post_setup(&owner, &body, &setup_claim)).await;
+    assert_eq!(status, StatusCode::CREATED, "{retried}");
+    assert_eq!(retried["recovery_phrase"], phrase);
+    assert!(retried.get("seed_sources").is_none());
+}
+
+#[tokio::test]
 async fn setup_requires_a_valid_signature_and_body() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(&dir).await;

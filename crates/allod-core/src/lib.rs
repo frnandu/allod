@@ -27,6 +27,6 @@ pub use push::{PushError, PushService};
 pub use wallet::{Allocation, ChannelFunding, Wallet, WalletConfig, WalletError, WalletEvent};
 
 pub use setup::{
-    BitcoindRpc, ProvisionState, SetupConfig, SetupError, SetupOutcome, SetupProgress,
+    BitcoindRpc, ProvisionState, SeedSources, SetupConfig, SetupError, SetupOutcome, SetupProgress,
     SetupRequest, SetupService,
 };

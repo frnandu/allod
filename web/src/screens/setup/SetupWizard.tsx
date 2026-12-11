@@ -22,6 +22,7 @@ import { Alert } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { Input, Label, Textarea } from "../../components/ui/input";
+import { CopyButton, Disclosure, Tabs } from "../../components/ui/extras";
 import {
   fetcher,
   runSetup,
@@ -32,7 +33,22 @@ import {
   type FastSyncInfo,
   type FastSyncStatus,
   type SetupProgress,
+  type SetupSeedSources,
 } from "../../lib/api";
+import {
+  canonicalThrows,
+  clientEntropy,
+  gatherContribution,
+  needed,
+  parseThrows,
+  phraseFromSources,
+  startTimingCollection,
+  throwBits,
+  throwsWarning,
+  timingEvents,
+  type Contribution,
+  type ThrowKind,
+} from "../../lib/entropy";
 import { api } from "../../lib/api";
 import { useNow } from "../../lib/useNow";
 import { etaSeconds, formatAgo, formatEta, recordProgress, useProgressSamples } from "../../lib/eta";
@@ -85,13 +101,18 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
   const [signer, setSigner] = useState<Signer | null>(null);
   const [pubkey, setPubkey] = useState("");
   const [phrase, setPhrase] = useState<string | null>(null);
+  // How the phrase was made, for the owner to check; dropped with the phrase.
+  const [origin, setOrigin] = useState<PhraseOrigin | null>(null);
   const managed = info.deployment.mode === "managed";
+  // Pointer, touch and key timings from the first screen on go into a new phrase.
+  useEffect(() => startTimingCollection(), []);
   // Archipelago provides the signer: use it unless it fails and the owner picks another.
   const [platformSigner, setPlatformSigner] = useState(() => archipelago && hasArchipelagoSigner());
   // The recovery phrase is hidden either way; the initial-sync question must not depend
   // on whether the owner checked the backup or skipped the check.
   const afterBackup = () => {
     setPhrase(null);
+    setOrigin(null);
     setStep("sync");
   };
 
@@ -173,10 +194,11 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
             managed={managed}
             archipelagoSigner={signer?.kind === "archipelago"}
             onBack={platformSigner ? undefined : () => setStep("signer")}
-            onSubmit={async (body) => {
+            onSubmit={async (body, contribution) => {
               const res = await runSetup(signer!, body);
               if (res.recovery_phrase) {
                 setPhrase(res.recovery_phrase);
+                setOrigin(res.seed_sources && contribution ? { sources: res.seed_sources, contribution } : null);
                 setStep("backup");
               } else {
                 setStep("sync");
@@ -189,7 +211,7 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
     case "backup":
       return (
         <Shell step={step}>
-          <BackupStep phrase={phrase!} onNext={() => setStep("confirm")} />
+          <BackupStep phrase={phrase!} origin={origin} onNext={() => setStep("confirm")} />
         </Shell>
       );
 
@@ -278,9 +300,12 @@ function PhraseStep({
   managed: boolean;
   archipelagoSigner: boolean;
   onBack?: () => void;
-  onSubmit: (body: SetupBody) => Promise<void>;
+  onSubmit: (body: SetupBody, contribution?: Contribution) => Promise<void>;
 }) {
   const [choice, setChoice] = useState<"create" | "restore">("create");
+  const [throwKind, setThrowKind] = useState<ThrowKind>("d6");
+  const [throwInput, setThrowInput] = useState("");
+  const throws = parseThrows(throwKind, throwInput);
   const [words, setWords] = useState("");
   const [birthday, setBirthday] = useState("");
   const [ldk, setLdk] = useState({ address: "", cert: "", macaroon: "" });
@@ -293,10 +318,14 @@ function PhraseStep({
     setBusy(true);
     try {
       let body: SetupBody;
+      // A new phrase mixes the server's randomness with this browser's (allod-keys entropy.rs).
+      const contribution =
+        choice === "create" ? gatherContribution(canonicalThrows(throwKind, throws.values)) : undefined;
+      const client_entropy = contribution && clientEntropy(contribution);
       if (managed) {
         body =
           choice === "create"
-            ? { mode: "create" }
+            ? { mode: "create", client_entropy }
             : {
                 mode: "restore",
                 recovery_phrase: words.trim(),
@@ -308,10 +337,10 @@ function PhraseStep({
           ldk_server_address: ldk.address.trim(),
           ldk_server_tls_cert_pem: ldk.cert,
           ldk_server_macaroon_hex: ldk.macaroon.trim(),
-          ...(choice === "restore" ? { recovery_phrase: words.trim() } : {}),
+          ...(choice === "restore" ? { recovery_phrase: words.trim() } : { client_entropy }),
         };
       }
-      await onSubmit(body);
+      await onSubmit(body, contribution);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -320,6 +349,7 @@ function PhraseStep({
   }
 
   const restoreValid = choice === "create" || wordCount === 12 || wordCount === 24;
+  const throwsValid = choice !== "create" || !throws.error;
   const ldkValid = managed || (ldk.address && ldk.cert && ldk.macaroon);
 
   return (
@@ -357,6 +387,20 @@ function PhraseStep({
           </button>
         ))}
       </div>
+
+      {choice === "create" && (
+        <ThrowsInput
+          kind={throwKind}
+          onKind={(k) => {
+            setThrowKind(k);
+            setThrowInput("");
+          }}
+          input={throwInput}
+          onInput={setThrowInput}
+          values={throws.values}
+          error={throws.error}
+        />
+      )}
 
       {choice === "restore" && (
         <div className="space-y-3">
@@ -420,7 +464,7 @@ function PhraseStep({
             <ArrowLeft size={16} /> Back
           </Button>
         )}
-        <Button className="flex-1" size="lg" disabled={busy || !restoreValid || !ldkValid} onClick={() => void submit()}>
+        <Button className="flex-1" size="lg" disabled={busy || !restoreValid || !ldkValid || !throwsValid} onClick={() => void submit()}>
           {busy ? <Spinner size={18} className="animate-spin" /> : null}
           {choice === "create" ? "Create my node" : "Restore my node"}
         </Button>
@@ -430,7 +474,152 @@ function PhraseStep({
   );
 }
 
-export function BackupStep({ phrase, onNext }: { phrase: string; onNext: () => void }) {
+/** Optional dice or coin throws mixed into a new phrase, with a meter toward 128 bits. */
+function ThrowsInput({
+  kind,
+  onKind,
+  input,
+  onInput,
+  values,
+  error,
+}: {
+  kind: ThrowKind;
+  onKind: (k: ThrowKind) => void;
+  input: string;
+  onInput: (v: string) => void;
+  values: string;
+  error?: string;
+}) {
+  const goal = needed(kind);
+  const bits = throwBits(kind, values);
+  const warning = throwsWarning(kind, values);
+  return (
+    <Disclosure label="Add your own randomness (optional)">
+      <p className="text-muted">
+        Your phrase already mixes this machine&apos;s randomness with your browser&apos;s and the timing of your mouse, touch
+        and keys ({timingEvents()} moves so far), so a flaw in one random number generator cannot weaken it. Real dice
+        or coins add a source that does not depend on any software.
+      </p>
+      <Tabs
+        tabs={[
+          { id: "d6", label: "Dice" },
+          { id: "coin", label: "Coins" },
+        ]}
+        value={kind}
+        onChange={onKind}
+      />
+      <div className="space-y-1">
+        <Label htmlFor="throws">
+          {kind === "d6" ? `Throw a die ${goal} times and type each face (1–6)` : `Flip a coin ${goal} times and type H or T`}
+        </Label>
+        <Textarea
+          id="throws"
+          value={input}
+          onChange={(e) => onInput(e.target.value)}
+          placeholder={kind === "d6" ? "3 6 1 4 …" : "H T T H …"}
+          autoComplete="off"
+          spellCheck={false}
+          className="font-mono"
+        />
+        <div
+          className="h-1.5 overflow-hidden rounded-full bg-surface-2"
+          role="progressbar"
+          aria-label="Randomness from throws"
+          aria-valuemin={0}
+          aria-valuemax={128}
+          aria-valuenow={Math.min(128, Math.floor(bits))}
+        >
+          <div className="h-full bg-accent transition-all" style={{ width: `${Math.min(100, (bits / 128) * 100)}%` }} />
+        </div>
+        <p className="text-xs text-muted">
+          {values.length} of {goal} throws · {Math.min(128, Math.floor(bits))} of 128 bits
+          {values.length > 0 && values.length < goal ? " · fewer throws still help, but count for less" : ""}
+        </p>
+      </div>
+      {error && <Alert tone="danger" title="Not a throw">{error}</Alert>}
+      {!error && warning && (
+        <Alert tone="warn" title="These throws do not look random">
+          {warning} Throw for real rather than typing a pattern. The phrase stays safe either way: your throws are only
+          added to the other sources.
+        </Alert>
+      )}
+    </Disclosure>
+  );
+}
+
+/** The sources of a phrase generated in this setup. */
+export interface PhraseOrigin {
+  sources: SetupSeedSources;
+  contribution: Contribution;
+}
+
+/** Shows how the phrase was made and checks it here; the commands repeat it offline. */
+function PhraseOriginCheck({ phrase, origin }: { phrase: string; origin: PhraseOrigin }) {
+  const [matches, setMatches] = useState<boolean | null>(null);
+  const { contribution: c, sources } = origin;
+  const client = clientEntropy(c);
+  useEffect(() => {
+    let live = true;
+    void phraseFromSources(sources).then(
+      (p) => live && setMatches(p === phrase && sources.client === client),
+      () => live && setMatches(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, [phrase, sources, client]);
+  const throwsCmd = c.throws ? `; printf '%s' '${c.throws}'` : "";
+  const clientCmd = `(printf 'allod/seed-client/v1'; echo ${c.random}${c.timings} | xxd -r -p${throwsCmd}) | sha256sum`;
+  const seedCmd = `(printf 'allod/seed/v1'; echo ${sources.os}${sources.client ?? ""} | xxd -r -p) | sha256sum`;
+  return (
+    <Disclosure label="How this phrase was made">
+      <p className="text-muted">
+        The node hashed 32 random bytes of its own with 32 bytes from this browser. The browser&apos;s bytes hash its own
+        random bytes, your input timings{c.throws ? " and your throws" : ""}. The first 32 hex digits of the second
+        hash are the phrase&apos;s BIP39 entropy.
+      </p>
+      {matches === true && (
+        <Alert tone="info" title="Checked">
+          The phrase matches these inputs{c.throws ? ", your throws included" : ""}.
+        </Alert>
+      )}
+      {matches === false && (
+        <Alert tone="danger" title="The phrase does not match">
+          The node did not use the randomness this browser sent. Do not fund this node; ask for help.
+        </Alert>
+      )}
+      <Alert tone="warn" title="As secret as the phrase">
+        These values rebuild your phrase. Check them on an offline computer and never share them.
+      </Alert>
+      {(
+        [
+          ["Browser bytes", clientCmd],
+          ["Phrase entropy", seedCmd],
+        ] as const
+      ).map(([label, cmd]) => (
+        <div key={label} className="space-y-1">
+          <div className="flex items-center justify-between text-xs font-medium">
+            {label}
+            <CopyButton value={cmd} />
+          </div>
+          <pre className="overflow-x-auto rounded-lg border border-line bg-surface-2 p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
+            {cmd}
+          </pre>
+        </div>
+      ))}
+    </Disclosure>
+  );
+}
+
+export function BackupStep({
+  phrase,
+  origin,
+  onNext,
+}: {
+  phrase: string;
+  origin?: PhraseOrigin | null;
+  onNext: () => void;
+}) {
   const [visible, setVisible] = useState(false);
   const [saved, setSaved] = useState(false);
   const words = phrase.split(/\s+/);
@@ -461,6 +650,7 @@ export function BackupStep({ phrase, onNext }: { phrase: string; onNext: () => v
           <EyeSlash size={16} /> Hide
         </Button>
       )}
+      {visible && origin && <PhraseOriginCheck phrase={phrase} origin={origin} />}
       <label className="flex items-start gap-3 text-sm">
         <input type="checkbox" className="mt-1 accent-[var(--v-accent)]" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
         I wrote the words down and stored them somewhere safe.

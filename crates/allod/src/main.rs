@@ -33,6 +33,16 @@ enum Command {
         /// With --restore-file: block height of the wallet's first transaction.
         #[arg(long)]
         birthday_height: Option<u32>,
+        /// New phrase: also mix in six-sided dice throws typed on stdin (50 for 128 bits).
+        #[arg(long, conflicts_with_all = ["restore_file", "coins"])]
+        dice: bool,
+        /// New phrase: also mix in coin throws (H/T) typed on stdin (128 for 128 bits).
+        #[arg(long, conflicts_with = "restore_file")]
+        coins: bool,
+        /// New phrase: also mix in this file (for example bytes from another machine's
+        /// random number generator); its SHA-256 is the client's random part.
+        #[arg(long, conflicts_with = "restore_file")]
+        entropy_file: Option<std::path::PathBuf>,
         /// Standalone mode: ldk-server TLS certificate (PEM) file.
         #[arg(long)]
         ldk_cert: Option<std::path::PathBuf>,
@@ -133,13 +143,32 @@ fn main() -> Result<()> {
             init_tracing(&config);
             runtime.block_on(serve(config))
         }
-        Command::Setup { owner, restore_file, birthday_height, ldk_cert, ldk_macaroon, config } => {
+        Command::Setup {
+            owner,
+            restore_file,
+            birthday_height,
+            dice,
+            coins,
+            entropy_file,
+            ldk_cert,
+            ldk_macaroon,
+            config,
+        } => {
             let config = Config::load(*config)?;
+            let throws = if dice {
+                Some(allod_keys::entropy::ThrowKind::D6)
+            } else if coins {
+                Some(allod_keys::entropy::ThrowKind::Coin)
+            } else {
+                None
+            };
+            let client_entropy = cli_client_entropy(throws, entropy_file.as_deref())?;
             runtime.block_on(setup_cli(
                 config,
                 owner,
                 restore_file,
                 birthday_height,
+                client_entropy,
                 ldk_cert,
                 ldk_macaroon,
             ))
@@ -768,11 +797,77 @@ fn spawn_provisioning(setup: std::sync::Arc<allod_core::SetupService>) {
     });
 }
 
+/// Reads the owner's dice or coin throws from stdin and the optional entropy file into
+/// the client bytes mixed into a new phrase (`allod_keys::entropy`).
+fn cli_client_entropy(
+    throws: Option<allod_keys::entropy::ThrowKind>,
+    entropy_file: Option<&std::path::Path>,
+) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>> {
+    use allod_keys::entropy::{client_entropy, ThrowKind, Throws};
+    use sha2::{Digest, Sha256};
+    use std::io::BufRead;
+    if throws.is_none() && entropy_file.is_none() {
+        return Ok(None);
+    }
+    let mut random = zeroize::Zeroizing::new([0u8; 32]);
+    if let Some(path) = entropy_file {
+        let bytes = zeroize::Zeroizing::new(
+            std::fs::read(path).with_context(|| format!("read {}", path.display()))?,
+        );
+        anyhow::ensure!(!bytes.is_empty(), "{} is empty", path.display());
+        random.copy_from_slice(&Sha256::digest(&bytes[..]));
+    }
+    let mut canonical = zeroize::Zeroizing::new(String::new());
+    if let Some(kind) = throws {
+        let needed = kind.needed();
+        let what = match kind {
+            ThrowKind::D6 => {
+                format!("Throw a six-sided die {needed} times and type each face (1-6)")
+            }
+            ThrowKind::Coin => format!("Flip a coin {needed} times and type H or T for each"),
+        };
+        eprintln!("{what}, in any spacing. An empty line ends.");
+        let mut input = zeroize::Zeroizing::new(String::new());
+        let mut parsed = Throws::parse(kind, "")?;
+        for line in std::io::stdin().lock().lines() {
+            let line = zeroize::Zeroizing::new(line.context("read throws")?);
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Err(e) = Throws::parse(kind, &line) {
+                eprintln!("{e}; that line was ignored, type it again");
+                continue;
+            }
+            input.push_str(&line);
+            input.push(' ');
+            parsed = Throws::parse(kind, &input)?;
+            eprintln!("{} of {needed} ({:.0} bits)", parsed.len(), parsed.bits());
+            if parsed.len() >= needed {
+                break;
+            }
+        }
+        anyhow::ensure!(
+            parsed.len() >= needed,
+            "{} throws given; {needed} are needed for 128 bits",
+            parsed.len()
+        );
+        if let Some(warning) = parsed.warning() {
+            eprintln!(
+                "warning: {warning}. Throw for real; the server's own randomness still \
+                 keeps the phrase safe."
+            );
+        }
+        canonical = parsed.canonical();
+    }
+    Ok(Some(client_entropy(&random, &[0u8; 32], &canonical)))
+}
+
 async fn setup_cli(
     config: Config,
     owner: String,
     restore_file: Option<std::path::PathBuf>,
     birthday_height: Option<u32>,
+    client_entropy: Option<zeroize::Zeroizing<[u8; 32]>>,
     ldk_cert: Option<std::path::PathBuf>,
     ldk_macaroon: Option<std::path::PathBuf>,
 ) -> Result<()> {
@@ -816,7 +911,7 @@ async fn setup_cli(
             }
         }
     };
-    let outcome = setup.run(req, &owner, unix_now()).await?;
+    let outcome = setup.run_with_entropy(req, client_entropy, &owner, unix_now()).await?;
     println!("setup complete; owner {owner}");
     if let Some(words) = outcome.generated_phrase {
         println!(
