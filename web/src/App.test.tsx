@@ -436,12 +436,16 @@ describe("gate", () => {
       "/api/node": () => ({ pubkey: "02ab".repeat(16), network: "signet", block_height: 1, version: "v", listening_addresses: [], announcement_addresses: [], node_uris: [], capabilities: {} }),
       "/api/onchain/transactions": () => [
         { id: "p1", direction: "inbound", status: "succeeded", amount_msat: 1_000_000, updated_at: 0, kind: { type: "onchain", txid, confirmed_height: 5 } },
+        { id: "p2", direction: "outbound", status: "succeeded", amount_msat: 2_000_000, fee_msat: 150_000, updated_at: 0, kind: { type: "onchain", txid: "ab".repeat(32), confirmed_height: 5 } },
       ],
     });
     renderAt("/node/onchain");
     const link = await screen.findByRole("link", { name: /f0f0f0/ });
     expect(link.getAttribute("href")).toBe(`https://mempool.space/signet/tx/${txid}`);
     expect(link.getAttribute("title")).toBe(txid);
+    // A send's total includes its fee.
+    expect(screen.getByText(`-${(2150).toLocaleString()}`, { exact: false })).toBeTruthy();
+    expect(screen.getByText(/includes 150 sats fee/)).toBeTruthy();
   });
 
   it("shows the node once signed in", async () => {
