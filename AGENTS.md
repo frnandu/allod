@@ -183,6 +183,13 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   refused; this is also the recovery path when a key is lost.
 - After sign-in the browser holds a session token; the web UI never sees the recovery phrase
   again except on the Backup screen.
+- The setup wizard's and Backup screen's phrase step can also show the phrase as a SeedQR
+  (Standard or Compact, plus a grid to copy by hand), behind its own button and hidden again
+  when the page is hidden. It is drawn in the browser (`web/src/lib/seedqr.ts`) with plain
+  square black modules: quirc, the decoder in Krux, Jade and Goldfish, misreads rounded
+  finders and dot modules. Next to it: the master fingerprint and the on-chain wallet's
+  BIP84 path (`m/84'/0'/0'`, `1'` off mainnet, no passphrase), which is how ldk-node derives
+  its BDK wallet from the same phrase.
 
 ## Run it
 

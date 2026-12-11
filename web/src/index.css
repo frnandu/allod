@@ -126,3 +126,33 @@ h1, h2, h3 {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
 }
+
+/* SeedQR reveal: modules rise in as a diagonal wave, then one scan line sweeps the code. */
+@keyframes seedqr-in {
+  from { opacity: 0; transform: scale(0.2); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes seedqr-scan {
+  0% { transform: translateY(-100%); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(var(--seedqr-travel, 18rem)); opacity: 0; }
+}
+.seedqr-module {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: seedqr-in 480ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.seedqr-scan {
+  background: linear-gradient(to bottom, transparent, color-mix(in oklab, #2dd4bf 45%, transparent) 85%, #2dd4bf);
+  animation: seedqr-scan 1.3s 250ms cubic-bezier(0.5, 0, 0.3, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .seedqr-module,
+  .seedqr-scan {
+    animation: none;
+  }
+  .seedqr-scan {
+    display: none;
+  }
+}

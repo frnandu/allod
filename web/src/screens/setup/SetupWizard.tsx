@@ -17,6 +17,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import { Brand } from "../../components/Brand";
 import { feeEstimateSummary, useFeeEstimates } from "../../components/FeeEstimates";
+import { SeedQrPanel } from "../../components/SeedQr";
 import { SignerConnect } from "../../components/SignerConnect";
 import { Alert } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
@@ -651,6 +652,7 @@ export function BackupStep({
         </Button>
       )}
       {visible && origin && <PhraseOriginCheck phrase={phrase} origin={origin} />}
+      <SeedQrPanel phrase={phrase} />
       <label className="flex items-start gap-3 text-sm">
         <input type="checkbox" className="mt-1 accent-[var(--v-accent)]" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
         I wrote the words down and stored them somewhere safe.
