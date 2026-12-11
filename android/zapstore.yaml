@@ -3,7 +3,7 @@
 # scripts/publish-app.sh (ngit), with the notes from android/CHANGELOG.md: do not run
 # `zsp publish`, it would publish whatever APK the local build left behind.
 #
-# Keep name, summary, description, icon, website and license in step with the
+# Keep name, summary, description, icon, images, website and license in step with the
 # `ngit release app init` call in scripts/publish-app.sh and android/app-description.md.
 repository: https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
 
@@ -29,6 +29,13 @@ description: |
 
   Open source (MIT): https://allod.me
 icon: https://allod.me/icon-512.png
+# Screenshots on Blossom (status and navigation bars cropped), in listing order.
+images:
+  - https://blossom.ditto.pub/a2f0c412818ddd3bef68be3ddd8d499d3e653657ec2688bc637f001d3eead7b8.png # home
+  - https://blossom.ditto.pub/7f3175f57ec470648988bbb4000026c46acbf584dc200e5c8fd4f92dfae45f05.png # receive
+  - https://blossom.ditto.pub/56b73ee7c537f42456bcbf525e70340b3bb2d483e03d7f8cfe42a1cbad7ee911.png # transactions
+  - https://blossom.ditto.pub/d46484a1d741a8f008ecaf93ec1fb3909330afe1e2e613c5cb512e52402cb051.png # connect an app (NWC-08)
+  - https://blossom.ditto.pub/f4185847178c5edc31c88d3eae23378e9888e3175a4e4f6f5a3d421ba4712c6d.png # settings
 website: https://allod.me
 license: MIT
 tags: [bitcoin, lightning, wallet, nostr, nwc]

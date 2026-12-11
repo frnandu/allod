@@ -38,6 +38,14 @@ SIGNER=${ALLOD_NOSTR_SIGNER:-allod}
 RELAYS=(wss://relay.ditto.pub wss://relay.primal.net)
 APP=me.allod
 ICON=https://allod.me/icon-512.png
+# Screenshots for Zapstore, same as images in android/zapstore.yaml.
+IMAGES=(
+  https://blossom.ditto.pub/a2f0c412818ddd3bef68be3ddd8d499d3e653657ec2688bc637f001d3eead7b8.png
+  https://blossom.ditto.pub/7f3175f57ec470648988bbb4000026c46acbf584dc200e5c8fd4f92dfae45f05.png
+  https://blossom.ditto.pub/56b73ee7c537f42456bcbf525e70340b3bb2d483e03d7f8cfe42a1cbad7ee911.png
+  https://blossom.ditto.pub/d46484a1d741a8f008ecaf93ec1fb3909330afe1e2e613c5cb512e52402cb051.png
+  https://blossom.ditto.pub/f4185847178c5edc31c88d3eae23378e9888e3175a4e4f6f5a3d421ba4712c6d.png
+)
 # Where Zapstore reads the app's source; same as repository in android/zapstore.yaml.
 REPOSITORY=https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
 die() { echo "error: $*" >&2; exit 1; }
@@ -154,10 +162,11 @@ git push "$nostr_remote" "refs/tags/$ref:refs/tags/$ref" </dev/null
 
 if [ "$app_new" = 1 ]; then
   step "Creating the NIP-82 app $APP"
+  image_args=(); for i in "${IMAGES[@]}"; do image_args+=(--image "$i"); done
   ngit --signer "$SIGNER" release app init --id "$APP" --name Allod \
     --summary "Lightning wallet for your Allod node, over Nostr Wallet Connect" \
     --description-file "$work/src/android/app-description.md" \
-    --icon "$ICON" --website https://allod.me --license MIT \
+    --icon "$ICON" "${image_args[@]}" --website https://allod.me --license MIT \
     --repository "$REPOSITORY" \
     "${platform_args[@]}" --zapstore-relay "${relay_args[@]}" </dev/null
 fi
