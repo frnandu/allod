@@ -235,10 +235,8 @@ async fn publish_with(relays: &[String], event: &Event, allow_private: bool) -> 
     }
     client.connect().await;
     let _ = client.try_connect().timeout(Duration::from_secs(5)).await;
-    let ok =
-        client.send_event(event).to(relays.to_vec()).await.is_ok_and(|o| !o.success.is_empty());
-    client.disconnect().await;
-    ok
+    // Returns once one relay took it; the client disconnects after the slower ones.
+    crate::publish::send_first_ok_then_disconnect(&client, relays, event).await
 }
 
 /// Publishes the zap receipts of addresses paid by another wallet (allod-core watches

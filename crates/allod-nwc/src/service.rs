@@ -20,6 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::{nwc_error_from_app, Code, NwcError};
 use crate::handlers;
+use crate::publish::send_first_ok;
 
 const MAX_INGRESS: usize = 64;
 const MAX_INGRESS_PER_APP: usize = 8;
@@ -45,6 +46,8 @@ const RELAY_REPORT_INTERVAL: Duration = Duration::from_secs(15);
 /// or e tag"). strfry relays accept at most 200 filters per REQ by default.
 const SUBSCRIPTION_CHUNK: usize = 100;
 const INFO_REPUBLISH: Duration = Duration::from_secs(24 * 3600);
+/// Info events published at once during a refresh.
+const INFO_PUBLISH_CONCURRENCY: usize = 8;
 /// Replay window plus cleanup slack. Hard quotas remain final storage bound.
 const REQUEST_LOG_SECS: i64 = 8 * 3600;
 const REQUEST_LOG_KEEP_PER_APP: i64 = 50;
@@ -254,56 +257,70 @@ impl NwcService {
                 tokio::time::sleep(RELAY_REPORT_INTERVAL).await;
             }
         });
+        // Relay and connection upkeep runs apart from the request loop: publishing info
+        // events waits on relays, and a slow or dead relay must not keep requests unread.
+        let mut notifications = self.client.notifications();
+        let refresher = self.clone();
+        tokio::spawn(async move { refresher.refresh_worker().await });
         let me = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = me.refresh().await {
-                tracing::warn!(error = %e, "NWC: initial refresh failed");
-            }
-            let mut changes = me.apps.watch();
-            let mut notifications = me.client.notifications();
-            let mut republish = tokio::time::interval(INFO_REPUBLISH);
-            republish.tick().await;
             loop {
-                tokio::select! {
-                    n = notifications.next() => match n {
-                        Some(ClientNotification::Event { event, .. }) => {
-                            if event.kind == Kind::WalletConnectRequest {
-                                if let Some(permit) = me.try_admit_ingress(&event) {
-                                    let me = me.clone();
-                                    tokio::spawn(async move { me.handle_event_admitted(*event, permit).await });
-                                }
+                match notifications.next().await {
+                    Some(ClientNotification::Event { event, .. }) => {
+                        if event.kind == Kind::WalletConnectRequest {
+                            if let Some(permit) = me.try_admit_ingress(&event) {
+                                let me = me.clone();
+                                tokio::spawn(async move {
+                                    me.handle_event_admitted(*event, permit).await
+                                });
                             }
                         }
-                        // A relay that refuses the subscription never delivers requests:
-                        // make that visible instead of silently losing the relay.
-                        Some(ClientNotification::Message { relay_url, message }) => {
-                            if let RelayMessage::Closed { subscription_id, message } = *message {
-                                if subscription_id.as_str().starts_with("allod-nwc-") {
-                                    tracing::warn!(relay = %relay_url, reason = %message, "NWC: relay closed the subscription");
-                                }
+                    }
+                    // A relay that refuses the subscription never delivers requests:
+                    // make that visible instead of silently losing the relay.
+                    Some(ClientNotification::Message { relay_url, message }) => {
+                        if let RelayMessage::Closed { subscription_id, message } = *message {
+                            if subscription_id.as_str().starts_with("allod-nwc-") {
+                                tracing::warn!(relay = %relay_url, reason = %message, "NWC: relay closed the subscription");
                             }
                         }
-                        Some(ClientNotification::Shutdown) | None => break,
-                    },
-                    r = changes.changed() => {
-                        if r.is_err() { break; }
-                        // Debounce bursts of changes (SPEC §8.1).
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        changes.borrow_and_update();
-                        if let Err(e) = me.refresh().await {
-                            tracing::warn!(error = %e, "NWC: refresh failed");
-                        }
                     }
-                    _ = republish.tick() => {
-                        me.published_info.lock().unwrap_or_else(|p| p.into_inner()).clear();
-                        if let Err(e) = me.refresh().await {
-                            tracing::warn!(error = %e, "NWC: republish failed");
-                        }
-                    }
+                    Some(ClientNotification::Shutdown) | None => break,
                 }
             }
             tracing::info!("NWC service stopped");
         });
+    }
+
+    /// Refreshes relays, subscriptions and info events at start, after connection changes
+    /// and once a day. One refresh at a time; changes made during one trigger the next.
+    async fn refresh_worker(self: Arc<Self>) {
+        let mut changes = self.apps.watch();
+        changes.borrow_and_update();
+        if let Err(e) = self.refresh().await {
+            tracing::warn!(error = %e, "NWC: initial refresh failed");
+        }
+        let mut republish = tokio::time::interval(INFO_REPUBLISH);
+        republish.tick().await;
+        loop {
+            tokio::select! {
+                r = changes.changed() => {
+                    if r.is_err() { break; }
+                    // Debounce bursts of changes (SPEC §8.1).
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    changes.borrow_and_update();
+                    if let Err(e) = self.refresh().await {
+                        tracing::warn!(error = %e, "NWC: refresh failed");
+                    }
+                }
+                _ = republish.tick() => {
+                    self.published_info.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                    if let Err(e) = self.refresh().await {
+                        tracing::warn!(error = %e, "NWC: republish failed");
+                    }
+                }
+            }
+        }
     }
 
     /// Hands the relay connections to the connections service, for the node page.
@@ -409,12 +426,16 @@ impl NwcService {
         for id in stale {
             let _ = self.client.unsubscribe(&id).await;
         }
+        // Several at once: an app whose relays are all down retries for about 30 s, and
+        // must not hold back the info events of the others.
         let bolt12 = self.node.capabilities().bolt12;
-        for a in &live {
-            if let Err(e) = self.publish_info(a, bolt12).await {
-                tracing::warn!(app = a.id, error = %e, "NWC: info event not published");
-            }
-        }
+        futures_util::stream::iter(&live)
+            .for_each_concurrent(INFO_PUBLISH_CONCURRENCY, |a| async move {
+                if let Err(e) = self.publish_info(a, bolt12).await {
+                    tracing::warn!(app = a.id, error = %e, "NWC: info event not published");
+                }
+            })
+            .await;
 
         tracing::info!(connections = live.len(), relays = wanted.len(), "NWC: subscribed");
         Ok(())
@@ -510,14 +531,11 @@ impl NwcService {
         }
         let mut delivered = false;
         for attempt in 0..3u32 {
-            match self.client.send_event(event).to(relays.to_vec()).await {
-                Ok(out) if !out.success.is_empty() => {
-                    delivered = true;
-                    break;
-                }
-                Ok(out) => tracing::debug!(failed = ?out.failed, "NWC: client relays refused"),
-                Err(e) => tracing::debug!(error = %e, "NWC: client relays unreachable"),
+            if send_first_ok(&self.client, relays, event).await {
+                delivered = true;
+                break;
             }
+            tracing::debug!(attempt, "NWC: no client relay took the info event");
             tokio::time::sleep(Duration::from_millis(500 * 2u64.pow(attempt))).await;
         }
         for r in joined {
@@ -534,17 +552,15 @@ impl NwcService {
         }
     }
 
-    /// Publishes to the relays; retries with exponential backoff (about 30 s in total)
-    /// while every relay refuses, e.g. because of relay rate limits.
+    /// Publishes to the relays and returns once one accepts the event; retries with
+    /// exponential backoff (about 30 s in total) while every relay refuses, e.g. because of
+    /// relay rate limits.
     async fn publish_with_backoff(&self, relays: &[String], event: &Event) -> bool {
         for attempt in 0..6u32 {
-            match self.client.send_event(event).to(relays.to_vec()).await {
-                Ok(out) if !out.success.is_empty() => return true,
-                Ok(out) => {
-                    tracing::debug!(failed = ?out.failed, attempt, "NWC: relays refused an event")
-                }
-                Err(e) => tracing::debug!(error = %e, attempt, "NWC: publish failed"),
+            if send_first_ok(&self.client, relays, event).await {
+                return true;
             }
+            tracing::debug!(attempt, "NWC: no relay took an event");
             tokio::time::sleep(Duration::from_millis(500 * 2u64.pow(attempt))).await;
         }
         false
@@ -1103,39 +1119,38 @@ impl NwcService {
         }
         let text = json!({"notification_type": d.kind, "notification": n}).to_string();
         let relays = self.apps.app_relays(&app);
-        let mut ok = false;
         // The id pushed to the connection's endpoints: the NIP-44 event, else NIP-04.
-        let mut event_id: Option<String> = None;
-        if let Ok(c) = nip44::encrypt(keys.secret_key(), &client, &text, nip44::Version::V2) {
-            if let Ok(ev) = EventBuilder::new(Kind::Custom(23197), c)
-                .tags([Tag::public_key(client), Tag::custom("encryption", ["nip44_v2"])])
-                .finalize(&keys)
-            {
-                event_id = Some(ev.id.to_hex());
-                ok |= self
-                    .client
-                    .send_event(&ev)
-                    .to(relays.clone())
-                    .await
-                    .is_ok_and(|o| !o.success.is_empty());
-            }
-        }
-        if self.apps.wants_nip04(app.id).await.unwrap_or(true) {
-            if let Ok(c) = nip04::encrypt(keys.secret_key(), &client, &text) {
-                if let Ok(ev) = EventBuilder::new(Kind::WalletConnectNotification, c)
+        let nip44_event = nip44::encrypt(keys.secret_key(), &client, &text, nip44::Version::V2)
+            .ok()
+            .and_then(|c| {
+                EventBuilder::new(Kind::Custom(23197), c)
+                    .tags([Tag::public_key(client), Tag::custom("encryption", ["nip44_v2"])])
+                    .finalize(&keys)
+                    .ok()
+            });
+        let nip04_event = if self.apps.wants_nip04(app.id).await.unwrap_or(true) {
+            nip04::encrypt(keys.secret_key(), &client, &text).ok().and_then(|c| {
+                EventBuilder::new(Kind::WalletConnectNotification, c)
                     .tags([Tag::public_key(client)])
                     .finalize(&keys)
-                {
-                    event_id.get_or_insert_with(|| ev.id.to_hex());
-                    ok |= self
-                        .client
-                        .send_event(&ev)
-                        .to(relays)
-                        .await
-                        .is_ok_and(|o| !o.success.is_empty());
+                    .ok()
+            })
+        } else {
+            None
+        };
+        let event_id = nip44_event.as_ref().or(nip04_event.as_ref()).map(|ev| ev.id.to_hex());
+        // Both at once: each returns when one relay took it, not after the slowest.
+        let send = |ev: Option<Event>| {
+            let relays = &relays;
+            async move {
+                match ev {
+                    Some(ev) => send_first_ok(&self.client, relays, &ev).await,
+                    None => false,
                 }
             }
-        }
+        };
+        let (sent44, sent04) = tokio::join!(send(nip44_event), send(nip04_event));
+        let ok = sent44 || sent04;
         // Push endpoints of this connection (NWC-XX, SPEC §8.9). Queued once per
         // transaction: a retry after a failed relay publish queues nothing new.
         if let (Some(push), Some(id)) = (self.push.get(), event_id.as_deref()) {
