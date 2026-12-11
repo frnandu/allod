@@ -17,6 +17,13 @@ if (( height < 101 )); then
   log "mining $((101 - height)) blocks to mature coinbase"
   mine $((101 - height))
 fi
+# A chain left idle for a day has a tip older than bitcoind's maximum tip age (24 h):
+# bitcoind reports initial block download again, and ldk-server waits for it to end.
+# Only a new block ends it, and the miner starts after this script.
+if [ "$(btc getblockchaininfo | jq -r .initialblockdownload)" = true ]; then
+  log "chain tip is older than a day (bitcoind is back in initial block download); mining 1 block"
+  mine 1
+fi
 
 # Alice's recovery phrase comes from Allod (dev auto-setup, managed mode).
 
