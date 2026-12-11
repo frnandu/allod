@@ -43,12 +43,28 @@ catalog submission needs. Their catalog must pin the digest and is signed by the
 
 `ALLOD_ARCHIPELAGO_SETUP_PUBKEYS` holds the user identities of Archipelago's signer (not the
 node's own key). One of them can claim first-run setup without a link: open Allod, choose the
-identity, save the recovery phrase. Archipelago does not start the app while the node has no
+identity, choose the recovery phrase. Archipelago does not start the app while the node has no
 user identity, **also after setup**, so keep at least one. Alternatively, a one-time link:
 
 ```sh
 podman exec allod allod setup-link --base-url http://<node>:8199
 ```
+
+### Recovery phrase from Archipelago's seed
+
+An Archipelago release that supports it derives a 24-word BIP-39 phrase for Allod from its own
+recovery phrase (HKDF-SHA256, label `archipelago/allod/bip39/v1`, like its ecash phrase) and
+keeps it as `/var/lib/archipelago/secrets/allod-mnemonic`. The manifest passes it as the
+optional secret `ALLOD_ARCHIPELAGO_MNEMONIC`; `start.sh` moves it to
+`/data/allod/secrets/archipelago_mnemonic` (0600) and removes it from the environment before
+any service starts. Setup then offers it first ("Use your Archipelago recovery phrase"):
+nothing new to write down, and restoring Archipelago from its words brings the same Lightning
+node and on-chain wallet back (channel funds still need the channel-state backup). Backup
+still shows the words, to open the on-chain funds in another wallet (BIP84).
+
+Allod never swaps the phrase of a node already set up: one set up with its own phrase keeps
+it, and Backup says Archipelago's words do not restore it. An Archipelago release without the
+secret leaves setup as before (create or restore a phrase).
 
 Allod uses Archipelago's signer through `window.allodArchipelagoSigner`, so a browser extension
 that replaces `window.nostr` (Alby, nos2x) does not get in the way. nginx adds it while serving

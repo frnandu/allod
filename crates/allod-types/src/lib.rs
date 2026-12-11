@@ -194,6 +194,10 @@ pub struct DeploymentInfo {
     /// First-run setup accepts a signature from an Archipelago-provided owner identity.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archipelago_signer_setup: bool,
+    /// Archipelago provided a recovery phrase derived from its own (setup can use it,
+    /// so Archipelago's words restore this node).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archipelago_phrase: bool,
 }
 
 /// Body of `GET /api/info`.

@@ -344,6 +344,7 @@ async fn serve(config: Config) -> Result<()> {
             node_explorer_url: config.node_explorer_url.clone(),
             skip_backup_check: config.skip_backup_check,
             archipelago_signer_setup: !config.archipelago_setup_pubkeys.is_empty(),
+            archipelago_phrase: false,
         },
         auth: std::sync::Arc::new(AuthState::new()),
         public_url: config.public_url.clone(),

@@ -9,6 +9,8 @@ trap 'docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$name" >/d
 fail() { echo "FAIL: $1" >&2; docker logs --tail 60 "$name" >&2 || true; exit 1; }
 
 docker volume create "$name" >/dev/null
+# BIP39 test vector standing in for the phrase Archipelago derives for Allod.
+words="legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
 # Stand-in for Archipelago's provider: the two lines the image changes.
 docker run --rm -i -v "$name:/data" --user 0 --entrypoint sh "$image" -c \
   'cat >/data/nostr-provider.js; chown -R 1000:1000 /data' <<'JS'
@@ -21,10 +23,12 @@ docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-pr
   --tmpfs /tmp:uid=1000,gid=1000,size=64m -v "$name:/data" --add-host host.containers.internal:127.0.0.1 \
   -e ALLOD_NETWORK=regtest -e LDK_NETWORK=regtest -e BITCOIN_NETWORK=regtest -e ALLOD_GOSSIP_NETWORK=regtest \
   -e ALLOD_ARCHIPELAGO_SETUP_PUBKEYS="$(printf 'ab%.0s' {1..32})" \
+  -e ALLOD_ARCHIPELAGO_MNEMONIC="$words" \
   -p 127.0.0.1::8029 "$image" >/dev/null
 url=http://$(docker port "$name" 8029/tcp | head -n1)
 for _ in $(seq 60); do info=$(curl -fsS "$url/api/info" 2>/dev/null) && break; sleep 1; done
-jq -e '.deployment.platform == "archipelago" and .deployment.archipelago_signer_setup == true' <<<"${info:-null}" >/dev/null \
+jq -e '.deployment.platform == "archipelago" and .deployment.archipelago_signer_setup == true
+  and .deployment.archipelago_phrase == true' <<<"${info:-null}" >/dev/null \
   || fail "unexpected /api/info: ${info:-no answer}"
 page=$(curl -fsS "$url/")
 grep -q 'src="/nostr-provider.js?v=[^"]*" data-app-id="allod"' <<<"$page" || fail "provider script not injected"
@@ -41,6 +45,14 @@ for _ in $(seq 60); do
 done
 [ "${checked:-}" = 1 ] || fail "start.sh did not confirm the signer"
 [ "${bitcoin:-}" = 1 ] || fail "bundled bitcoind did not use /data/bitcoin"
+[ "$(docker exec "$name" cat /data/allod/secrets/archipelago_mnemonic)" = "$words" ] \
+  || fail "Archipelago's phrase is not in the secrets directory"
+[ "$(docker exec "$name" stat -c %a /data/allod/secrets/archipelago_mnemonic)" = 600 ] \
+  || fail "Archipelago's phrase file is not 0600"
+# The services start.sh launches (not start.sh itself, nor this exec: both get the container's env).
+docker exec "$name" sh -c 'for p in /proc/[0-9]*; do
+    case $(cat "$p/comm" 2>/dev/null) in allod|ldk-server|nginx|bitcoind|allod-gossip) tr "\0" "\n" <"$p/environ";; esac
+  done' | grep -q '^ALLOD_ARCHIPELAGO_MNEMONIC=' && fail "a service has the phrase in its environment"
 [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || fail "container stopped"
 # The gateway tunnel, with throwaway keys and no reachable gateway: wireproxy accepts the
 # configuration Allod writes, and status.json names the peer the way Allod looks it up.

@@ -104,6 +104,10 @@ enum SetupBody {
         recovery_phrase: String,
         birthday_height: Option<u32>,
     },
+    /// The phrase Archipelago derived for Allod (Archipelago platform only).
+    Archipelago {
+        birthday_height: Option<u32>,
+    },
     Standalone {
         ldk_server_address: String,
         ldk_server_tls_cert_pem: String,
@@ -208,6 +212,14 @@ pub async fn run(
         }
         SetupBody::Restore { recovery_phrase, birthday_height } => {
             SetupRequest::Restore { phrase: Zeroizing::new(recovery_phrase), birthday_height }
+        }
+        SetupBody::Archipelago { birthday_height } => {
+            if state.deployment.platform != Platform::Archipelago {
+                return Err(ApiError::bad_request(
+                    "the Archipelago recovery phrase is only available on Archipelago",
+                ));
+            }
+            SetupRequest::Archipelago { birthday_height }
         }
         SetupBody::Standalone {
             ldk_server_address,
@@ -329,14 +341,25 @@ pub async fn watch_only(
     })))
 }
 
-/// `GET /api/backup`: whether the recovery phrase backup was checked (SPEC §13.3).
+/// `GET /api/backup`: whether the recovery phrase backup was checked (SPEC §13.3), and
+/// on Archipelago whether Archipelago's own recovery phrase restores this node
+/// (`archipelago`: true/false; absent elsewhere).
 pub async fn backup_status(
     State(state): State<AppState>,
     auth: Auth,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_owner()?;
     let verified = state.setup.backup_verified().await.map_err(map_error)?;
-    Ok(Json(json!({"verified": verified})))
+    let mut body = json!({"verified": verified});
+    if state.deployment.platform == Platform::Archipelago {
+        match state.setup.archipelago_coverage() {
+            Ok(Some(covered)) => body["archipelago"] = json!(covered),
+            Ok(None) => {}
+            // A damaged file must not hide the backup state; say nothing about coverage.
+            Err(error) => tracing::warn!(%error, "could not compare the Archipelago phrase"),
+        }
+    }
+    Ok(Json(body))
 }
 
 #[derive(Deserialize)]

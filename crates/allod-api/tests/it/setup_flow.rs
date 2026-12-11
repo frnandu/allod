@@ -68,6 +68,7 @@ async fn app_with_platform(
             node_explorer_url: None,
             skip_backup_check: false,
             archipelago_signer_setup: !archipelago_setup_pubkeys.is_empty(),
+            archipelago_phrase: false,
         },
         auth: Arc::new(AuthState::new()),
         public_url: None,
@@ -151,6 +152,70 @@ async fn archipelago_signer_claims_setup_without_host_link() {
         call(&app, post_signed(&owner, "/api/setup", &body, None)).await.0,
         StatusCode::CREATED
     );
+}
+
+const ARCHIPELAGO_WORDS: &str = "legal winner thank year wave sausage worth useful legal winner \
+                                 thank year wave sausage worth useful legal winner thank year \
+                                 wave sausage worth title";
+
+#[tokio::test]
+async fn archipelago_phrase_sets_up_the_node_and_can_be_revealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Keys::generate();
+    let app =
+        app_with_platform(&dir, Platform::Archipelago, None, vec![owner.public_key().to_hex()])
+            .await;
+    let (_, info) = call(&app, Request::get("/api/info").body(Body::empty()).unwrap()).await;
+    assert!(info["deployment"].get("archipelago_phrase").is_none());
+
+    std::fs::write(dir.path().join("secrets/archipelago_mnemonic"), ARCHIPELAGO_WORDS).unwrap();
+    let (_, info) = call(&app, Request::get("/api/info").body(Body::empty()).unwrap()).await;
+    assert_eq!(info["deployment"]["archipelago_phrase"], true);
+
+    let body = json!({"mode": "archipelago"}).to_string();
+    let (status, created) = call(&app, post_signed(&owner, "/api/setup", &body, None)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    // Archipelago's words are the backup: the response shows no new phrase.
+    assert!(created.get("recovery_phrase").is_none_or(Value::is_null), "{created}");
+    let handed = std::fs::read_to_string(dir.path().join("handoff/keys_mnemonic")).unwrap();
+    assert_eq!(
+        handed.split_whitespace().collect::<Vec<_>>(),
+        ARCHIPELAGO_WORDS.split_whitespace().collect::<Vec<_>>()
+    );
+
+    let token = created["token"].as_str().unwrap().to_string();
+    let backup = Request::get("/api/backup")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let (status, backup) = call(&app, backup).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(backup, json!({"verified": true, "archipelago": true}));
+
+    // The owner can still show the words, to import the wallet elsewhere.
+    let (status, revealed) =
+        call(&app, post_signed(&owner, "/api/recovery-phrase", "", Some(&token))).await;
+    assert_eq!(status, StatusCode::OK, "{revealed}");
+    assert_eq!(
+        revealed["recovery_phrase"].as_str().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ARCHIPELAGO_WORDS.split_whitespace().collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn archipelago_phrase_is_refused_on_other_platforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = app(&dir).await;
+    let owner = Keys::generate();
+    std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
+    std::fs::write(dir.path().join("secrets/archipelago_mnemonic"), ARCHIPELAGO_WORDS).unwrap();
+    let (_, info) = call(&router, Request::get("/api/info").body(Body::empty()).unwrap()).await;
+    assert!(info["deployment"].get("archipelago_phrase").is_none());
+    let claim = setup_cookie(&router, &dir).await;
+    let body = json!({"mode": "archipelago"}).to_string();
+    let (status, _) = call(&router, post_setup(&owner, &body, &claim)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!dir.path().join("handoff/keys_mnemonic").exists());
 }
 
 #[tokio::test]
@@ -487,6 +552,7 @@ async fn fiat_settings_round_trip() {
             node_explorer_url: None,
             skip_backup_check: false,
             archipelago_signer_setup: false,
+            archipelago_phrase: false,
         },
         auth: auth.clone(),
         public_url: None,

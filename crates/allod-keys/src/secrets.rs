@@ -15,6 +15,10 @@ pub mod names {
     pub const LDK_SERVER_MACAROON: &str = "ldk_server.macaroon";
     /// High-entropy, single-use capability authorizing first-run setup.
     pub const SETUP_BOOTSTRAP: &str = "setup_bootstrap";
+    /// The phrase Archipelago derives for Allod from its own recovery phrase
+    /// (HKDF-SHA256 label `archipelago/allod/bip39/v1`, 24 words). Written by the
+    /// Archipelago package's start script; only read on that platform.
+    pub const ARCHIPELAGO_PHRASE: &str = "archipelago_mnemonic";
 }
 
 /// A directory of secret files.

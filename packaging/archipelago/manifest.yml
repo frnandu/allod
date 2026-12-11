@@ -20,6 +20,12 @@ app:
       - key: BITCOIN_RPC_PASS
         secret_file: bitcoin-rpc-password
         optional: true
+      # 24 words Archipelago derives from its recovery phrase for Allod
+      # (archipelago/allod/bip39/v1). Older Archipelago releases have none: setup then
+      # creates or restores a phrase of Allod's own.
+      - key: ALLOD_ARCHIPELAGO_MNEMONIC
+        secret_file: allod-mnemonic
+        optional: true
   dependencies:
     - storage: 60Gi
   resources:

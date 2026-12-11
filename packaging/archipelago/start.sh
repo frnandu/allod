@@ -20,6 +20,17 @@ secret_file() {
   cat "$file"
 }
 
+# The recovery phrase Archipelago derives for Allod from its own (HKDF label
+# archipelago/allod/bip39/v1): setup offers it, so Archipelago's words restore the wallet.
+# Kept as a secret file and taken out of the environment before anything else starts.
+if [ -n "${ALLOD_ARCHIPELAGO_MNEMONIC:-}" ]; then
+  tmp=$(mktemp /data/allod/secrets/archipelago_mnemonic.XXXXXX)
+  printf '%s\n' "$ALLOD_ARCHIPELAGO_MNEMONIC" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" /data/allod/secrets/archipelago_mnemonic
+fi
+unset ALLOD_ARCHIPELAGO_MNEMONIC
+
 bundled_pass=$(secret_file /data/allod/secrets/archy-bitcoin-rpc)
 bundled_ro_pass=$(secret_file /data/allod/secrets/archy-bitcoin-rpc-ro)
 chain_file=/data/allod/archipelago-chain-source

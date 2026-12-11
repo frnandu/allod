@@ -316,6 +316,11 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   `web/src/lib/entropy.ts`, same test vectors). The response returns the sources
   (`seed_sources`) once, so the backup screen can check the phrase and print shell commands
   that recompute it offline.
+- On Archipelago, setup can use the phrase Archipelago derives for Allod from its own seed
+  (`archipelago/allod/bip39/v1`, secret `ALLOD_ARCHIPELAGO_MNEMONIC` → `secrets/archipelago_mnemonic`,
+  `POST /api/setup` mode `archipelago`): its randomness is Archipelago's, so nothing is mixed in,
+  and Archipelago's words restore the node. Never used to replace a phrase already set up;
+  `GET /api/backup` reports `archipelago: true|false` (does Archipelago's phrase restore it).
 - Owner keys are managed on the host: `allod owner add|list|remove`. Removing the last owner is
   refused; this is also the recovery path when a key is lost.
 - After sign-in the browser holds a session token; the web UI never sees the recovery phrase

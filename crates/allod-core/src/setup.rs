@@ -60,6 +60,8 @@ enum PendingKind {
     Create,
     Restore,
     Standalone,
+    /// Managed: the phrase Archipelago derived from its own recovery phrase.
+    Archipelago,
 }
 
 /// Non-secret durable setup intent. Recovery phrase stays in SecretStore.
@@ -103,6 +105,11 @@ pub enum SetupRequest {
     /// Managed: existing recovery phrase, optionally with the height of the wallet's
     /// first transaction (passed to ldk-server's `--rescan-from-height`).
     Restore { phrase: Zeroizing<String>, birthday_height: Option<u32> },
+    /// Managed on Archipelago: the phrase Archipelago derived for Allod from its own
+    /// recovery phrase (secret `archipelago_mnemonic`). Its randomness comes from
+    /// Archipelago's seed, so nothing is mixed in; Archipelago's words restore it.
+    /// `birthday_height` as in `Restore`, for a wallet used before.
+    Archipelago { birthday_height: Option<u32> },
     /// Standalone: an existing ldk-server.
     Standalone {
         address: String,
@@ -665,6 +672,17 @@ impl SetupService {
                     }
                 }
                 (
+                    SetupRequest::Archipelago { birthday_height },
+                    PendingKind::Archipelago,
+                    DeploymentMode::Managed,
+                ) => {
+                    if *birthday_height != pending.birthday_height {
+                        return Err(SetupError::InvalidRequest(
+                            "setup retry does not match pending setup".into(),
+                        ));
+                    }
+                }
+                (
                     SetupRequest::Standalone { address, tls_cert_pem, macaroon_hex, phrase },
                     PendingKind::Standalone,
                     DeploymentMode::Standalone,
@@ -726,6 +744,25 @@ impl SetupService {
                         }
                     }
                     (supplied, false, PendingKind::Restore, *birthday_height)
+                }
+                (SetupRequest::Archipelago { birthday_height }, DeploymentMode::Managed) => {
+                    // Never fall back to a new phrase: the owner chose the one their
+                    // Archipelago words restore.
+                    let derived = self.archipelago_phrase()?.ok_or_else(|| {
+                        SetupError::InvalidRequest(
+                            "Archipelago did not provide a recovery phrase for Allod".into(),
+                        )
+                    })?;
+                    if self.ldk_initialized() {
+                        if let Some(saved) = self.recovery_phrase()? {
+                            if parse_phrase(&saved)?.expose_words() != derived.expose_words() {
+                                return Err(SetupError::InvalidRequest(
+                                    "the node already has a different recovery phrase".into(),
+                                ));
+                            }
+                        }
+                    }
+                    (derived, false, PendingKind::Archipelago, *birthday_height)
                 }
                 (
                     SetupRequest::Standalone { address, tls_cert_pem, macaroon_hex, phrase },
@@ -904,6 +941,33 @@ impl SetupService {
             Network::Regtest => bitcoin::Network::Regtest,
         };
         watch_only(&phrase, network).map(Some).map_err(|e| SetupError::Internal(e.to_string()))
+    }
+
+    /// The phrase Archipelago derived for Allod, when its package provided one. A
+    /// file that is not a valid phrase is an error, never ignored.
+    pub fn archipelago_phrase(&self) -> Result<Option<RecoveryPhrase>, SetupError> {
+        match self.secrets.read(secret_names::ARCHIPELAGO_PHRASE)? {
+            Some(words) if !words.trim().is_empty() => {
+                parse_phrase(&words).map(Some).map_err(|_| {
+                    SetupError::InvalidRequest(
+                        "the recovery phrase Archipelago provided is not valid".into(),
+                    )
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether Archipelago's recovery phrase restores this node: `None` when Archipelago
+    /// provided no phrase (or setup has not stored one yet), else whether the stored
+    /// phrase is the one Archipelago derives. A node set up before Archipelago derived
+    /// one keeps its own phrase, which then needs its own backup.
+    pub fn archipelago_coverage(&self) -> Result<Option<bool>, SetupError> {
+        let (Some(derived), Some(stored)) = (self.archipelago_phrase()?, self.recovery_phrase()?)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(parse_phrase(&stored)?.expose_words() == derived.expose_words()))
     }
 
     /// Credentials Allod uses for ldk-server: stored address and certificate plus the
@@ -1552,6 +1616,67 @@ mod tests {
         assert!(out.generated_phrase.is_none());
         let h = std::fs::read_to_string(t.handoff.join("rescan_from_height")).unwrap();
         assert_eq!(h.trim(), "800000");
+    }
+
+    const DERIVED: &str = "legal winner thank year wave sausage worth useful legal winner thank \
+                           year wave sausage worth useful legal winner thank year wave sausage \
+                           worth title";
+
+    #[tokio::test]
+    async fn archipelago_phrase_is_handed_over_as_given() {
+        let t = managed().await;
+        t.svc.secrets.write(secret_names::ARCHIPELAGO_PHRASE, &format!("{DERIVED}\n")).unwrap();
+        let req = SetupRequest::Archipelago { birthday_height: Some(900_000) };
+        let out = t.svc.run(req, "aa", 10).await.unwrap();
+        // Archipelago's words already back it up: nothing to show or check.
+        assert!(out.generated_phrase.is_none() && out.seed_sources.is_none());
+        assert!(t.svc.backup_verified().await.unwrap());
+        let handed = std::fs::read_to_string(t.handoff.join("keys_mnemonic")).unwrap();
+        assert_eq!(
+            handed.split_whitespace().collect::<Vec<_>>().join(" "),
+            DERIVED.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+        let h = std::fs::read_to_string(t.handoff.join("rescan_from_height")).unwrap();
+        assert_eq!(h.trim(), "900000");
+        assert_eq!(t.svc.archipelago_coverage().unwrap(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn archipelago_setup_never_falls_back_to_a_new_phrase() {
+        let t = managed().await;
+        let req = || SetupRequest::Archipelago { birthday_height: None };
+        assert!(matches!(t.svc.run(req(), "aa", 1).await, Err(SetupError::InvalidRequest(_))));
+        t.svc.secrets.write(secret_names::ARCHIPELAGO_PHRASE, "not a phrase").unwrap();
+        assert!(matches!(t.svc.run(req(), "aa", 1).await, Err(SetupError::InvalidRequest(_))));
+        assert!(!t.svc.is_complete());
+        assert!(!t.handoff.join("keys_mnemonic").exists());
+    }
+
+    #[tokio::test]
+    async fn own_phrase_is_not_covered_by_archipelago() {
+        let t = managed().await;
+        let words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                     abandon abandon about";
+        let req =
+            SetupRequest::Restore { phrase: Zeroizing::new(words.into()), birthday_height: None };
+        t.svc.run(req, "aa", 10).await.unwrap();
+        assert_eq!(t.svc.archipelago_coverage().unwrap(), None);
+        // Archipelago provides its phrase only after this node was set up.
+        t.svc.secrets.write(secret_names::ARCHIPELAGO_PHRASE, DERIVED).unwrap();
+        assert_eq!(t.svc.archipelago_coverage().unwrap(), Some(false));
+        // A setup retry cannot swap the phrase of a node that has one.
+        let retry = SetupRequest::Archipelago { birthday_height: None };
+        assert!(t.svc.run(retry, "aa", 11).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn archipelago_setup_refuses_a_node_with_another_phrase() {
+        let t = managed().await;
+        t.svc.secrets.write(secret_names::RECOVERY_PHRASE, "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
+        std::fs::write(t.handoff.join("tls.crt"), "cert").unwrap();
+        t.svc.secrets.write(secret_names::ARCHIPELAGO_PHRASE, DERIVED).unwrap();
+        let req = SetupRequest::Archipelago { birthday_height: None };
+        assert!(matches!(t.svc.run(req, "aa", 1).await, Err(SetupError::InvalidRequest(_))));
     }
 
     #[tokio::test]
