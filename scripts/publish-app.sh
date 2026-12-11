@@ -172,22 +172,28 @@ if [ "$app_new" = 1 ]; then
 fi
 
 # The desktop packages need their MIME type set (the apps tell them apart by it), which only a
-# manifest can do; ngit reads the APK's own platforms there.
+# manifest can do; ngit reads the APK's own platforms there. ngit takes only paths inside the
+# repository there (relative to its root), so the files are staged in a git-ignored folder.
 asset_args=(--file "$apk" "${platform_args[@]}")
 if [ "${#desktop_files[@]}" -gt 0 ]; then
-  cat >"$work/release-$APP.yaml" <<EOF
+  stage=android/build/publish-$version
+  rm -rf "$stage" && mkdir -p "$stage"
+  trap 'git worktree remove --force "$work/src" >/dev/null 2>&1 || true; rm -rf "$work" "$root/$stage"' EXIT
+  git check-ignore -q "$stage/x" || die "$stage is not ignored by git"
+  cp "$apk" "${desktop_files[@]}" "$stage/"
+  cat >"$stage/release-$APP.yaml" <<EOF
 schema: 1
 application: $APP
 assets:
-  - file: "$apk"
-  - file: "${desktop_files[0]}"
+  - file: "$stage/$(basename "$apk")"
+  - file: "$stage/$(basename "${desktop_files[0]}")"
     mime: application/vnd.debian.binary-package
     platforms: [$desktop_platform]
-  - file: "${desktop_files[1]}"
+  - file: "$stage/$(basename "${desktop_files[1]}")"
     mime: application/vnd.appimage
     platforms: [$desktop_platform]
 EOF
-  asset_args=(--manifest "$work/release-$APP.yaml")
+  asset_args=(--manifest "$stage/release-$APP.yaml")
 fi
 step "Publishing release $APP@$version"
 ngit --signer "$SIGNER" release publish "$version" --app "$APP" --channel main --tag "$ref" \
