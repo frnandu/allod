@@ -26,6 +26,7 @@ import {
 } from "../../lib/api";
 import { gatewayNotReady, gatewayReady } from "../../lib/gateways";
 import { cn } from "../../lib/utils";
+import { satAmount } from "../../lib/format";
 
 /**
  * Settings → Domains (SPEC §12.1): the owner's domains, how each is served, their
@@ -874,7 +875,7 @@ export function PurchaseCard({ p, onChange }: { p: NjallaPurchase; onChange: (v:
           <>
             <p className="text-muted">
               The Njalla wallet has €{p.balance_eur ?? 0}. Send <span className="font-medium">{t.amount_btc} BTC</span> (€
-              {t.amount_eur}, {t.sats.toLocaleString()} sats) on-chain to top it up; Njalla credits it after the
+              {t.amount_eur}, {satAmount(t.sats)}) on-chain to top it up; Njalla credits it after the
               transaction confirms, then Allod registers the name.
             </p>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -882,7 +883,7 @@ export function PurchaseCard({ p, onChange }: { p: NjallaPurchase; onChange: (v:
               <div className="space-y-2">
                 <p className="font-medium">Or pay from this node</p>
                 <p className="text-xs text-muted">
-                  Sends {t.sats.toLocaleString()} sats from the node's on-chain balance, plus the network fee.
+                  Sends {satAmount(t.sats)} from the node's on-chain balance, plus the network fee.
                 </p>
                 {txid ? (
                   <p className="text-xs text-ok">
@@ -890,7 +891,7 @@ export function PurchaseCard({ p, onChange }: { p: NjallaPurchase; onChange: (v:
                   </p>
                 ) : (
                   <Button variant="secondary" disabled={paying} onClick={() => setConfirming(true)}>
-                    {paying ? "Sending…" : `Pay ${t.sats.toLocaleString()} sats on-chain`}
+                    {paying ? "Sending…" : `Pay ${satAmount(t.sats)} on-chain`}
                   </Button>
                 )}
                 {t.status && <p className="text-xs text-muted">Njalla: {t.status}</p>}
@@ -910,7 +911,7 @@ export function PurchaseCard({ p, onChange }: { p: NjallaPurchase; onChange: (v:
           <Modal open={confirming} onClose={() => setConfirming(false)} title="Send the top-up?">
             <div className="space-y-4 text-sm">
               <p>
-                Allod sends <span className="font-medium">{t.sats.toLocaleString()} sats</span> (€{t.amount_eur}) from the
+                Allod sends <span className="font-medium">{satAmount(t.sats)}</span> (€{t.amount_eur}) from the
                 node's on-chain balance to Njalla's address{" "}
                 <span className="break-all font-mono text-xs">{t.address}</span>, plus the network fee. An on-chain
                 payment cannot be undone; what is not spent on {p.domain} stays in the Njalla wallet.
@@ -925,7 +926,7 @@ export function PurchaseCard({ p, onChange }: { p: NjallaPurchase; onChange: (v:
                     void payFromNode();
                   }}
                 >
-                  Send {t.sats.toLocaleString()} sats
+                  Send {satAmount(t.sats)}
                 </Button>
               </div>
             </div>

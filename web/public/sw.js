@@ -4,13 +4,15 @@
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
-function sats(msat) {
-  return `${Math.floor(msat / 1000).toLocaleString()} sats`;
+/** An amount as the owner writes them: "21,000 sats", or "₿21,000" (BIP 177). */
+function sats(msat, unit) {
+  const n = Math.floor(msat / 1000).toLocaleString();
+  return unit === "bip177" ? `₿${n}` : `${n} sats`;
 }
 
-/** Title and body for one payload: {v, type, transaction_id, account_id, account, amount_msat, description}. */
+/** Title and body for one payload: {v, type, transaction_id, account_id, account, amount_msat, unit, description}. */
 function render(p) {
-  const amount = typeof p.amount_msat === "number" ? sats(p.amount_msat) : null;
+  const amount = typeof p.amount_msat === "number" ? sats(p.amount_msat, p.unit) : null;
   const where = p.account ? `Account: ${p.account}` : null;
   const body = [p.description, where].filter(Boolean).join(" · ");
   switch (p.type) {

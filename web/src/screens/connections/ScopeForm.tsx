@@ -1,6 +1,7 @@
 import { Field } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { RENEWALS, SCOPES } from "./scopes";
+import { unitLabel } from "../../lib/format";
 
 export interface ScopeFormValue {
   scopes: string[];
@@ -45,7 +46,7 @@ export function ScopeForm({
       </fieldset>
       {value.scopes.includes("pay_invoice") && (
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Budget (sats)" hint="Leave empty for no limit.">
+          <Field label={`Budget (${unitLabel()})`} hint="Leave empty for no limit.">
             <Input inputMode="numeric" value={value.budgetSats} onChange={(e) => onChange({ ...value, budgetSats: e.target.value })} />
           </Field>
           <Field label="Renews">

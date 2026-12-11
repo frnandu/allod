@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/ca
 import { Empty, Field, QrBlock } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { api, fetcher, type Balances, type LnPayment, type NodeInfo } from "../../lib/api";
-import { ago, parseSats, sats } from "../../lib/format";
+import { ago, msatAmount, parseSats, unitLabel } from "../../lib/format";
 import { shorten, txUrl } from "../../lib/utils";
 
 export function Onchain() {
@@ -42,7 +42,7 @@ export function Onchain() {
         <CardHeader><CardTitle>Send on-chain</CardTitle></CardHeader>
         <CardContent className="space-y-4">
           <Field label="Address"><Input value={to} onChange={(e) => setTo(e.target.value)} spellCheck={false} /></Field>
-          <Field label="Amount (sats)">
+          <Field label={`Amount (${unitLabel()})`}>
             <Input inputMode="numeric" value={amount} disabled={all} onChange={(e) => setAmount(e.target.value)} />
           </Field>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Send everything</label>
@@ -83,7 +83,7 @@ export function Onchain() {
                   <p className="text-xs">{p.kind.txid ? <TxLink network={node?.network} txid={p.kind.txid} short /> : <span className="font-mono">{shorten(p.id, 10, 8)}</span>}</p>
                   <p className="text-xs text-muted">
                     {ago(p.updated_at)}
-                    {p.direction === "outbound" && !!p.fee_msat && ` · includes ${sats(p.fee_msat)} sats fee`}
+                    {p.direction === "outbound" && !!p.fee_msat && ` · includes ${msatAmount(p.fee_msat)} fee`}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">

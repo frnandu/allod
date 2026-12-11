@@ -898,6 +898,12 @@ impl PushService {
             .map(|d| d.chars().take(MAX_DESCRIPTION).collect::<String>());
         let (amount, description) =
             if sub.hide_amounts { (None, None) } else { (Some(tx.amount_msat), description) };
+        // How the owner writes amounts (Settings → Display → Bitcoin unit).
+        let unit: Option<String> = sqlx::query_scalar("SELECT value FROM config WHERE key = $1")
+            .bind(allod_db::config_keys::BITCOIN_UNIT)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({
             "v": 1,
             "type": kind,
@@ -905,6 +911,7 @@ impl PushService {
             "account_id": tx.app_id,
             "account": account,
             "amount_msat": amount,
+            "unit": if unit.as_deref() == Some("bip177") { "bip177" } else { "sats" },
             "description": description,
             "created_at": tx.created_at,
         })
@@ -1193,6 +1200,7 @@ mod tests {
             serde_json::from_slice(&webpush::decrypt(&ua, &auth, &body).unwrap()).unwrap();
         assert_eq!(payload["type"], "payment_received");
         assert_eq!(payload["amount_msat"], 21_000);
+        assert_eq!(payload["unit"], "sats", "sats until the owner picks BIP 177");
         assert_eq!(payload["account"], "kid");
         assert_eq!(payload["account_id"], acct);
         assert_eq!(payload["description"], "pocket money");

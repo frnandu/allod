@@ -38,8 +38,8 @@ pub mod keys {
     pub const BACKUP_VERIFIED: &str = "backup.verified";
     /// Display currency (ISO 4217) or "none".
     pub const FIAT_CURRENCY: &str = "fiat.currency";
-    /// Rate source: yadio | mempool | coingecko.
-    pub const FIAT_SOURCE: &str = "fiat.source";
+    /// How bitcoin amounts are written: "sats" (21,000 sats) or "bip177" (₿21,000).
+    pub const BITCOIN_UNIT: &str = "display.bitcoin_unit";
 }
 
 impl Db {

@@ -15,7 +15,7 @@ import { Connections } from "./screens/connections/Connections";
 import { NewConnectionRoute } from "./screens/connections/AuthorizeConnection";
 import { Home } from "./screens/Home";
 import { BitcoinSettings } from "./screens/settings/Bitcoin";
-import { GeneralSettings } from "./screens/settings/General";
+import { DisplaySettings } from "./screens/settings/Display";
 import { NetworkSettings } from "./screens/settings/Network";
 import { Nip05Settings } from "./screens/settings/Nip05";
 import { NotificationSettings } from "./screens/settings/Notifications";
@@ -161,7 +161,7 @@ export const routes: RouteObject[] = [
         path: "/settings",
         element: <SettingsLayout />,
         children: [
-          { index: true, element: <GeneralSettings /> },
+          { index: true, element: <DisplaySettings /> },
           { path: "backup", element: <Backup /> },
           { path: "bitcoin", element: <BitcoinSettings /> },
           { path: "lightning", element: <LightningSettings /> },

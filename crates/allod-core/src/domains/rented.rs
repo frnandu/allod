@@ -238,7 +238,7 @@ impl DomainService {
         Ok(k)
     }
 
-    /// A fiat cap in sats now, at the owner's rate source. No rate, no payment.
+    /// A fiat cap in sats now, at the average exchange rate. No rate, no payment.
     pub(super) async fn fiat_cap_sats(&self, c: &FiatCap) -> Result<u64, String> {
         let price = self
             .btc_price(&c.currency)
@@ -247,19 +247,10 @@ impl DomainService {
         Ok((c.amount / price * 100_000_000.0).floor() as u64)
     }
 
-    /// The price of one bitcoin in `currency`, at the owner's rate source.
+    /// The price of one bitcoin in `currency`: the average of the rate sources.
     pub(super) async fn btc_price(&self, currency: &str) -> Result<f64, String> {
         let fiat = self.fiat.get().ok_or("no exchange rates here")?;
-        let source = self
-            .db
-            .config_get(allod_db::config_keys::FIAT_SOURCE)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|e| crate::RateSource::parse(&e.value))
-            .unwrap_or(crate::RateSource::Yadio);
-        let price =
-            fiat.price(source, &currency.to_ascii_uppercase()).await.map_err(|e| e.to_string())?;
+        let price = fiat.price(&currency.to_ascii_uppercase()).await.map_err(|e| e.to_string())?;
         if !(price.is_finite() && price > 0.0) {
             return Err("the exchange rate is not usable".into());
         }

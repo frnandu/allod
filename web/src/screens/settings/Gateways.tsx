@@ -26,6 +26,7 @@ import {
 import { useNow } from "../../lib/useNow";
 import { cn } from "../../lib/utils";
 import { Footer, message, useDomains } from "./Domains";
+import { satAmount, unitWord } from "../../lib/format";
 
 /**
  * Settings → Gateways (SPEC §12.7, §12.8): small public servers that pass HTTPS through
@@ -159,7 +160,7 @@ function PayElsewhere({
     return (
       <div className="space-y-2 rounded-lg border border-warn/60 p-3">
         <p>
-          <span className="font-medium">Main does not have enough to pay {sats.toLocaleString()} sats.</span>{" "}
+          <span className="font-medium">Main does not have enough to pay {satAmount(sats)}.</span>{" "}
           <span className="text-muted">Add funds to Main and Allod pays it by itself.</span>
         </p>
         <button type="button" className={linkButton} onClick={() => onElsewhere(true)}>
@@ -171,7 +172,7 @@ function PayElsewhere({
   return (
     <div className="space-y-3 rounded-lg border border-line p-3">
       <p>
-        <span className="font-medium">Pay {sats ? `${sats.toLocaleString()} sats ` : ""}from another wallet.</span>{" "}
+        <span className="font-medium">Pay {sats ? `${satAmount(sats)} ` : ""}from another wallet.</span>{" "}
         <span className="text-muted">Main pays none of it; {provider} confirms the payment here.</span>
       </p>
       {invoice ? (
@@ -261,7 +262,7 @@ export function GatewaySettings() {
               <p className="text-base font-semibold">No gateway yet</p>
               <p className="text-muted">
                 Without one, a domain answers BIP-353 wallets only, or every wallet from this machine's public IP. Use a
-                server you already have, or let Allod rent one at LNVPS or Sovereign Hybrid Compute and pay it in sats.
+                server you already have, or let Allod rent one at LNVPS or Sovereign Hybrid Compute and pay it in {unitWord()}.
               </p>
               <Button onClick={() => setAdding(true)}>
                 <Plus size={16} weight="bold" /> Add a gateway
@@ -320,7 +321,7 @@ export function GatewaySettings() {
                           <span className="block text-xs text-warn">
                             {w.elsewhere
                               ? "Waiting for a payment from another wallet. Open it for the invoice."
-                              : `Waiting for ${w.sats.toLocaleString()} sats: Main is short.`}
+                              : `Waiting for ${satAmount(w.sats)}: Main is short.`}
                           </span>
                         )
                       );
@@ -347,7 +348,7 @@ export function GatewaySettings() {
           <CardContent className="space-y-3 pt-6 text-sm">
             <div>
               <p className="flex items-center gap-2 font-medium">
-                <LnvpsLogo /> <ProviderLink provider="lnvps">LNVPS</ProviderLink> <Badge>paid in sats</Badge>
+                <LnvpsLogo /> <ProviderLink provider="lnvps">LNVPS</ProviderLink> <Badge>paid in {unitWord()}</Badge>
               </p>
               <p className="text-muted">
                 Allod signs in with its own Nostr key, buys the smallest monthly server, pays it from Main, sets it up over
@@ -416,13 +417,13 @@ function AddGateway({
               id: "lnvps" as const,
               icon: ({ size }: { size: number }) => <LnvpsLogo size={size} />,
               label: "Rent one at LNVPS",
-              body: "Allod buys a small server, pays it in sats from Main, sets it up and renews it.",
+              body: `Allod buys a small server, pays it in ${unitWord()} from Main, sets it up and renews it.`,
             },
             {
               id: "shc" as const,
               icon: ({ size }: { size: number }) => <ShcLogo size={size} />,
               label: "Rent one at Sovereign Hybrid Compute",
-              body: "US servers paid by the day, week, month or year. Allod pays them in sats from Main, sets them up and renews them.",
+              body: `US servers paid by the day, week, month or year. Allod pays them in ${unitWord()} from Main, sets them up and renews them.`,
             },
           ].map((o) => (
             <button
@@ -551,14 +552,14 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
       {quote && (
         <div className="space-y-1 rounded-lg bg-surface-2 p-3">
           <p className="text-base font-semibold">
-            {quote.total_sats.toLocaleString()} sats a {quote.interval}{" "}
+            {satAmount(quote.total_sats)} a {quote.interval}{" "}
             <span className="font-normal text-muted">
               ({fiat(quote.total_fiat.amount, quote.total_fiat.currency)})
             </span>
           </p>
           <p className="text-xs text-muted">
             Including {quote.vat_rate}% VAT{quote.fee_rate ? ` and a ${quote.fee_rate}% payment fee` : ""}; the server
-            itself is {quote.price_sats.toLocaleString()} sats.
+            itself is {satAmount(quote.price_sats)}.
           </p>
           <p className="text-muted">
             {quote.plan.cpu} CPU, {Math.round(quote.plan.memory / 2 ** 30)} GiB memory,{" "}
@@ -568,7 +569,7 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
       )}
       <Field
         label={`Pay at most (${currency}, VAT and fees included)`}
-        hint="Converted to sats when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it."
+        hint={`Converted to ${unitWord()} when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it.`}
       >
         <Input value={cap} onChange={(e) => setCap(e.target.value.replace(/[^\d.,]/g, ""))} inputMode="decimal" required />
       </Field>
@@ -587,7 +588,7 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
       <Footer
         onCancel={onCancel}
         busy={busy}
-        label={quote ? `Buy for ${quote.total_sats.toLocaleString()} sats` : "Buy"}
+        label={quote ? `Buy for ${satAmount(quote.total_sats)}` : "Buy"}
         disabled={!quote || tooLow || capAmount <= 0}
       />
     </form>
@@ -771,7 +772,7 @@ function ShcTermForm({
               }}
             />
             {TERM_LABEL[t.term]}: {perTerm(t.price_cents, t.term)}
-            {t.total_sats != null && <span className="text-muted">(about {t.total_sats.toLocaleString()} sats)</span>}
+            {t.total_sats != null && <span className="text-muted">(about {satAmount(t.total_sats)})</span>}
           </label>
         ))}
       </fieldset>
@@ -802,7 +803,7 @@ function ShcTermForm({
             {preview.due_cents != null ? (
               <>
                 You pay <span className="font-medium">{fiat(preview.due_cents, "USD")}</span>
-                {preview.due_sats != null && <> (about {preview.due_sats.toLocaleString()} sats)</>} now, from SHC credit
+                {preview.due_sats != null && <> (about {satAmount(preview.due_sats)})</>} now, from SHC credit
                 bought from Main. The server is then billed {perTerm(chosen!.price_cents, chosen!.term)}.
               </>
             ) : (
@@ -852,7 +853,7 @@ function ShcProvider({ account, onChange }: { account?: ShcAccount; onChange: (v
   return (
     <div>
       <p className="flex items-center gap-2 font-medium">
-        <ShcLogo /> <ProviderLink provider="shc">Sovereign Hybrid Compute</ProviderLink> <Badge>paid in sats</Badge>
+        <ShcLogo /> <ProviderLink provider="shc">Sovereign Hybrid Compute</ProviderLink> <Badge>paid in {unitWord()}</Badge>
       </p>
       <p className="text-muted">
         KVM servers in Kansas and Texas, billed in US dollars by the day, week, month or year. Allod buys account credit
@@ -1063,7 +1064,7 @@ function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domai
                 <span className="block font-medium">
                   {TERM_LABEL[p.term]}: {fiat(p.price.amount, p.price.currency)} a {p.term}
                   {p.total_sats != null && (
-                    <span className="font-normal text-muted"> (about {p.total_sats.toLocaleString()} sats)</span>
+                    <span className="font-normal text-muted"> (about {satAmount(p.total_sats)})</span>
                   )}
                 </span>
                 {(() => {
@@ -1091,7 +1092,7 @@ function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domai
       )}
       <Field
         label={`Pay at most per ${term} (USD)`}
-        hint="Converted to sats when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it."
+        hint={`Converted to ${unitWord()} when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it.`}
       >
         <Input value={capText} onChange={(e) => setCap(e.target.value.replace(/[^\d.,]/g, ""))} inputMode="decimal" required />
       </Field>
@@ -1276,13 +1277,13 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
               );
             })()}
             <p className="text-xs text-muted">
-              {planText(g, p)}. Paid so far: {(p.paid_sats ?? 0).toLocaleString()} sats. Paid until {date(g.expires_at)}.
+              {planText(g, p)}. Paid so far: {satAmount(p.paid_sats ?? 0)}. Paid until {date(g.expires_at)}.
             </p>
             {p.topup && !p.needs_funds && !p.pay_externally && (p.step === "pay" || p.step === "renew" || p.step === "term") && (
               <p className="text-xs text-muted">
                 {p.topup.tx
-                  ? `Paid ${p.topup.sats.toLocaleString()} sats for ${fiat(p.topup.amount_cents, "USD")} of credit; waiting for SHC to add it.`
-                  : `Paying ${p.topup.sats.toLocaleString()} sats for ${fiat(p.topup.amount_cents, "USD")} of SHC credit.`}
+                  ? `Paid ${satAmount(p.topup.sats)} for ${fiat(p.topup.amount_cents, "USD")} of credit; waiting for SHC to add it.`
+                  : `Paying ${satAmount(p.topup.sats)} for ${fiat(p.topup.amount_cents, "USD")} of SHC credit.`}
               </p>
             )}
             {p.manual_review && p.step === "provision" && (
@@ -1342,8 +1343,8 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
                 label={`Pay at most per ${p.plan.interval ?? p.plan.term ?? "month"} (${capCurrency(g, p)}${g.provider === "lnvps" ? ", VAT and fees included" : ""})`}
                 hint={
                   p.cap
-                    ? "Converted to sats when each invoice arrives."
-                    : `Now a sats limit: ${(g.renew_max_sats ?? 0).toLocaleString()} sats for renewals.`
+                    ? `Converted to ${unitWord()} when each invoice arrives.`
+                    : `Now a bitcoin limit: ${satAmount(g.renew_max_sats ?? 0)} for renewals.`
                 }
               >
                 <Input value={capInput} onChange={(e) => setCapInput(e.target.value.replace(/[^\d.,]/g, ""))} inputMode="decimal" />

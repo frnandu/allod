@@ -12,7 +12,9 @@ import {
 import { nip19 } from "nostr-tools";
 import { useEffect } from "react";
 import { Link, NavLink, Outlet } from "react-router";
-import { logout } from "../lib/api";
+import useSWR from "swr";
+import { fetcher, logout, type Settings } from "../lib/api";
+import { setBitcoinUnit, useBitcoinUnit } from "../lib/format";
 import { useLiveEvents } from "../lib/live";
 import { prismFailureLabel, usePrismFailures } from "../lib/prism";
 import { syncPush } from "../lib/push";
@@ -50,6 +52,12 @@ export function AppShell({ session }: { session: Session }) {
   }, []);
   // The owner's Nostr name and picture (from their public profile).
   const owner = useProfile(session.pubkey);
+  // How amounts are written: the node's setting, copied into this browser.
+  const settings = useSWR<Settings>("/api/settings", fetcher).data;
+  useEffect(() => {
+    if (settings?.bitcoin_unit) setBitcoinUnit(settings.bitcoin_unit);
+  }, [settings?.bitcoin_unit]);
+  const unit = useBitcoinUnit();
   return (
     <div className="v-grain min-h-screen pb-20 md:pb-0">
       <header className="sticky top-0 z-20 border-b border-line bg-surface/85 backdrop-blur">
@@ -114,7 +122,8 @@ export function AppShell({ session }: { session: Session }) {
         <BackupBanner />
         <AlertsBanner />
         <StandbyBitcoindBanner />
-        <Outlet />
+        {/* A new unit redraws the screen, so every amount on it is written the new way. */}
+        <Outlet key={unit} />
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-20 flex border-t border-line bg-surface/95 backdrop-blur md:hidden">

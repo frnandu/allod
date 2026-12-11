@@ -24,7 +24,7 @@ import {
   type ZeusEntry,
 } from "../../lib/api";
 import { useAccounts } from "../../lib/account";
-import { sats } from "../../lib/format";
+import { msatAmount, satAmount, unitLabel, unitWord } from "../../lib/format";
 import { prismFailureLabel } from "../../lib/prism";
 import { gatewayNotReady, gatewayReady } from "../../lib/gateways";
 import { cn } from "../../lib/utils";
@@ -171,7 +171,7 @@ export function items(d: PublicName, doms: Domains | undefined): Item[] {
           : "The wallet's offer was disabled, so payments fail. twelve.cash cannot delete the name; stop sharing it."
         : e.purchase.state === "paying"
           ? `The invoice is not paid yet${e.purchase.error ? ` (${e.purchase.error})` : ""}. Pay it from another wallet; Allod finishes the purchase when twelve.cash sees it.`
-          : `Paid ${e.purchase.price_sats.toLocaleString()} sats; twelve.cash has not published it yet${e.purchase.error ? ` (${e.purchase.error})` : ""}. Allod keeps trying.`,
+          : `Paid ${satAmount(e.purchase.price_sats)}; twelve.cash has not published it yet${e.purchase.error ? ` (${e.purchase.error})` : ""}. Allod keeps trying.`,
     });
   }
   for (const e of d.clank) {
@@ -196,7 +196,7 @@ export function items(d: PublicName, doms: Domains | undefined): Item[] {
         ? undefined
         : unpaid
           ? `The invoice is not paid yet${e.error ? ` (${e.error})` : ""}. Pay it from another wallet, or remove the attempt.`
-          : `Paid ${e.price_sats.toLocaleString()} sats; registration not confirmed yet (${e.error}). Allod keeps trying.`,
+          : `Paid ${satAmount(e.price_sats)}; registration not confirmed yet (${e.error}). Allod keeps trying.`,
       // Only a paid attempt must stay: nothing can finish an unpaid one silently.
       locked: e.state === "paid",
       action: busy
@@ -415,7 +415,7 @@ function AddressRow({
               tone="danger"
               title={`${prismFailureLabel(item.own.a.prism.stats.failed_count)}; open the address and Prism to retry`}
             >
-              <WarningCircle size={12} weight="fill" /> {sats(item.own.a.prism.stats.failed_msat)} sats not sent
+              <WarningCircle size={12} weight="fill" /> {msatAmount(item.own.a.prism.stats.failed_msat)} not sent
             </Badge>
           )}
         </p>
@@ -1517,13 +1517,13 @@ function PickService({
             onClick={() => onPick("twelve-free")}
           />
           <Choice
-            title={`twelve.cash · your name · ${TWELVE_CUSTOM_SATS.toLocaleString()} sats`}
+            title={`twelve.cash · your name · ${satAmount(TWELVE_CUSTOM_SATS)}`}
             body={<><span>{data.twelve_cash_available ? "Like satoshi@twelve.cash, paid by Allod." : mainnet}</span><Downsides items={[...REGISTRY_RISKS, { icon: Warning, tone: "warn", text: "One-off payment; name cannot be changed or deleted." }]} /></>}
             disabled={!data.twelve_cash_available}
             onClick={() => onPick("twelve-buy")}
           />
           <Choice
-            title={`clank.money · your name · ~${CLANK_SATS.toLocaleString()} sats`}
+            title={`clank.money · your name · ~${satAmount(CLANK_SATS)}`}
             body={<><span>{data.clank_available ? "Like mynode@clank.money, paid by Allod. You can point it elsewhere later." : mainnet}</span><Downsides items={[...REGISTRY_RISKS, { icon: Warning, tone: "warn", text: "One-off payment; registry keeps the name." }]} /></>}
             disabled={!data.clank_available}
             onClick={() => onPick("clank")}
@@ -1836,7 +1836,7 @@ function InvoicePanel({
     <div className="space-y-3 rounded-lg border border-line p-4">
       <p className="font-medium">Pay from another wallet</p>
       <p className="text-xs text-muted">{hint}</p>
-      <QrBlock value={invoice} caption="Scan it, or copy the invoice into the wallet that has the sats." />
+      <QrBlock value={invoice} caption={`Scan it, or copy the invoice into the wallet that has the ${unitWord()}.`} />
       {onPaid && (
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(onPaid)}>
           I paid it — check now
@@ -1944,7 +1944,7 @@ function ClankForm({
           <span className="shrink-0 font-mono text-muted">@clank.money</span>
         </div>
       </Field>
-      <Field label="Pay at most (sats)" hint="Allod checks the invoice and stops if it costs more.">
+      <Field label={`Pay at most (${unitLabel()})`} hint="Allod checks the invoice and stops if it costs more.">
         <Input inputMode="numeric" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} />
       </Field>
       {target !== "main" && (
@@ -1976,7 +1976,7 @@ function ClankForm({
       <FormFooter
         back={back}
         busy={busy}
-        label={`Buy for up to ${max.toLocaleString()} sats`}
+        label={`Buy for up to ${satAmount(max)}`}
         disabled={!user || max <= 0 || check?.valid === false || check?.available === false}
       />
     </form>
@@ -2019,7 +2019,7 @@ function ZeusForm({
   const pay = async (fee: number) => {
     setError(null);
     try {
-      setBusy(`Paying ${fee.toLocaleString()} sats…`);
+      setBusy(`Paying ${satAmount(fee)}…`);
       await publicName.zeusBuyPlus(fee);
       setBusy("Renaming…");
       onDone(await publicName.zeusRename(name, domain));
@@ -2038,7 +2038,7 @@ function ZeusForm({
         </p>
         <p>
           To change it to <span className="font-mono">{name}@{domain}</span>, ZEUS Pay+ costs{" "}
-          <span className="font-medium">{quote.fee.toLocaleString()} sats a year</span>, paid from Main. Allod checks the
+          <span className="font-medium">{satAmount(quote.fee)} a year</span>, paid from Main. Allod checks the
           invoice is for exactly that amount. The payment cannot be refunded.
         </p>
         {error && <Alert tone="danger" title="ZEUS Pay+">{error}</Alert>}
@@ -2047,7 +2047,7 @@ function ZeusForm({
             Keep the free name
           </Button>
           <Button disabled={!!busy} onClick={() => void pay(quote.fee)}>
-            {busy ?? `Pay ${quote.fee.toLocaleString()} sats`}
+            {busy ?? `Pay ${satAmount(quote.fee)}`}
           </Button>
         </div>
       </div>
@@ -2178,7 +2178,7 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
           </Button>
           <Button size="sm" disabled={busy || !fee} onClick={() => setConfirm(true)}>
             {zeus.plus_active ? "Extend a year" : "Get ZEUS Pay+"}
-            {fee ? ` · ${fee.toLocaleString()} sats` : ""}
+            {fee ? ` · ${satAmount(fee)}` : ""}
           </Button>
         </span>
       </div>
@@ -2244,9 +2244,9 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
               onBlur={() => {
                 if (zeus.auto_renew && max > 0 && max !== zeus.renew_max_sats) void run(() => publicName.zeusAutoRenew(true, max));
               }}
-              aria-label="Most to pay for a renewal, in sats"
+              aria-label={`Most to pay for a renewal, in ${unitWord()}`}
             />
-            <span className="pb-2 text-muted">sats a year</span>
+            <span className="pb-2 text-muted">{unitLabel()} a year</span>
           </div>
           {zeus.auto_renew && (
             <p className="text-xs text-muted">
@@ -2259,7 +2259,7 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
       <Modal open={confirm} onClose={() => setConfirm(false)} title={zeus.plus_active ? "Extend ZEUS Pay+?" : "Get ZEUS Pay+?"}>
         <div className="space-y-4 text-sm">
           <p>
-            Allod pays ZEUS Pay <span className="font-medium">{fee?.toLocaleString()} sats</span> from Main for one year
+            Allod pays ZEUS Pay <span className="font-medium">{satAmount(fee)}</span> from Main for one year
             {zeus.plus_active ? " more" : ""}. It checks that the invoice is for exactly that amount. The payment cannot be
             refunded.
           </p>
@@ -2273,7 +2273,7 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
                 if (fee) void run(() => publicName.zeusBuyPlus(fee));
               }}
             >
-              Pay {fee?.toLocaleString()} sats
+              Pay {satAmount(fee)}
             </Button>
           </div>
         </div>
@@ -2356,7 +2356,7 @@ function TwelveBuy({
         </label>
       )}
       <p className="text-muted">
-        Allod makes a BOLT12 offer for this name, pays twelve.cash {TWELVE_CUSTOM_SATS.toLocaleString()} sats and has it
+        Allod makes a BOLT12 offer for this name, pays twelve.cash {satAmount(TWELVE_CUSTOM_SATS)} and has it
         published once twelve.cash confirms the payment. The payment cannot be refunded.
       </p>
       {error && <Alert tone="danger" title="Could not buy the name">{error}</Alert>}
@@ -2384,14 +2384,14 @@ function TwelveBuy({
             Already bought one? Link it
           </Button>
           <Button type="submit" disabled={busy || !valid}>
-            {busy ? "Paying…" : `Buy for ${TWELVE_CUSTOM_SATS.toLocaleString()} sats`}
+            {busy ? "Paying…" : `Buy for ${satAmount(TWELVE_CUSTOM_SATS)}`}
           </Button>
         </span>
       </div>
       <Modal open={confirm} onClose={() => setConfirm(false)} title={`Buy ${user}@twelve.cash?`}>
         <div className="space-y-4 text-sm">
           <p>
-            Allod pays twelve.cash <span className="font-medium">{TWELVE_CUSTOM_SATS.toLocaleString()} sats</span> from{" "}
+            Allod pays twelve.cash <span className="font-medium">{satAmount(TWELVE_CUSTOM_SATS)}</span> from{" "}
             {fromMain || target === "main" ? "Main" : wallet}. It checks the invoice is for exactly that amount. The name
             cannot be changed or deleted later, and the payment cannot be refunded.
           </p>
@@ -2405,7 +2405,7 @@ function TwelveBuy({
                 void buy();
               }}
             >
-              Pay {TWELVE_CUSTOM_SATS.toLocaleString()} sats
+              Pay {satAmount(TWELVE_CUSTOM_SATS)}
             </Button>
           </div>
         </div>

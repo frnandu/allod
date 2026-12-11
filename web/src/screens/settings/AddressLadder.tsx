@@ -1,6 +1,7 @@
 import { Eye, HouseLine, ShieldCheck, Wallet, Warning, type Icon } from "@phosphor-icons/react";
 import { type PublicName } from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { satAmount, unitWord } from "../../lib/format";
 
 /**
  * The privacy ladder of Lightning address options (best first). Every step is described
@@ -52,13 +53,13 @@ export function ladder(d: PublicName): LadderStep[] {
       rank: 5,
       title: "Fully yours",
       promise: "Your domain and a small rented server that you control. No third party anywhere.",
-      cost: "Your domain + ~5k sats a month",
+      cost: `Your domain + ~${satAmount(5_000)} a month`,
       sees: NOBODY_SEES,
       redirect: { level: "ok", text: "No third party: your own domain and node answer payers" },
       ip: { level: "ok", text: "Hidden: only the gateway's IP is public" },
       wallets: EVERY,
       catch:
-        "A monthly bill. Allod will rent the server (paid in sats) and set it up for you. It only relays requests: it holds no keys or funds, which stay on your node.",
+        `A monthly bill. Allod will rent the server (paid in ${unitWord()}) and set it up for you. It only relays requests: it holds no keys or funds, which stay on your node.`,
       actions: [],
       upcoming: true,
       soon: "Have a server already? Run deploy/relay/allod-relay on it, then set its IP as the A record under Your domain → DNS provider.",
@@ -96,7 +97,7 @@ export function ladder(d: PublicName): LadderStep[] {
       rank: 2,
       title: "A name you pick",
       promise: "Your own name on a registry, no domain needed.",
-      cost: "1k–5k sats once",
+      cost: `${satAmount(1_000)}–${satAmount(5_000)} once`,
       sees: NOBODY_SEES,
       redirect: { level: "warn", text: "The registry could swap your offer, but only publicly: the record is signed for everyone to see, and Allod checks it" },
       ip: IP_HIDDEN,

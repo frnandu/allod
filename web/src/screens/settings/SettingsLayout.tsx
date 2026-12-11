@@ -1,8 +1,8 @@
-import { At, Bell, CurrencyBtc, Globe, IdentificationCard, Key, Lightning, ShieldCheck, SlidersHorizontal, Warning, WifiHigh, type Icon } from "@phosphor-icons/react";
+import { At, Bell, CurrencyBtc, Globe, IdentificationCard, Key, Lightning, Monitor, ShieldCheck, Warning, WifiHigh, type Icon } from "@phosphor-icons/react";
 import { NavLink, Outlet } from "react-router";
 import useSWR from "swr";
 import { fetcher, type InfoResponse, type NetworkStatus } from "../../lib/api";
-import { sats } from "../../lib/format";
+import { msatAmount } from "../../lib/format";
 import { prismFailureLabel, usePrismFailures } from "../../lib/prism";
 import { cn } from "../../lib/utils";
 
@@ -16,7 +16,7 @@ export const SETTINGS_SECTIONS: {
   /** Only on the appliance images (the host network helper answers). */
   appliance?: boolean;
 }[] = [
-  { to: "/settings", label: "General", hint: "Display currency", icon: SlidersHorizontal, end: true },
+  { to: "/settings", label: "Display", hint: "Currency, unit, mode", icon: Monitor, end: true },
   { to: "/settings/backup", label: "Backup seed", hint: "Recovery phrase", icon: Key },
   { to: "/settings/bitcoin", label: "Bitcoin", hint: "Chain source", icon: CurrencyBtc },
   { to: "/settings/lightning", label: "Lightning", hint: "Connectivity: Tor, gateway, IP", icon: Lightning },
@@ -80,7 +80,7 @@ export function SettingsLayout() {
                     )}
                   </span>
                   <span className={cn("hidden text-xs font-normal md:block", failed ? "text-danger" : "text-muted")}>
-                    {failed ? `${sats(failedMsat)} sats failed to send` : hint}
+                    {failed ? `${msatAmount(failedMsat)} failed to send` : hint}
                   </span>
                 </span>
               </NavLink>

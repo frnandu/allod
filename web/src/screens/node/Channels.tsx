@@ -11,7 +11,7 @@ import { Card } from "../../components/ui/card";
 import { CopyButton, Disclosure, Empty, Field, Modal } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { api, fetcher, type Balances, type Channel, type NodeInfo } from "../../lib/api";
-import { parseSats } from "../../lib/format";
+import { parseSats, satAmount, unitLabel, unitWord } from "../../lib/format";
 import { txUrl } from "../../lib/utils";
 import { feeRate, useFeeEstimates } from "../../components/FeeEstimates";
 
@@ -148,7 +148,7 @@ function Fundings({ c, network }: { c: Channel; network?: string }) {
               <>
                 {" "}
                 {direction === "out" ? "−" : "+"}
-                {change.toLocaleString()} sats
+                {satAmount(change)}
               </>
             )}{" "}
             ·{" "}
@@ -195,7 +195,7 @@ export function Channels() {
                   {c.counterparty_supports_splicing && (
                     <span
                       className="inline-flex text-accent"
-                      title="Supports splicing: sats can be added to this channel from on-chain (splice in) or moved out to an on-chain address (splice out) without closing it."
+                      title={`Supports splicing: ${unitWord()} can be added to this channel from on-chain (splice in) or moved out to an on-chain address (splice out) without closing it.`}
                       aria-label="Supports splicing"
                       role="img"
                     >
@@ -240,7 +240,7 @@ export function Channels() {
                 </span>
               </div>
               <p className="text-xs text-muted">
-                Capacity <span className="font-mono text-sm font-semibold tabular-nums text-fg">{c.capacity_sat.toLocaleString()}</span> sats
+                Capacity <span className="font-mono text-sm font-semibold tabular-nums text-fg">{satAmount(c.capacity_sat)}</span>
                 {c.is_announced && <> · routing fee {c.fee_base_msat ?? 0} msat + {c.fee_ppm ?? 0} ppm</>}
               </p>
               {pendingSplice(c) && <SpliceConfirming c={c} onDone={() => void mutate()} />}
@@ -301,7 +301,7 @@ function OpenChannel({ open, onClose, onDone }: { open: boolean; onClose: () => 
         <Field label="Peer" hint="node_id@host:port">
           <Input value={peer} onChange={(e) => setPeer(e.target.value)} placeholder="03abc…@203.0.113.1:9735" spellCheck={false} />
         </Field>
-        <Field label="Amount (sats)" hint="At least 20,000 sats, paid from your on-chain balance.">
+        <Field label={`Amount (${unitLabel()})`} hint={`At least ${satAmount(20_000)}, paid from your on-chain balance.`}>
           <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
         <label className="flex items-center gap-2 text-sm">
@@ -468,16 +468,16 @@ function SpliceChannel({
       <div className="space-y-4">
         <p className="text-sm text-muted">
           {direction === "in"
-            ? "Adds sats from your on-chain balance to this channel, so you can send more over it. No new channel: one on-chain transaction, its fee paid from your on-chain balance."
-            : "Moves sats from this channel to an on-chain address, without closing it. One on-chain transaction, its fee taken from the channel."}
+            ? `Adds ${unitWord()} from your on-chain balance to this channel, so you can send more over it. No new channel: one on-chain transaction, its fee paid from your on-chain balance.`
+            : `Moves ${unitWord()} from this channel to an on-chain address, without closing it. One on-chain transaction, its fee taken from the channel.`}
         </p>
         <Field
-          label="Amount (sats)"
+          label={`Amount (${unitLabel()})`}
           hint={
             max != null
               ? direction === "in"
-                ? `Up to about ${max.toLocaleString()} sats: your ${(onchainSat ?? 0).toLocaleString()} confirmed on-chain sats, less about ${feeGuess.toLocaleString()} for the transaction's fee.`
-                : `Up to ${max.toLocaleString()} sats (what you can send over it; the reserve stays).`
+                ? `Up to about ${satAmount(max)}: your ${satAmount(onchainSat ?? 0)} confirmed on-chain, less about ${satAmount(feeGuess)} for the transaction's fee.`
+                : `Up to ${satAmount(max)} (what you can send over it; the reserve stays).`
               : undefined
           }
         >
@@ -495,7 +495,7 @@ function SpliceChannel({
             <span>
               Use all
               <span className="block text-xs text-muted">
-                The node adds every confirmed on-chain sat it can, after the fee and any on-chain reserve it keeps for
+                The node adds all the confirmed on-chain funds it can, after the fee and any on-chain reserve it keeps for
                 anchor channels.
               </span>
             </span>

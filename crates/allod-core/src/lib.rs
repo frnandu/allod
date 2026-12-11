@@ -21,7 +21,7 @@ pub mod wallet;
 
 pub use apps::{App, AppError, AppService};
 pub use domains::{DomainConfig, DomainError, DomainService};
-pub use fiat::{FiatError, FiatService, RateSource, Rates};
+pub use fiat::{FiatError, FiatService, Quote, RateSource, Rates};
 pub use public_name::{PublicNameConfig, PublicNameError, PublicNameService};
 pub use push::{PushError, PushService};
 pub use wallet::{Allocation, ChannelFunding, Wallet, WalletConfig, WalletError, WalletEvent};

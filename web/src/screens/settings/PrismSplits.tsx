@@ -22,7 +22,7 @@ import {
   type PrismPayout,
   type PrismSplit,
 } from "../../lib/api";
-import { ago, dateTime, sats } from "../../lib/format";
+import { ago, dateTime, msatAmount, satAmount } from "../../lib/format";
 import { cn } from "../../lib/utils";
 
 /** The prism article: background on what splitting a payment at the sender's wallet means. */
@@ -164,18 +164,18 @@ function SplitHistory({ split }: { split: PrismSplit }) {
   return (
     <div className="space-y-1 text-xs text-muted">
       <div className="flex flex-wrap gap-x-3 gap-y-1">
-        {split.forwarded_msat > 0 && <span className="text-ok">{sats(split.forwarded_msat)} sats forwarded</span>}
+        {split.forwarded_msat > 0 && <span className="text-ok">{msatAmount(split.forwarded_msat)} forwarded</span>}
         {split.pending_count > 0 && (
           <span>
-            {sats(split.pending_msat)} sats on their way ({split.pending_count})
+            {msatAmount(split.pending_msat)} on their way ({split.pending_count})
           </span>
         )}
         {split.failed_count > 0 && (
           <span className="text-danger">
-            {sats(split.failed_msat)} sats not sent ({split.failed_count})
+            {msatAmount(split.failed_msat)} not sent ({split.failed_count})
           </span>
         )}
-        {split.skipped_msat > 0 && <span>{sats(split.skipped_msat)} sats under 1 sat, skipped</span>}
+        {split.skipped_msat > 0 && <span>{msatAmount(split.skipped_msat)} under 1 sat, skipped</span>}
       </div>
       {split.last_error && <p className="break-words text-danger/80">Last error: {split.last_error}</p>}
     </div>
@@ -199,8 +199,8 @@ function PayoutRow({ p }: { p: PrismPayout }) {
       <div className="min-w-0 space-y-0.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={PAYOUT_TONE[p.state]}>{p.state.toLowerCase()}</Badge>
-          <span className="font-medium">{sats(p.amount_msat)} sats</span>
-          {p.fee_msat > 0 && <span className="text-muted">fee {sats(p.fee_msat)}</span>}
+          <span className="font-medium">{msatAmount(p.amount_msat)}</span>
+          {p.fee_msat > 0 && <span className="text-muted">fee {msatAmount(p.fee_msat)}</span>}
           <span className="text-muted">{fromBps(p.percent_bps)}%</span>
         </div>
         <p className="truncate text-muted" title={p.destination}>
@@ -385,13 +385,13 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
             )}
             {stats && stats.failed_count > 0 && (
               <Badge tone="danger">
-                <Warning size={12} weight="fill" /> {sats(stats.failed_msat)} sats not sent
+                <Warning size={12} weight="fill" /> {msatAmount(stats.failed_msat)} not sent
               </Badge>
             )}
           </h3>
           <p className="text-xs text-muted">
             Send part of every payment this address receives on to other wallets. Percentages need not add
-            up to 100%: whatever is left stays here. A split under 1 sat is skipped.{" "}
+            up to 100%: whatever is left stays here. A split under {satAmount(1)} is skipped.{" "}
             <a
               href={PRISM_ARTICLE}
               target="_blank"
@@ -544,7 +544,7 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
                   {confirmClear === history.id ? (
                     <>
                       <span className="text-xs text-muted">
-                        Clear {sats(history.failed_msat)} sats?
+                        Clear {msatAmount(history.failed_msat)}?
                       </span>
                       <Button
                         variant="ghost"
@@ -646,11 +646,11 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
               <PrismLogo className="size-5" />
               {stats.failed_count > 0 ? (
                 <span>
-                  <span className="font-medium text-danger">{sats(stats.failed_msat)} sats</span> could not be
+                  <span className="font-medium text-danger">{msatAmount(stats.failed_msat)}</span> could not be
                   sent, in {stats.failed_count} {stats.failed_count === 1 ? "payout" : "payouts"}.
                 </span>
               ) : (
-                <span>{sats(stats.pending_msat)} sats on their way to their splits.</span>
+                <span>{msatAmount(stats.pending_msat)} on their way to their splits.</span>
               )}
             </span>
             {stats.failed_count > 0 && (
@@ -669,7 +669,7 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
           )}
           {stats.forwarded_msat > 0 && (
             <p className="text-xs text-muted">
-              {sats(stats.forwarded_msat)} sats forwarded so far, over {stats.payments}{" "}
+              {msatAmount(stats.forwarded_msat)} forwarded so far, over {stats.payments}{" "}
               {stats.payments === 1 ? "payment" : "payments"}.
             </p>
           )}
