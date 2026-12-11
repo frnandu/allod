@@ -288,6 +288,47 @@ pub async fn reveal(
     Ok(Json(json!({"recovery_phrase": phrase.as_str()})))
 }
 
+/// `GET /api/onchain/watch-only`: the on-chain wallet's account key, descriptor and first
+/// address, for a watch-only wallet app (Sparrow, Dove). Public keys only, but they show
+/// every address and balance, so owners only.
+pub async fn watch_only(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let owner = auth.require_owner()?.to_string();
+    // The configured network, else the one ldk-server runs on: never a guess, since the
+    // coin type (0' or 1') depends on it.
+    let network = match state.setup.network() {
+        Some(n) => n,
+        None => {
+            let ldk =
+                state.ldk.backend().await.map_err(|e| {
+                    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "NODE_NOT_READY", e)
+                })?;
+            ldk.node_info().await?.network.ok_or_else(|| {
+                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "NODE_NOT_READY", "network unknown")
+            })?
+        }
+    };
+    let w = state
+        .setup
+        .watch_only(network)
+        .map_err(map_error)?
+        .ok_or_else(|| ApiError::not_found("no recovery phrase stored"))?;
+    audit(&state, "watch_only_exported", json!({"by": owner}), unix_now()).await;
+    Ok(Json(json!({
+        "network": network,
+        "script_type": "p2wpkh",
+        "fingerprint": w.fingerprint,
+        "path": w.path,
+        "xpub": w.xpub,
+        "zpub": w.zpub,
+        "key_origin": w.key_origin,
+        "descriptor": w.descriptor,
+        "first_address": w.first_address,
+    })))
+}
+
 /// `GET /api/backup`: whether the recovery phrase backup was checked (SPEC §13.3).
 pub async fn backup_status(
     State(state): State<AppState>,

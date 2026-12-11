@@ -12,11 +12,13 @@ pub mod entropy;
 mod phrase;
 mod secrets;
 mod vault;
+mod watch;
 
 pub use derive::{KeyPair, NostrKeys};
 pub use phrase::{RecoveryPhrase, ENTROPY_SOURCE_LEN, SEED_MIX_TAG};
 pub use secrets::{create_private_dir, names as secret_names, write_file_with_mode, SecretStore};
 pub use vault::{Vault, VaultParams, ENCRYPTED_PREFIX};
+pub use watch::{watch_only, WatchOnly};
 
 /// Errors from this crate. Messages never contain secret material.
 #[derive(Debug, thiserror::Error)]

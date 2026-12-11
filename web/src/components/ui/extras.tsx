@@ -5,6 +5,20 @@ import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/utils";
 import { Button } from "./button";
 
+/** A link to another site, opened in a new tab. */
+export function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="font-medium text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
+    >
+      {children}
+    </a>
+  );
+}
+
 export function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
   const [state, setState] = useState<"idle" | "done" | "failed">("idle");
   return (

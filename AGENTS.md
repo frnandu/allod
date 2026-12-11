@@ -28,6 +28,12 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   signs with the owner's signer; anonymous zaps use a throwaway key derived from the zap key
   and the zap's random id. Allod publishes anonymous BOLT12 zaps itself; public ones need a
   second signature after payment (Send, or Activity → the payment → Publish zap).
+- **Watch-only export**: Settings → Bitcoin → Watch-only wallet gives the on-chain wallet's
+  account key (`[fingerprint/84h/0h/0h]zpub…`, for Dove), its descriptor
+  (`wpkh(…/<0;1>/*)#checksum`, for Sparrow) and first receive address, from
+  `GET /api/onchain/watch-only` (owner only, audited; `allod-keys/src/watch.rs`). The
+  network comes from `ALLOD_NETWORK`, else ldk-server: never guessed, since the coin type
+  depends on it. Only on-chain coins; channel funds need the node.
 - **Prisms**: an own Lightning address can forward a share of every payment it receives to
   other Lightning targets (LNURL, a Lightning address, a BIP-353 name or a BOLT12 offer).
   Percentages need not add up to 100%: the rest stays in the address's wallet. Each payout's

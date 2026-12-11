@@ -1994,6 +1994,48 @@ describe("setup wizard", () => {
     expect(screen.queryByText("Use this source")).toBeNull();
   });
 
+  it("exports the on-chain wallet as watch-only, only when asked", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let loaded = 0;
+    const w = {
+      network: "bitcoin",
+      script_type: "p2wpkh",
+      fingerprint: "73c5da0a",
+      path: "m/84'/0'/0'",
+      xpub: "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V",
+      zpub: "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs",
+      key_origin: "[73c5da0a/84h/0h/0h]zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs",
+      descriptor: "wpkh([73c5da0a/84h/0h/0h]xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)#abcd1234",
+      first_address: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+    };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings/chain-source": () => ({
+        default_mode: null, network: "bitcoin", editable: false, active: null, requested: null,
+        restart_pending: false, presets: [],
+      }),
+      "/api/onchain/watch-only": () => {
+        loaded += 1;
+        return w;
+      },
+    });
+    renderAt("/settings/bitcoin");
+    // Its own tab, next to the chain source.
+    fireEvent.click(await screen.findByRole("tab", { name: "Watch-only wallet" }));
+    expect((await screen.findByRole("link", { name: "Sparrow" })).getAttribute("href")).toBe("https://sparrowwallet.com/");
+    expect(screen.getByRole("link", { name: "Dove" }).getAttribute("href")).toBe("https://goldfish.getalby.com/wallet/");
+    fireEvent.click(await screen.findByText("Show watch-only key"));
+    expect(await screen.findByText(w.key_origin)).toBeTruthy();
+    expect(screen.getByText(w.first_address)).toBeTruthy();
+    expect(screen.getByText("m/84'/0'/0'")).toBeTruthy();
+    expect(screen.getByText("73c5da0a")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Descriptor" }));
+    expect(screen.getByText(w.descriptor)).toBeTruthy();
+    // Nothing was asked for before the owner opened it.
+    expect(loaded).toBe(1);
+  });
+
   it("offers fast sync on Home while Bitcoin is still syncing", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let fast: Record<string, unknown> = {

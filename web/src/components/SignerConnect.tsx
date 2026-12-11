@@ -22,19 +22,10 @@ import { copyText } from "../lib/clipboard";
 import { shorten } from "../lib/utils";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
+import { ExternalLink } from "./ui/extras";
 import { Input, Label } from "./ui/input";
 
 const card = "flex flex-col gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-4 sm:flex-row sm:items-center";
-
-const linkClass = "font-medium text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent";
-
-function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a href={href} target="_blank" rel="noreferrer" className={linkClass}>
-      {children}
-    </a>
-  );
-}
 
 function SignerOption({
   icon,

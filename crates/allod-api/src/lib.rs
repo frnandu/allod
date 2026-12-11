@@ -43,6 +43,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/push/subscriptions/{id}/test", post(routes::push::test))
         .route("/api/recovery-phrase", post(routes::setup::reveal))
         .route("/api/backup", get(routes::setup::backup_status))
+        .route("/api/onchain/watch-only", get(routes::setup::watch_only))
         .route("/api/backup/verify", post(routes::setup::verify_backup))
         .route("/api/settings", get(routes::settings::get).patch(routes::settings::patch))
         .route(
