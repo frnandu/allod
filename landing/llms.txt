@@ -9,6 +9,6 @@
 
 ## Project
 
-- [Website](https://allod.me/): what Allod does and how to install it on Linux, umbrelOS, StartOS, the ISO and Android.
+- [Website](https://allod.me/): what Allod does and how to install it on Linux, umbrelOS, StartOS, Archipelago, the ISO and Android.
 - [Source on Nostr](https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod): code, issues and pull requests (git over Nostr).
 - [Releases](https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod/releases?application=32267%3Adb4f2edcc9570a9bab7fe27bd8da5785e65d3b67c8098b78852a7646fb527126%3Aallod): signed on Nostr; stack bundles and install.sh (check with `ngit release view`).

@@ -6,7 +6,7 @@ web wallet, a REST API and Nostr Wallet Connect. Source and license (MIT):
 https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
 
 This guide covers a Debian or Ubuntu machine (a home server or a rented VPS), where you
-can run commands. For umbrelOS, StartOS and the Android app, see "Other platforms" at the
+can run commands. For umbrelOS, StartOS, Archipelago and the Android app, see "Other platforms" at the
 end: there you guide the person through clicks, there is nothing to run.
 
 The person owns the wallet and makes every decision. Your job is to ask the questions,
@@ -267,6 +267,11 @@ There is nothing to run on these: walk the person through the steps.
   from https://github.com/frnandu/allod-startos/releases/latest, check with
   `sha256sum -c --ignore-missing SHA256SUMS`, then Sideload it. Install StartOS's Bitcoin
   Core first if Allod should use it. Start Allod and run the Open setup task.
+- **Archipelago**: start the Bitcoin Knots or Core app first if Allod should use it, then
+  App Store → Allod → Install (wallet setup and the Accept Payments and Run a Lightning Node
+  goals offer it too). Open it from the dashboard: it uses Archipelago's signer, with no
+  link; pick an identity the person created, not the node default. The node must keep at
+  least one identity, or Archipelago does not start Allod.
 - **Android app**: a wallet on the phone, connected to the node over Nostr Wallet Connect.
   From Zapstore, or as an APK from the releases.
 
