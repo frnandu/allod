@@ -24,9 +24,11 @@ import rust.nostr.sdk.SingleLetterTag
 
 /**
  * In-app updates from NIP-82 releases (the events Zapstore uses). Only events signed by the
- * Allod release key count; the APK must hash to the signed `x`, be this app, have the signed
- * version code and the installed app's signing certificate. Android's package installer then
- * checks the signature again and asks the user to confirm.
+ * Allod release key count, and the download must hash to the signed `x`. On Android the APK
+ * must also be this app, with the signed version code and the installed app's signing
+ * certificate; Android's package installer then checks the signature again and asks the user to
+ * confirm. On the desktop an AppImage replaces itself and a Debian package goes to the system's
+ * package manager ([AppPackage]).
  */
 object Updater {
     /** The NIP-82 app identifier: the release package name, also in debug builds (`me.allod.debug`). */
@@ -79,10 +81,10 @@ object Updater {
         val seen = p.getLong("seen_code", 0)
         val current = AppPackage.versionCode
         if (seen in 1 until current) {
-            val notes = if (p.getLong("pending_code", 0) == current) p.getString("pending_notes", null) else null
+            val notes = if (p.getString("pending_version", null) == AppPackage.versionName) p.getString("pending_notes", null) else null
             whatsNew.value = WhatsNew(AppPackage.versionName, notes)
         }
-        if (seen != current) p.edit().putLong("seen_code", current).remove("pending_code").remove("pending_notes").apply()
+        if (seen != current) p.edit().putLong("seen_code", current).remove("pending_version").remove("pending_notes").apply()
     }
 
     /** Release notes of `version` from the relays, for updates installed elsewhere. */
@@ -117,7 +119,7 @@ object Updater {
         check(ctx)
     }
 
-    /** Asks the relays for the newest release and decides whether it is an update for this phone. */
+    /** Asks the relays for the newest release and decides whether it is an update for this device. */
     suspend fun check(ctx: Context) {
         val s = state.value
         if (s is State.Checking || s is State.Downloading || s is State.Installing) return
@@ -154,15 +156,8 @@ object Updater {
                 .author(publisher)
                 .ids(newest.assetIds.map { EventId.parse(it) })
             val assets = trusted(client.fetchEvents(assetFilter, Duration.ofSeconds(10)).toVec(), Nip82.KIND_ASSET)
-                .mapNotNull { ApkAsset.parse(it, APP_ID) }
-            UpdatePicker.pick(
-                newest,
-                assets,
-                installedCode = AppPackage.versionCode,
-                abis = AppPackage.abis,
-                sdk = AppPackage.sdk,
-                installedCerts = AppPackage.installedCerts(ctx),
-            )
+                .mapNotNull { ReleaseAsset.parse(it, APP_ID) }
+            AppPackage.pick(ctx, newest, assets)
         } finally {
             runCatching { client.shutdown() }
         }
@@ -175,7 +170,7 @@ object Updater {
 
     fun canInstall(ctx: Context) = AppPackage.canInstall(ctx)
 
-    /** Downloads, checks and hands the APK to Android's installer. */
+    /** Downloads, checks and installs the update (Android's installer, or [AppPackage] on the desktop). */
     suspend fun downloadAndInstall(ctx: Context, u: Pick.Update) {
         val s = state.value
         if (s is State.Downloading || s is State.Installing) return
@@ -184,12 +179,12 @@ object Updater {
             return
         }
         try {
-            val apk = download(ctx, u)
-            AppPackage.verify(ctx, apk, u.asset)
+            val file = download(ctx, u)
+            AppPackage.verify(ctx, file, u)
             state.value = State.Installing(u)
             // For the "what's new" sheet once the new version starts.
-            prefs(ctx).edit().putLong("pending_code", u.asset.versionCode).putString("pending_notes", u.release.notes).commit()
-            AppPackage.install(ctx, apk)
+            prefs(ctx).edit().putString("pending_version", u.release.version).putString("pending_notes", u.release.notes).commit()
+            AppPackage.install(ctx, file)
         } catch (e: Exception) {
             Wallets.log("Update failed: ${e.message}")
             state.value = State.Failed(e.message ?: e.javaClass.simpleName, u)
@@ -200,8 +195,9 @@ object Updater {
         val a = u.asset
         val dir = File(AppPackage.cacheDir(ctx), "updates").apply { mkdirs() }
         // Only the one being fetched stays.
-        dir.listFiles()?.filter { it.name != "${a.sha256}.apk" }?.forEach { it.delete() }
-        val out = File(dir, "${a.sha256}.apk")
+        val name = "${a.sha256}.${a.extension}"
+        dir.listFiles()?.filter { it.name != name }?.forEach { it.delete() }
+        val out = File(dir, name)
         if (out.exists() && sha256(out) == a.sha256) return@withContext out
         val urls = (a.urls + BLOSSOM.map { "$it/${a.sha256}" }).distinct()
         var last: Exception? = null
@@ -267,26 +263,29 @@ object Updater {
 
 /**
  * The installed app package and how an update is put in place. Android: the APK installer.
- * Desktop: the system's package manager installs updates, so [updatesSupported] is false.
+ * Desktop: an AppImage replaces its own file, a Debian package is installed with the system's
+ * package manager; a copy installed any other way (or run from Gradle) does not update itself.
  */
 expect object AppPackage {
     val updatesSupported: Boolean
     val versionCode: Long
     val versionName: String
-    val abis: List<String>
-    val sdk: Int
 
-    /** SHA-256 of the installed app's signing certificate(s), lowercase hex. */
-    fun installedCerts(ctx: Context): Set<String>
+    /** What the update screen says while [install] runs, and how updates are checked. */
+    val installingText: String
+    val trustText: String
+
+    /** The file of `release` this device can take, or why none fits. */
+    fun pick(ctx: Context, release: Release, assets: List<ReleaseAsset>): Pick
     fun canInstall(ctx: Context): Boolean
 
     /** Opens the system's "allow installs from this app" switch. */
     fun openInstallPermission(ctx: Context)
     fun cacheDir(ctx: Context): File
 
-    /** The file must be this app, with the signed version code and the same signing key. */
-    fun verify(ctx: Context, apk: File, a: ApkAsset)
+    /** The downloaded file (already matching the signed hash) must be this app, as the release says. */
+    fun verify(ctx: Context, file: File, update: Pick.Update)
 
-    /** Hands the checked file to the installer; the result arrives in [Updater.state]. */
-    suspend fun install(ctx: Context, apk: File)
+    /** Installs the checked file; the result arrives in [Updater.state] or the app restarts. */
+    suspend fun install(ctx: Context, file: File)
 }

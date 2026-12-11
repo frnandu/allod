@@ -125,7 +125,7 @@ fun UpdateScreen(nav: Nav) {
                     val a = update.asset
                     SettingRow(
                         "Released " + java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(update.release.releasedAt * 1000)),
-                        listOfNotNull("version code ${a.versionCode}", a.size?.let(::mb), a.variant).joinToString(" · "),
+                        listOfNotNull(a.versionCode?.let { "version code $it" }, a.size?.let(::mb), a.variant).joinToString(" · "),
                     )
                     val notes = notesText(update.release.notes)
                     if (notes.isNotEmpty()) {
@@ -146,7 +146,7 @@ fun UpdateScreen(nav: Nav) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    is State.Installing -> Text("Android is installing the update; the app restarts when it is done.", style = MaterialTheme.typography.bodyMedium)
+                    is State.Installing -> Text(net.allod.wallet.update.AppPackage.installingText, style = MaterialTheme.typography.bodyMedium)
                     is State.NeedsPermission -> {
                         Text(
                             "Android needs your permission for Allod to install updates. Turn on \"Allow from this source\", then come back.",
@@ -182,8 +182,7 @@ fun UpdateScreen(nav: Nav) {
                 ) { Updater.setAutoCheck(ctx, !auto) }
             }
             Text(
-                "Releases are Nostr events (NIP-82, as used by Zapstore) signed by the Allod release key. " +
-                    "The download must match the signed hash and be signed with the same key as this app; Android checks it again before installing.",
+                net.allod.wallet.update.AppPackage.trustText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),

@@ -29,10 +29,19 @@ actual object AppPackage {
     actual val updatesSupported = true
     actual val versionCode: Long get() = BuildConfig.VERSION_CODE.toLong()
     actual val versionName: String get() = BuildConfig.VERSION_NAME
-    actual val abis: List<String> get() = Build.SUPPORTED_ABIS.toList()
-    actual val sdk: Int get() = Build.VERSION.SDK_INT
+    private val abis: List<String> get() = Build.SUPPORTED_ABIS.toList()
+    private val sdk: Int get() = Build.VERSION.SDK_INT
 
-    actual fun installedCerts(ctx: Context): Set<String> = certsOf(
+    actual val installingText = "Android is installing the update; the app restarts when it is done."
+    actual val trustText = "Releases are Nostr events (NIP-82, as used by Zapstore) signed by the Allod release key. " +
+        "The download must match the signed hash and be signed with the same key as this app; Android checks it again before installing."
+
+    /** The APK for this phone's ABIs and API level, signed with the installed app's key. */
+    actual fun pick(ctx: Context, release: Release, assets: List<ReleaseAsset>): Pick =
+        UpdatePicker.pick(release, assets, versionCode, abis, sdk, installedCerts(ctx))
+
+    /** SHA-256 of the installed app's signing certificate(s), lowercase hex. */
+    private fun installedCerts(ctx: Context): Set<String> = certsOf(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
         } else {
@@ -62,7 +71,9 @@ actual object AppPackage {
 
     actual fun cacheDir(ctx: Context): File = ctx.cacheDir
 
-    actual fun verify(ctx: Context, apk: File, a: ApkAsset) {
+    actual fun verify(ctx: Context, file: File, update: Pick.Update) {
+        val apk = file
+        val a = update.asset
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else 0
         val info = ctx.packageManager.getPackageArchiveInfo(apk.path, flags)
             ?: throw IllegalStateException("The download is not an Android app")
@@ -75,7 +86,8 @@ actual object AppPackage {
         }
     }
 
-    actual suspend fun install(ctx: Context, apk: File): Unit = withContext(Dispatchers.IO) {
+    actual suspend fun install(ctx: Context, file: File): Unit = withContext(Dispatchers.IO) {
+        val apk = file
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(ctx.packageName)

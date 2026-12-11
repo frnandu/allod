@@ -180,7 +180,7 @@ a REST API, and Nostr Wallet Connect. License: MIT.
 | `web/` | React 19 + Vite + Tailwind UI (embedded into the binary); Vitest + Playwright |
 | `images/`, `deploy/` | Dockerfiles/entrypoints and the production Compose bundle + regtest overlay |
 | `allod/`, `umbrel-app-store.yml`, `packaging/startos`, `iso/` | platform packages and appliance images |
-| `android/` | NWC wallet app (`me.allod`), Kotlin Multiplatform + Compose: Android (published on Nostr, NIP-82/Zapstore, by `scripts/publish-nostr.sh`) and Linux desktop (`just desktop-run`, `just desktop-package`); shared code in `app/src/jvmSharedMain` |
+| `android/` | NWC wallet app (`me.allod`), Kotlin Multiplatform + Compose: Android (published on Nostr, NIP-82/Zapstore, by `scripts/publish-app.sh` with the desktop packages) and Linux desktop (`just desktop-run`, `just desktop-package`); shared code in `app/src/jvmSharedMain` |
 
 ## First run and sign-in
 
@@ -371,10 +371,11 @@ just compose-check               # when touching deploy/compose.yaml or .env.exa
 ## Releasing
 
 A server release (`vX.Y.Z`) follows `docs/releasing.md` step by step: CHANGELOG section,
-CI on the exact commit, tag to GitHub, `publish-nostr.sh --skip-android`, the umbrelOS
+CI on the exact commit, tag to GitHub, `publish-nostr.sh` (server only), the umbrelOS
 bump, the served installer. It lists the traps met before (cancelled vs failed CI runs,
 yanked crates, tags that differ on Nostr, editing a script while it runs). The Android
-app has its own versions and is released only when asked.
+app has its own versions, tags (`android-vX.Y.Z`) and script (`publish-app.sh`, Android and
+Linux desktop), and is released only when asked.
 
 This repository's forge is Grasp (git over Nostr; ngit, gitworkshop.dev),
 not GitHub or GitLab. Use ngit for issues, pull requests, reviews, CI and

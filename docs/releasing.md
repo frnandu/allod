@@ -56,17 +56,17 @@ A Nostr tag that differs is fixed with `git push --force origin refs/tags/vX.Y.Z
 only after the owner agrees: it rewrites a published ref.
 
 ```sh
-scripts/publish-nostr.sh X.Y.Z --skip-android --yes
+scripts/publish-nostr.sh X.Y.Z --yes
 ```
 
-- `--skip-android`: a server release does not publish the Android app (section 4).
+- It publishes the server only; the app has its own script (section "Android app").
 - It takes a long time (every image goes to Blossom): run it in the background, log to a
   file, and **do not edit `scripts/publish-nostr.sh` while it runs**. Bash reads the
   script as it goes; an edit makes it fail at the end with a syntax error that is not
   in the file.
 - Blossom servers out of quota (`HTTP 403 … storage quota exceeded`) are not fatal when
   the others store the blob.
-- Notes need changing after publishing: `scripts/publish-nostr.sh X.Y.Z --skip-android
+- Notes need changing after publishing: `scripts/publish-nostr.sh X.Y.Z
   --skip-images --replace --yes` (the release keeps its files) and
   `gh release edit vX.Y.Z --notes-file <(scripts/release-notes.sh X.Y.Z)`.
 
@@ -98,7 +98,8 @@ umbrelOS offers an update only when `version` in `allod/umbrel-app.yml` changes.
 
 Own version (`android/version.properties`, `just android-version`), own notes
 (`android/CHANGELOG.md`), own tag `android-vX.Y.Z`, published with
-`scripts/publish-nostr.sh X.Y.Z --android-only`. Only when the owner asks for it.
+`scripts/publish-app.sh X.Y.Z` (`just publish-app X.Y.Z`): Android and the Linux desktop
+packages in one release. Only when the owner asks for it.
 
 On Nostr the two are separate NIP-82 apps: `allod` (server, display name "allod Node",
 exactly so) and `me.allod` (Android, "Allod", the name Zapstore shows). A release has no

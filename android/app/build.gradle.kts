@@ -10,7 +10,7 @@ plugins {
 
 /**
  * The version is android/version.properties (`version=X.Y.Z`), and nowhere else: release and
- * debug builds use it, scripts/publish-nostr.sh refuses a release whose tag has another one, and
+ * debug builds use it, scripts/publish-app.sh refuses a release whose tag has another one, and
  * Zapstore checks the APK's version against it. Change it with `just android-version X.Y.Z`.
  *
  * The version code must grow with every release (NIP-82 and Android both rely on it):
@@ -186,7 +186,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            // Unsigned without ALLOD_ANDROID_KEYSTORE; publish-nostr.sh refuses that.
+            // Unsigned without ALLOD_ANDROID_KEYSTORE; publish-app.sh refuses that.
             signingConfig = if (releaseKeystore != null) signingConfigs.getByName("release") else null
         }
     }
@@ -251,6 +251,8 @@ compose.desktop {
             modules("java.instrument", "java.naming", "java.net.http", "jdk.unsupported", "jdk.crypto.ec", "jdk.localedata")
             linux {
                 packageName = "allod"
+                // dpkg sorts X.Y.Z~rcN before X.Y.Z; jpackage alone would give both X.Y.Z.
+                debPackageVersion = appVersion.replace("-rc", "~rc")
                 iconFile.set(project.file("desktop/allod.png"))
                 debMaintainer = "allod@allod.me"
                 menuGroup = "Office;Finance"

@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Publishes a release of the Allod wallet app on Nostr: Android, and the Linux desktop app for
+# this machine's CPU. It is its own NIP-82 application, me.allod, next to the server's `allod`
+# (scripts/publish-nostr.sh), with its own versions (android/version.properties), notes
+# (android/CHANGELOG.md) and tags (android-v<version>). Signed by the Allod release key through
+# ngit:
+#   1. builds the Android app from the tag, signs it with the release key and checks it
+#      (scripts/android-release-check.sh apk)
+#   2. builds the desktop packages from the same tag (scripts/desktop-package.sh): a .deb and
+#      an AppImage, platform linux-x86_64 (or linux-aarch64 on an arm64 machine)
+#   3. pushes the tag to the nostr remote
+#   4. publishes me.allod@<version> with the three files, also on the Zapstore relay: Zapstore
+#      lists it, and the Android and desktop apps update themselves from it. Release notes:
+#      the "## <version>" section of android/CHANGELOG.md.
+# The first release also creates the NIP-82 app (name, icon, android/app-description.md).
+#
+# Usage: scripts/publish-app.sh <version> [options]
+#   scripts/publish-app.sh 0.4.7
+# Options:
+#   --ref TAG        git tag to build from (default android-v<version>)
+#   --notes TEXT     release notes instead of android/CHANGELOG.md
+#   --skip-desktop   Android only, no Linux desktop packages
+#   --yes            do not ask before publishing
+#
+# Needs: git, ngit with the Allod account (ngit account login), a git remote with a nostr://
+# URL, JDK 17 (with jpackage), an Android SDK with build-tools (ANDROID_HOME or
+# android/local.properties), unzip, curl, dpkg-deb and fakeroot (desktop), and the release
+# signing key:
+#   ALLOD_ANDROID_KEYSTORE           path to the keystore (keep it out of the repository)
+#   ALLOD_ANDROID_KEYSTORE_PASSWORD  its password
+#   ALLOD_ANDROID_KEY_ALIAS          key alias (default allod)
+#   ALLOD_ANDROID_KEY_PASSWORD       key password (default: the keystore password)
+# android/release-cert.sha256 at the tag pins that key's certificate; every release must be
+# signed with it, or installed apps refuse the update.
+set -euo pipefail
+
+SIGNER=${ALLOD_NOSTR_SIGNER:-allod}
+RELAYS=(wss://relay.ditto.pub wss://relay.primal.net)
+APP=me.allod
+ICON=https://allod.me/icon-512.png
+# Where Zapstore reads the app's source; same as repository in android/zapstore.yaml.
+REPOSITORY=https://gitworkshop.dev/npub1md8jahxf2u9fh2mlufaa3kjhshn96wm8eqyck7y99fmyd76jwynq99sxe7/relay.ngit.dev/allod
+die() { echo "error: $*" >&2; exit 1; }
+step() { printf '\n== %s\n' "$*" >&2; }
+
+version='' ref='' notes='' desktop=1 yes=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --ref) ref=${2:?--ref needs a value}; shift 2 ;;
+    --notes) notes=${2:?--notes needs a value}; shift 2 ;;
+    --skip-desktop) desktop=0; shift ;;
+    --yes) yes=1; shift ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) [ -z "$version" ] || die "one version only"; version=${1#v}; shift ;;
+  esac
+done
+[ -n "$version" ] || die "usage: $0 <version> [options] (see --help)"
+ref=${ref:-android-v$version}
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+tools=(git ngit unzip); [ "$desktop" = 1 ] && tools+=(curl dpkg-deb fakeroot)
+for t in "${tools[@]}"; do command -v "$t" >/dev/null || die "missing $t$([ "$desktop" = 1 ] && echo " (--skip-desktop leaves out the desktop packages)")"; done
+# The remote with a nostr:// push URL, whatever its name (origin in an ngit clone).
+nostr_remote=$(git remote -v | awk '$2 ~ /^nostr:\/\// && $3 == "(push)" { print $1; exit }')
+[ -n "$nostr_remote" ] || die "no git remote with a nostr:// URL"
+git show-ref --verify -q "refs/tags/$ref" || die "no git tag $ref (create it on the commit to release)"
+commit=$(git rev-parse --verify -q "$ref^{commit}") || die "unknown git ref $ref"
+
+# Fail before anything is built or published.
+scripts/android-release-check.sh code "$version" >/dev/null
+# Zapstore checks the APK against the source at the release tag, so the tag must carry this
+# exact version and package.
+app_version=$(git show "$commit:android/version.properties" 2>/dev/null | sed -n 's/^version=//p' | tr -d '[:space:]')
+[ "$app_version" = "$version" ] \
+  || die "android/version.properties at $ref is ${app_version:-missing}, not $version: run \`just android-version $version\`, commit, and tag that commit"
+git show "$commit:android/app/build.gradle.kts" | grep -q "namespace = \"$APP\"" \
+  || die "android/app/build.gradle.kts at $ref does not declare namespace \"$APP\": Zapstore would flag the APK as differing from its source"
+# Zapstore finds the source of an APK by its version: a tag v<version> (a server release) wins
+# over android-v<version>, so it must not name other code.
+if v_commit=$(git rev-parse -q --verify "refs/tags/v$version^{commit}"); then
+  [ "$v_commit" = "$commit" ] \
+    || die "tag v$version (server release) is on another commit than $ref; Zapstore would check the app against it: release the app as another version"
+fi
+if [ -z "${ALLOD_ANDROID_KEYSTORE:-}" ] || [ ! -f "$ALLOD_ANDROID_KEYSTORE" ]; then
+  die "ALLOD_ANDROID_KEYSTORE must name the Android release keystore"
+fi
+[ -n "${ALLOD_ANDROID_KEYSTORE_PASSWORD:-}" ] || die "ALLOD_ANDROID_KEYSTORE_PASSWORD is not set"
+git cat-file -e "$commit:android/release-cert.sha256" 2>/dev/null \
+  || die "android/release-cert.sha256 is missing at $ref: commit the release certificate's SHA-256 first"
+if [ "$desktop" = 1 ] && ! git cat-file -e "$commit:scripts/desktop-package.sh" 2>/dev/null; then
+  echo "note: $ref has no desktop app (scripts/desktop-package.sh): Android only" >&2
+  desktop=0
+fi
+if [ -z "$notes" ]; then
+  notes=$(git show "$commit:android/CHANGELOG.md" 2>/dev/null \
+    | awk -v v="## $version" '$0 == v {on=1; next} on && /^## / {exit} on {print}' \
+    | sed -e '/./,$!d' | tac | sed -e '/./,$!d' | tac)
+  [ -n "$notes" ] || die "no \"## $version\" section in android/CHANGELOG.md at $ref (or pass --notes)"
+fi
+app_new=0
+ngit release app view "$APP" >/dev/null 2>&1 </dev/null || app_new=1
+if [ "$app_new" = 1 ]; then
+  git cat-file -e "$commit:android/app-description.md" 2>/dev/null \
+    || die "android/app-description.md is missing at $ref (needed to create the NIP-82 app)"
+fi
+
+work=$(mktemp -d)
+trap 'git worktree remove --force "$work/src" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+git worktree add -q --detach "$work/src" "$commit"
+mkdir -p "$work/dist"
+
+step "Building the Android app $APP $version from $ref"
+[ -f android/local.properties ] && cp android/local.properties "$work/src/android/local.properties"
+(cd "$work/src/android" && ./gradlew --no-daemon -q clean assembleRelease >&2)
+apk="$work/dist/allod-android-$version.apk"
+cp "$work/src/android/app/build/outputs/apk/release/app-release.apk" "$apk"
+step "Checking the APK"
+platform_args=()
+for p in $(bash "$work/src/scripts/android-release-check.sh" apk "$apk" "$version"); do platform_args+=(--platform "$p"); done
+
+desktop_files=()
+if [ "$desktop" = 1 ]; then
+  step "Building the desktop app $APP $version from $ref"
+  mapfile -t desktop_out < <(bash "$work/src/scripts/desktop-package.sh" "$work/dist")
+  [ "${#desktop_out[@]}" = 3 ] || die "scripts/desktop-package.sh printed ${#desktop_out[@]} lines, not 3"
+  desktop_files=("${desktop_out[0]}" "${desktop_out[1]}")
+  desktop_platform=${desktop_out[2]}
+  platform_args+=(--platform "$desktop_platform")
+fi
+
+cat >&2 <<EOF
+
+About to publish on Nostr, signed by the "$SIGNER" account (public, hard to retract):
+  release   $APP@$version  channel main  commit ${commit:0:12}
+  platforms ${platform_args[*]//--platform /}
+  files     $(cd "$work/dist" && echo *)
+  git tag   push $ref to nostr
+  app       $([ "$app_new" = 1 ] && echo "create NIP-82 app $APP (first release)" || echo "-")
+  relays    ${RELAYS[*]} and relay.zapstore.dev
+  notes:
+EOF
+while IFS= read -r line; do echo "    $line"; done <<<"$notes" >&2
+if [ "$yes" != 1 ]; then
+  read -r -p "Publish? [y/N] " a </dev/tty
+  case $a in y|Y|yes) ;; *) die "nothing published" ;; esac
+fi
+
+relay_args=()
+for r in "${RELAYS[@]}"; do relay_args+=(--relay "$r"); done
+
+step "Pushing tag $ref to the nostr remote ($nostr_remote)"
+git push "$nostr_remote" "refs/tags/$ref:refs/tags/$ref" </dev/null
+
+if [ "$app_new" = 1 ]; then
+  step "Creating the NIP-82 app $APP"
+  ngit --signer "$SIGNER" release app init --id "$APP" --name Allod \
+    --summary "Lightning wallet for your Allod node, over Nostr Wallet Connect" \
+    --description-file "$work/src/android/app-description.md" \
+    --icon "$ICON" --website https://allod.me --license MIT \
+    --repository "$REPOSITORY" \
+    "${platform_args[@]}" --zapstore-relay "${relay_args[@]}" </dev/null
+fi
+
+# The desktop packages need their MIME type set (the apps tell them apart by it), which only a
+# manifest can do; ngit reads the APK's own platforms there.
+asset_args=(--file "$apk" "${platform_args[@]}")
+if [ "${#desktop_files[@]}" -gt 0 ]; then
+  cat >"$work/release-$APP.yaml" <<EOF
+schema: 1
+application: $APP
+assets:
+  - file: "$apk"
+  - file: "${desktop_files[0]}"
+    mime: application/vnd.debian.binary-package
+    platforms: [$desktop_platform]
+  - file: "${desktop_files[1]}"
+    mime: application/vnd.appimage
+    platforms: [$desktop_platform]
+EOF
+  asset_args=(--manifest "$work/release-$APP.yaml")
+fi
+step "Publishing release $APP@$version"
+ngit --signer "$SIGNER" release publish "$version" --app "$APP" --channel main --tag "$ref" \
+  --notes="$notes" \
+  "${asset_args[@]}" \
+  --add-application-platforms --zapstore-relay \
+  "${relay_args[@]}" </dev/null
+
+step "Done: $APP@$version"
+echo "  zapstore: https://zapstore.dev/apps/$APP" >&2
+exit 0

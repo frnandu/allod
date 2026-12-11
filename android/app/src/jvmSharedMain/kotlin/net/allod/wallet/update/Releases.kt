@@ -4,17 +4,21 @@ import org.json.JSONObject
 
 /**
  * NIP-82 (software applications, nips#2526) as far as updating this app goes: kind 30063
- * releases point at kind 3063 assets; an Android asset carries the APK's sha256 (`x`), its
- * `version_code`, platforms (`f`), minimum API level and signing certificate hashes.
+ * releases point at kind 3063 assets. Every asset carries the file's sha256 (`x`), MIME type
+ * (`m`) and platforms (`f`); an Android asset also its `version_code`, minimum API level and
+ * signing certificate hashes. The desktop app comes as a Debian package and an AppImage
+ * (platforms `linux-x86_64`, `linux-aarch64`).
  *
  * Everything here works on events whose signature and author were already checked; it only
- * decides which release and which APK fit this phone.
+ * decides which release and which file fit this device.
  */
 object Nip82 {
     const val KIND_APP = 32267
     const val KIND_RELEASE = 30063
     const val KIND_ASSET = 3063
     const val APK_MIME = "application/vnd.android.package-archive"
+    const val DEB_MIME = "application/vnd.debian.binary-package"
+    const val APPIMAGE_MIME = "application/vnd.appimage"
 
     fun tags(e: JSONObject, name: String): List<String> {
         val arr = e.optJSONArray("tags") ?: return emptyList()
@@ -55,11 +59,13 @@ data class Release(
     }
 }
 
-/** One APK of a release (kind 3063). */
-data class ApkAsset(
+/** One file of a release (kind 3063): an APK, a Debian package or an AppImage. */
+data class ReleaseAsset(
     val id: String,
     val sha256: String,
-    val versionCode: Long,
+    val mime: String,
+    /** Android only: required there, and absent from desktop packages. */
+    val versionCode: Long?,
     val version: String,
     val urls: List<String>,
     val size: Long?,
@@ -69,21 +75,32 @@ data class ApkAsset(
     val minAllowedVersionCode: Long?,
     val variant: String?,
 ) {
+    /** File name extension of the download, as installers expect it. */
+    val extension: String
+        get() = when (mime) {
+            Nip82.DEB_MIME -> "deb"
+            Nip82.APPIMAGE_MIME -> "AppImage"
+            else -> "apk"
+        }
+
     companion object {
         private val HEX64 = Regex("^[0-9a-f]{64}$")
+        private val MIMES = setOf(Nip82.APK_MIME, Nip82.DEB_MIME, Nip82.APPIMAGE_MIME)
 
-        /** An APK asset of `appId`, or null for anything else (other app, MIME type, missing fields). */
-        fun parse(e: JSONObject, appId: String): ApkAsset? {
+        /** An asset of `appId` this app can install, or null for anything else (other app, MIME type, missing fields). */
+        fun parse(e: JSONObject, appId: String): ReleaseAsset? {
             if (e.optInt("kind") != Nip82.KIND_ASSET) return null
             if (Nip82.tag(e, "i") != appId) return null
-            if (Nip82.tag(e, "m") != Nip82.APK_MIME) return null
+            val mime = Nip82.tag(e, "m")?.takeIf { it in MIMES } ?: return null
             val x = Nip82.tag(e, "x")?.lowercase()?.takeIf { HEX64.matches(it) } ?: return null
-            val code = Nip82.tag(e, "version_code")?.toLongOrNull() ?: return null
+            val code = Nip82.tag(e, "version_code")?.toLongOrNull()
             val certs = Nip82.tags(e, "apk_certificate_hash").map { it.lowercase().replace(":", "") }.filter { HEX64.matches(it) }.toSet()
-            if (certs.isEmpty()) return null // required for APKs
-            return ApkAsset(
+            // Required for APKs.
+            if (mime == Nip82.APK_MIME && (code == null || certs.isEmpty())) return null
+            return ReleaseAsset(
                 id = e.optString("id"),
                 sha256 = x,
+                mime = mime,
                 versionCode = code,
                 version = Nip82.tag(e, "version").orEmpty(),
                 // Plain https only; Blossom servers are tried after these.
@@ -101,7 +118,7 @@ data class ApkAsset(
 
 /** What the newest release means for the installed app. */
 sealed interface Pick {
-    data class Update(val release: Release, val asset: ApkAsset, val required: Boolean) : Pick
+    data class Update(val release: Release, val asset: ReleaseAsset, val required: Boolean) : Pick
     data object UpToDate : Pick
 
     /** A newer release exists that this phone cannot take; `reason` says why. */
@@ -116,14 +133,14 @@ object UpdatePicker {
      */
     fun pick(
         release: Release,
-        assets: List<ApkAsset>,
+        assets: List<ReleaseAsset>,
         installedCode: Long,
         abis: List<String>,
         sdk: Int,
         installedCerts: Set<String>,
     ): Pick {
-        val mine = assets.filter { it.id in release.assetIds }
-        val newer = mine.filter { it.versionCode > installedCode }
+        val mine = assets.filter { it.id in release.assetIds && it.mime == Nip82.APK_MIME }
+        val newer = mine.filter { (it.versionCode ?: 0) > installedCode }
         if (newer.isEmpty()) return Pick.UpToDate
         val platforms = abis.map { "android-$it" }
         val forPhone = newer.filter { a -> a.platforms.any { it in platforms } }
@@ -132,9 +149,30 @@ object UpdatePicker {
         if (forSdk.isEmpty()) return Pick.Unusable(release, "needs a newer Android version (API ${forPhone.minOf { it.minSdk ?: 0 }})")
         val signed = forSdk.filter { a -> a.certHashes.any { it in installedCerts } }
         if (signed.isEmpty()) return Pick.Unusable(release, "signed with a different key than this installation (a debug or other build)")
-        val best = signed.sortedWith(compareByDescending<ApkAsset> { it.versionCode }.thenBy { it.variant != null }).first()
+        val best = signed.sortedWith(compareByDescending<ReleaseAsset> { it.versionCode }.thenBy { it.variant != null }).first()
         val required = mine.mapNotNull { it.minAllowedVersionCode }.maxOrNull()?.let { installedCode < it } ?: false
         return Pick.Update(release, best, required)
+    }
+
+    /**
+     * Picks the desktop package of `release` for this computer: a newer version than
+     * `installedVersion`, in the format this copy was installed from (`mime`: a Debian package
+     * or an AppImage) and for its platform (`linux-x86_64`, ...). Desktop packages carry no
+     * version code, so the release version decides.
+     */
+    fun pickDesktop(
+        release: Release,
+        assets: List<ReleaseAsset>,
+        installedVersion: String,
+        platform: String,
+        mime: String,
+    ): Pick {
+        if (Versions.compare(release.version, installedVersion) <= 0) return Pick.UpToDate
+        val format = if (mime == Nip82.DEB_MIME) "Debian package" else "AppImage"
+        val mine = assets.filter { it.id in release.assetIds && it.mime == mime }
+        val forPlatform = mine.filter { platform in it.platforms }
+        if (forPlatform.isEmpty()) return Pick.Unusable(release, "there is no $format of it for $platform")
+        return Pick.Update(release, forPlatform.sortedBy { it.variant != null }.first(), required = false)
     }
 }
 

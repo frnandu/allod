@@ -1,7 +1,7 @@
 # Allod for Android: changes
 
 Each release has a `## <version>` section (the Allod release version, e.g. `## 0.4.2`).
-`scripts/publish-nostr.sh` publishes that section as the NIP-82 release notes: Zapstore shows
+`scripts/publish-app.sh` publishes that section as the NIP-82 release notes: Zapstore shows
 them, and the app shows them in "What's new" after updating. Write for users, newest first.
 The app shows the notes as plain text: short one-line bullets, no headings.
 
