@@ -2,6 +2,7 @@ import { Plug, Plus } from "@phosphor-icons/react";
 import { Link } from "react-router";
 import useSWR from "swr";
 import { Amount } from "../../components/Amount";
+import { MobileAppButton } from "../../components/MobileApp";
 import { Badge } from "../../components/ui/badge";
 import { Card } from "../../components/ui/card";
 import { Empty } from "../../components/ui/extras";
@@ -20,9 +21,12 @@ export function Connections() {
           <h1 className="text-3xl font-semibold">Connections</h1>
           <p className="text-sm text-muted">Apps that use your wallet through Nostr Wallet Connect.</p>
         </div>
-        <Link to="/connections/new" className="inline-flex h-10 items-center gap-2 rounded-full bg-accent px-5 text-sm font-medium text-accent-fg">
-          <Plus size={16} weight="bold" /> New connection
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <MobileAppButton variant="outline" />
+          <Link to="/connections/new" className="inline-flex h-10 items-center gap-2 rounded-full bg-accent px-5 text-sm font-medium text-accent-fg">
+            <Plus size={16} weight="bold" /> New connection
+          </Link>
+        </div>
       </div>
       {error && <p className="text-sm text-muted">{String(error.message)}</p>}
       {data?.length ? (

@@ -1,6 +1,7 @@
 import { CaretRight, Check, Copy, X } from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/utils";
 import { Button } from "./button";
@@ -104,7 +105,9 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
   if (!open) return null;
-  return (
+  // On document.body: an ancestor with a backdrop filter (the sticky header) would otherwise
+  // be the box `fixed` is placed in, and the dialog would sit in the header, off screen.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" onClick={onClose}>
       <div
         role="dialog"
@@ -123,7 +126,8 @@ export function Modal({
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

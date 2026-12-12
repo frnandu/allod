@@ -11,25 +11,39 @@ export const SCOPES: { id: string; label: string; hint: string }[] = [
   { id: "sign_message", label: "Sign messages", hint: "Sign with the node key (not for isolated connections)" },
 ];
 
-export type Preset = "readonly" | "budget" | "full" | "custom";
+export type Preset = "receive" | "full" | "custom";
 
-export const PRESETS: { id: Preset; label: string; scopes: string[]; budgetSats?: number }[] = [
-  { id: "readonly", label: "Read-only", scopes: ["get_balance", "lookup_invoice", "list_transactions", "get_info"] },
+export const PRESETS: { id: Preset; label: string; hint: string; scopes: string[] }[] = [
   {
-    id: "budget",
-    label: "Payments with budget",
-    scopes: ["pay_invoice", "get_balance", "make_invoice", "lookup_invoice", "list_transactions", "notifications"],
-    budgetSats: 10_000,
+    id: "receive",
+    label: "Receive only",
+    hint: "Gets paid and sees its history, cannot pay",
+    scopes: ["get_balance", "make_invoice", "lookup_invoice", "list_transactions", "get_info", "notifications"],
   },
   {
     id: "full",
     label: "Full access",
+    hint: "Pays and receives, within the budget below",
     scopes: ["pay_invoice", "get_balance", "make_invoice", "lookup_invoice", "list_transactions", "get_info", "notifications"],
   },
-  { id: "custom", label: "Custom", scopes: [] },
+  { id: "custom", label: "Custom", hint: "Pick each permission yourself", scopes: [] },
 ];
 
 export const RENEWALS = ["daily", "weekly", "monthly", "yearly", "never"] as const;
+
+/** Budget amounts one tap away, in sats. */
+export const BUDGET_STEPS = [1_000, 10_000, 100_000, 1_000_000];
+
+/** "daily" → "Daily". */
+export function renewalLabel(r: string): string {
+  return r.charAt(0).toUpperCase() + r.slice(1);
+}
+
+/** How long a budget lasts, after an amount: "a month", "in total". */
+export function renewalPhrase(r: string): string {
+  const per: Record<string, string> = { daily: "a day", weekly: "a week", monthly: "a month", yearly: "a year" };
+  return per[r] ?? "in total";
+}
 
 export const EXPIRIES: { label: string; days: number | null }[] = [
   { label: "Never", days: null },

@@ -242,6 +242,14 @@ function authHeaders(): Record<string, string> {
 }
 
 /** GET with the session, for SWR. */
+/** `GET /api/mobile-app`: where to get the Android app (`apk` from its newest signed release). */
+export interface MobileApp {
+  zapstore_url: string;
+  website_url: string;
+  apk: { version: string; filename: string; url: string; sha256: string; size: number | null } | null;
+  error: string | null;
+}
+
 export async function fetcher<T>(path: string): Promise<T> {
   return parse<T>(await fetch(path, { headers: { Accept: "application/json", ...authHeaders() } }));
 }

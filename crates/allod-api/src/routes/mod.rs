@@ -8,6 +8,7 @@ pub mod domains;
 pub mod fastsync;
 pub mod lightning;
 pub mod lnurl;
+pub mod mobile;
 pub mod network;
 pub mod nip05;
 pub mod node;
