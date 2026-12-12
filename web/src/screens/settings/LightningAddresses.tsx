@@ -8,6 +8,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { CopyButton, Field, Modal, QrBlock, Tabs } from "../../components/ui/extras";
+import { Tip } from "../../components/ui/tip";
 import { Input } from "../../components/ui/input";
 import {
   ApiError,
@@ -251,10 +252,12 @@ export function LightningAddressSettings() {
     <section className="space-y-3" aria-label="Lightning addresses">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">Lightning addresses</h2>
-          <p className="text-sm text-muted">
-            Addresses like alice@example.com: share one and anyone can pay you any amount, without an invoice.
-          </p>
+          <h2 className="flex items-center gap-1.5 text-lg font-semibold">
+            Lightning addresses
+            <Tip label="About Lightning addresses">
+              Addresses like alice@example.com: share one and anyone can pay you any amount, without an invoice.
+            </Tip>
+          </h2>
         </div>
         <Button size="sm" onClick={() => (setDialog((n) => n + 1), setOpen(true))} aria-label="Add a Lightning address">
           <Plus size={16} weight="bold" /> Add
@@ -462,7 +465,10 @@ function AddressOffer({ item }: { item: Item }) {
   const offer = own ?? data?.find((o) => o.offer_id === item.offerId)?.offer;
   return (
     <section className="space-y-1">
-      <h3 className="font-medium">BOLT12 offer</h3>
+      <h3 className="flex items-center gap-1 font-medium">
+        BOLT12 offer
+        <Tip label="About the offer">The address resolves to this offer; payments to either arrive in the same wallet.</Tip>
+      </h3>
       {offer ? (
         <div className="flex items-center gap-2 rounded-lg bg-surface-2 p-2">
           <span className="min-w-0 flex-1 truncate font-mono text-xs" title={offer}>
@@ -475,7 +481,6 @@ function AddressOffer({ item }: { item: Item }) {
           {error ? message(error) : data ? "This wallet no longer has the offer." : "Loading…"}
         </p>
       )}
-      <p className="text-xs text-muted">The address resolves to this offer; payments to either arrive in the same wallet.</p>
     </section>
   );
 }
@@ -813,7 +818,8 @@ function TargetEditor({
         {toNwc && (
           <Field
             label={a.target === "nwc" ? "New connection link (optional)" : "Connection link"}
-            hint="nostr+walletconnect://… from the wallet that should receive. It needs make_invoice, plus lookup_invoice and payment notifications for payment checks and zap receipts; give it no pay permission."
+            hint="nostr+walletconnect://… from the wallet that should receive."
+            tip="It needs make_invoice, plus lookup_invoice and payment notifications for payment checks and zap receipts; give it no pay permission."
           >
             <Input
               type="password"
@@ -954,9 +960,12 @@ function NatureEditor({
             </p>
           )}
           {others > 0 && (
-            <p className="text-xs text-muted">
-              The domain's other {others === 1 ? "address answers" : `${others} addresses answer`} LNURL too; change any of
-              them in its own dialog.
+            <p className="flex items-center gap-1 text-xs text-muted">
+              Applies to this address only.
+              <Tip label="About the domain's other addresses">
+                The domain&apos;s other {others === 1 ? "address answers" : `${others} addresses answer`} LNURL too; change any
+                of them in its own dialog.
+              </Tip>
             </p>
           )}
         </div>
@@ -1400,7 +1409,7 @@ function NewDomain({ onAdded, back }: { onAdded: (v: Domains, id: number) => voi
     >
       <Field
         label="Domain"
-        hint="A domain you control. For BIP-353 its DNS must use DNSSEC. Its DNS provider is set in Domains."
+        tip="A domain you control. For BIP-353 its DNS must use DNSSEC. Its DNS provider is set in Domains."
       >
         <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="pay.example.com" required autoFocus />
       </Field>
@@ -1759,7 +1768,7 @@ function TwelveLinkOrFree({
       </p>
       {how === "bought" && (
         <>
-          <Field label="The name you want" hint="Payers see it as the description of the payment.">
+          <Field label="The name you want" tip="Payers see it as the description of the payment.">
             <Input
               value={address}
               onChange={(e) => {
@@ -1846,7 +1855,7 @@ function InvoicePanel({
         <div className="space-y-2">
           <Field
             label="Payment preimage"
-            hint="The 64-character proof the wallet shows after paying. Allod sends it to clank.money."
+            tip="The 64-character proof the wallet shows after paying. Allod sends it to clank.money."
           >
             <Input
               value={preimage}
@@ -1944,7 +1953,7 @@ function ClankForm({
           <span className="shrink-0 font-mono text-muted">@clank.money</span>
         </div>
       </Field>
-      <Field label={`Pay at most (${unitLabel()})`} hint="Allod checks the invoice and stops if it costs more.">
+      <Field label={`Pay at most (${unitLabel()})`} tip="Allod checks the invoice and stops if it costs more.">
         <Input inputMode="numeric" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} />
       </Field>
       {target !== "main" && (
@@ -2164,8 +2173,12 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
   return (
     <div className="space-y-3 rounded-lg bg-surface-2 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="font-medium">
-          ZEUS Pay+{" "}
+        <p className="flex items-center gap-1 font-medium">
+          ZEUS Pay+
+          <Tip label="About ZEUS Pay+">
+            A yearly ZEUS Pay subscription that lets you choose your own name and domain. Without it the address keeps the
+            name ZEUS Pay picked, and keeps working.
+          </Tip>{" "}
           {zeus.plus_active && zeus.plus_expires_at ? (
             <Badge tone="ok">until {dateOf(zeus.plus_expires_at)}</Badge>
           ) : (
@@ -2182,12 +2195,6 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
           </Button>
         </span>
       </div>
-      {!zeus.plus_active && (
-        <p className="text-xs text-muted">
-          A yearly ZEUS Pay subscription that lets you choose your own name and domain. Without it the address keeps the
-          name ZEUS Pay picked, and keeps working.
-        </p>
-      )}
       {zeus.plus_error && <p className="text-xs text-warn">{zeus.plus_error}</p>}
       {zeus.plus_active && (
         <>
@@ -2235,6 +2242,9 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
                 onChange={(e) => void run(() => publicName.zeusAutoRenew(e.target.checked, max || undefined))}
               />
               Renew automatically, paying at most
+              <Tip label="About renewing">
+                Allod pays from Main up to 3 days before the end, and stops if the price went above your limit.
+              </Tip>
             </label>
             <Input
               className="w-28"
@@ -2248,11 +2258,6 @@ function ZeusPlusPanel({ zeus, onChange }: { zeus: ZeusEntry; onChange: (v: Publ
             />
             <span className="pb-2 text-muted">{unitLabel()} a year</span>
           </div>
-          {zeus.auto_renew && (
-            <p className="text-xs text-muted">
-              Allod pays from Main up to 3 days before the end, and stops if the price went above your limit.
-            </p>
-          )}
         </>
       )}
       {error && <Alert tone="danger" title="ZEUS Pay+">{error}</Alert>}
@@ -2472,13 +2477,15 @@ function AlbyForm({
         }
       }}
     >
-      {!entry && (
-        <p className="text-xs text-muted">One Alby account gives one address; for another address, use another Alby account.</p>
-      )}
       <ol className="space-y-3">
         <li className="space-y-2">
           <p>
             <span className="font-medium">1. Get a connection string.</span>{" "}
+            {!entry && (
+              <Tip label="One address per Alby account" className="mr-1">
+                One Alby account gives one address; for another address, use another Alby account.
+              </Tip>
+            )}
             <span className="text-muted">
               It lets Alby make invoices for this node, never pay. Payments go to {accountName}. It is shown once; getting
               it again replaces the old one.

@@ -9,6 +9,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { CopyButton, Field, Modal } from "../../components/ui/extras";
+import { Tip } from "../../components/ui/tip";
 import { Input } from "../../components/ui/input";
 import {
   domains as api,
@@ -236,16 +237,15 @@ export function GatewaySettings() {
       <section className="space-y-3" aria-label="Gateways">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold">Gateways</h2>
-            <p className="text-sm text-muted">
-              A small public server that gives your domains a fixed address and passes HTTPS through to this node over
-              WireGuard, without decrypting it. Your home IP stays hidden, and the server cannot read or change invoices: it
-              can only block them. It can also carry Lightning connections to your node, in{" "}
-              <Link className="underline" to="/settings/lightning">
-                Settings → Lightning
-              </Link>
-              .
-            </p>
+            <h2 className="flex items-center gap-1.5 text-lg font-semibold">
+              Gateways
+              <Tip label="About gateways">
+                A small public server that passes HTTPS through to this node over WireGuard, without decrypting it. The
+                server cannot read or change invoices: it can only block them. It can also carry Lightning connections to
+                your node (Settings → Lightning).
+              </Tip>
+            </h2>
+            <p className="text-sm text-muted">A fixed public address for your domains, with your home IP hidden.</p>
           </div>
           <Button size="sm" onClick={() => setAdding(true)} aria-label="Add a gateway">
             <Plus size={16} weight="bold" /> Add
@@ -481,7 +481,7 @@ function ManualForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Do
       <Field label="Public IPv4 of the server">
         <Input value={ipv4} onChange={(e) => setIpv4(e.target.value)} placeholder="203.0.113.10" required />
       </Field>
-      <Field label="Port 443 on that server" hint="Shared: other websites keep working; HTTPS is routed by domain name.">
+      <Field label="Port 443 on that server" tip="Shared: other websites keep working; HTTPS is routed by domain name.">
         <select
           className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm"
           value={mode}
@@ -569,7 +569,7 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
       )}
       <Field
         label={`Pay at most (${currency}, VAT and fees included)`}
-        hint={`Converted to ${unitWord()} when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it.`}
+        tip={`Converted to ${unitWord()} when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it.`}
       >
         <Input value={cap} onChange={(e) => setCap(e.target.value.replace(/[^\d.,]/g, ""))} inputMode="decimal" required />
       </Field>
@@ -577,8 +577,8 @@ function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Dom
       <label className="flex items-start gap-2">
         <input type="checkbox" className="mt-1" checked={autoRenew} onChange={(e) => setAutoRenew(e.target.checked)} />
         <span>
-          Renew every {quote?.interval ?? "month"} automatically, 3 days before it ends, if it costs at most this.
-          <span className="block text-xs text-muted">Without renewal the server stops when the paid time ends.</span>
+          Renew every {quote?.interval ?? "month"} automatically, 3 days before it ends, if it costs at most this.{" "}
+          <Tip label="Without renewal">Without renewal the server stops when the paid time ends.</Tip>
         </span>
       </label>
       <p className="text-xs text-muted">
@@ -811,7 +811,7 @@ function ShcTermForm({
             )}
           </p>
         ) : null)}
-      <Field label="Pay at most per term (USD)" hint="Replaces this gateway's cap: the new term costs more or less.">
+      <Field label="Pay at most per term (USD)" tip="Replaces this gateway's cap: the new term costs more or less.">
         <Input
           value={cap}
           placeholder={String(capAmount)}
@@ -966,11 +966,10 @@ function ShcAccountForm({
           </Field>
           <Field
             label="Or a full-scope API key"
-            hint="Needed if the account signs in with a second factor. Create one in SHC's account settings (scope: full)."
+            tip="Needed if the account signs in with a second factor. Create one in SHC's account settings (scope: full). Kept, like the password, as a secret file on this node, never in its database."
           >
             <Input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="shc_live_…" autoComplete="off" />
           </Field>
-          <p className="text-xs text-muted">Kept as a secret file on this node, never in its database.</p>
         </>
       ) : (
         <>
@@ -1092,7 +1091,7 @@ function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domai
       )}
       <Field
         label={`Pay at most per ${term} (USD)`}
-        hint={`Converted to ${unitWord()} when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it.`}
+        tip={`Converted to ${unitWord()} when each invoice arrives, so it follows the exchange rate. Allod refuses an invoice above it. Buying and each automatic renewal are your approval for SHC's payment confirmations: Allod confirms them only up to this limit.`}
       >
         <Input value={capText} onChange={(e) => setCap(e.target.value.replace(/[^\d.,]/g, ""))} inputMode="decimal" required />
       </Field>
@@ -1100,16 +1099,10 @@ function ShcForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domai
       <label className="flex items-start gap-2">
         <input type="checkbox" className="mt-1" checked={autoRenew} onChange={(e) => setAutoRenew(e.target.checked)} />
         <span>
-          Renew every {term} automatically, shortly before it ends, if it costs at most this.
-          <span className="block text-xs text-muted">
-            Without renewal SHC suspends the server 7 days after the paid time ends.
-          </span>
+          Renew every {term} automatically, shortly before it ends, if it costs at most this.{" "}
+          <Tip label="Without renewal">Without renewal SHC suspends the server 7 days after the paid time ends.</Tip>
         </span>
       </label>
-      <p className="text-xs text-muted">
-        Buying and each automatic renewal are your approval for SHC's payment confirmations: Allod confirms them only up
-        to this limit.
-      </p>
       {busy && <Waiting>Checking SHC's price and starting the purchase…</Waiting>}
       {error && <Alert tone="danger" title="Could not buy it">{error}</Alert>}
       <Footer
@@ -1341,7 +1334,7 @@ function GatewayDetail({ g, onChange, onClose }: { g: GatewayEntry; onChange: (v
             >
               <Field
                 label={`Pay at most per ${p.plan.interval ?? p.plan.term ?? "month"} (${capCurrency(g, p)}${g.provider === "lnvps" ? ", VAT and fees included" : ""})`}
-                hint={
+                tip={
                   p.cap
                     ? `Converted to ${unitWord()} when each invoice arrives.`
                     : `Now a bitcoin limit: ${satAmount(g.renew_max_sats ?? 0)} for renewals.`

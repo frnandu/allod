@@ -1699,6 +1699,9 @@ fn inbound_channel(t: &T, inbound_msat: u64) {
         reserve_sat: 0,
         counterparty_reserve_sat: 0,
         counterparty_supports_splicing: false,
+        counterparty_fee_base_msat: None,
+        counterparty_fee_ppm: None,
+        counterparty_cltv_expiry_delta: None,
     });
 }
 

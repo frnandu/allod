@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/utils";
+import { Tip } from "./tip";
 import { Button } from "./button";
 
 /** A link to another site, opened in a new tab. */
@@ -20,8 +21,24 @@ export function ExternalLink({ href, children }: { href: string; children: React
   );
 }
 
-export function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
+/** `compact`: an icon only, `label` as its name, for copying next to small print. */
+export function CopyButton({ value, label = "Copy", compact }: { value: string; label?: string; compact?: boolean }) {
   const [state, setState] = useState<"idle" | "done" | "failed">("idle");
+  if (compact)
+    return (
+      <button
+        type="button"
+        aria-label={state === "done" ? "Copied" : label}
+        title={state === "failed" ? "Could not copy" : label}
+        onClick={async () => {
+          setState((await copyText(value)) ? "done" : "failed");
+          setTimeout(() => setState("idle"), 1500);
+        }}
+        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+      >
+        {state === "done" ? <Check size={14} className="text-ok" /> : <Copy size={14} />}
+      </button>
+    );
   return (
     <Button
       size="sm"
@@ -131,10 +148,13 @@ export function Modal({
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({ label, hint, tip, children }: { label: string; hint?: string; tip?: ReactNode; children: ReactNode }) {
   return (
     <label className="block space-y-1">
-      <span className="text-sm font-medium">{label}</span>
+      <span className="flex items-center gap-1 text-sm font-medium">
+        {label}
+        {tip && <Tip label={`About: ${label}`}>{tip}</Tip>}
+      </span>
       {children}
       {hint && <span className="block text-xs text-muted">{hint}</span>}
     </label>

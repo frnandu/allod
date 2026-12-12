@@ -7,6 +7,7 @@ pub mod contacts;
 pub mod domains;
 pub mod fastsync;
 pub mod lightning;
+pub mod liquidity;
 pub mod lnurl;
 pub mod mobile;
 pub mod network;

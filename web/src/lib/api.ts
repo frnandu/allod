@@ -701,6 +701,95 @@ export const liquidity = {
   set: (body: LiquidityRequest) => api.put<LiquiditySettings>(LIQUIDITY_SETTINGS, body),
 };
 
+/** Inbound channels bought at Amboss Magma: a seller opens a channel to this node and is
+ * paid (from Main, a hold invoice) only once it is open. */
+export const MAGMA = "/api/liquidity/magma";
+
+export type LiquidityOrderState =
+  | "ordering"
+  | "awaiting_payment"
+  | "paying"
+  | "paid"
+  | "open"
+  | "failed"
+  | "canceled"
+  | "expired";
+
+export interface LiquidityOrder {
+  id: number;
+  provider: string;
+  provider_name: string;
+  order_id: string | null;
+  state: LiquidityOrderState;
+  /** Magma's own order state (`WAITING_FOR_CHANNEL_OPEN`, …). */
+  provider_status: string | null;
+  /** The address the seller connects to. */
+  connection_uri: string;
+  private: boolean;
+  usd_cents: number;
+  /** Inbound size expected at order time, and as Magma reports it. */
+  est_size_sat: number;
+  size_sat: number | null;
+  invoice: string | null;
+  /** What Main pays. */
+  invoice_sat: number | null;
+  payment_tx: string | null;
+  /** Who paid: Main, or another wallet (Magma reported the payment held). */
+  paid_from: "main" | "external" | null;
+  seller_pubkey: string | null;
+  seller_alias: string | null;
+  user_channel_id: string | null;
+  lease_blocks: number | null;
+  fee_rate_cap_ppm?: number | null;
+  base_fee_cap_sat?: number | null;
+  invoice_expires_at?: number | null;
+  /** About when the seller may close the channel (unix seconds). */
+  lease_ends_at: number | null;
+  error: string | null;
+  paid_at: number | null;
+  opened_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MagmaView {
+  /** false: this installation cannot buy channels. */
+  available: boolean;
+  name?: string;
+  terms_url?: string;
+  mainnet?: boolean;
+  /** `pubkey@host:port` the seller connects to; null with `connection_error` saying why. */
+  connection_uri?: string | null;
+  connection_error?: string | null;
+  /** The node announces a name and address: it takes public channels. */
+  may_announce?: boolean;
+  terms_accepted?: boolean;
+  /** Inbound sats one US dollar buys now (an estimate). */
+  sats_per_usd?: number | null;
+  min_usd_cents?: number;
+  min_size_sat?: number | null;
+  max_size_sat?: number;
+  /** What Main could pay over Lightning now (null: unknown). */
+  main_balance_sat?: number | null;
+  outbound_sat?: number | null;
+  /** What $1 costs in sats now (the averaged exchange rate). */
+  dollar_sat?: number | null;
+  orders: LiquidityOrder[];
+}
+
+export const magma = {
+  order: (body: { size_sat: number; private?: boolean; accept_terms?: boolean }) =>
+    api.post<LiquidityOrder>(`${MAGMA}/orders`, body),
+  pay: (id: number, amount_sat: number) => api.post<LiquidityOrder>(`/api/liquidity/orders/${id}/pay`, { amount_sat }),
+  cancel: (id: number) => api.del<LiquidityOrder>(`/api/liquidity/orders/${id}`),
+};
+
+/** US cents Magma asks for `size` inbound sats (at least its $5 minimum), as the server
+ * computes it. */
+export function magmaCents(size: number, satsPerUsd: number, minCents = 500) {
+  return Math.max(minCents, Math.ceil((size * 100) / Math.max(1, satsPerUsd)));
+}
+
 // ---------------------------------------------------------------- node (M2)
 
 export interface NodeInfo {
@@ -813,6 +902,11 @@ export interface Channel {
   counterparty_reserve_sat?: number;
   /** The peer advertised splicing when it last connected. */
   counterparty_supports_splicing?: boolean;
+  /** What the peer charges to forward a payment to us over this channel (its channel update):
+   * payers through it pay this; our own payments never do. Absent until the peer sends one. */
+  counterparty_fee_base_msat?: number | null;
+  counterparty_fee_ppm?: number | null;
+  counterparty_cltv_expiry_delta?: number | null;
   /** Its funding transactions, oldest first: the one that opened it, then each splice's,
    * with what a splice did (`direction`, and `change_sat` in capacity) when known. */
   fundings?: {

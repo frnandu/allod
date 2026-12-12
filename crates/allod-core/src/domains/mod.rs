@@ -19,6 +19,7 @@ pub mod lightning;
 pub mod lnurl;
 pub mod lnvps;
 pub mod lsps2;
+pub mod magma;
 pub mod mailbox;
 pub mod nip05;
 pub mod njalla;
@@ -137,6 +138,10 @@ pub struct DomainConfig {
     /// The stack's LSPS2 LSP (`ALLOD_LSPS2_LSP`): suggested, and in use until the owner
     /// picks one.
     pub env_lsps2: Option<String>,
+    /// Magma GraphQL API URL; `None`: [`magma::DEFAULT_URL`].
+    pub magma_url: Option<String>,
+    /// Amboss account API URL (login, API keys); `None`: [`magma::DEFAULT_ACCOUNT_URL`].
+    pub amboss_account_url: Option<String>,
 }
 
 /// What a domain's own checks found (SPEC §12.1).
@@ -178,6 +183,7 @@ pub struct DomainService {
     desec: desec::Desec,
     lnvps: lnvps::Lnvps,
     shc: shc::Shc,
+    magma: magma::Magma,
     cfg: DomainConfig,
     wallet: Arc<OnceCell<Arc<Wallet>>>,
     apps: Arc<OnceCell<Arc<AppService>>>,
@@ -212,6 +218,12 @@ pub struct DomainService {
     lsps2_offers: lsps2::OfferCache,
     /// SHC's catalog and the account's credit, as last asked (for an hour).
     shc_quote_cache: shc::QuoteCache,
+    /// Held while an inbound channel order is placed, paid or followed.
+    liquidity_lock: tokio::sync::Mutex<()>,
+    /// An inbound channel order is not finished: it is followed every few seconds.
+    liquidity_active: std::sync::atomic::AtomicBool,
+    /// Failed follow-ups in a row, per order (for the backoff).
+    liquidity_failures: Mutex<HashMap<i64, i64>>,
     /// How zap receipts of addresses paid by another wallet reach relays.
     zap_publisher: OnceCell<Arc<dyn external_nwc::ZapPublisher>>,
     /// A zap invoice was made or paid at another wallet: look now.
@@ -298,6 +310,10 @@ impl DomainService {
             desec: desec::Desec::new(cfg.desec_url.as_deref().unwrap_or(desec::DEFAULT_URL)),
             lnvps: lnvps::Lnvps::new(cfg.lnvps_url.as_deref().unwrap_or(lnvps::DEFAULT_URL)),
             shc: shc::Shc::new(cfg.shc_url.as_deref().unwrap_or(shc::DEFAULT_URL)),
+            magma: magma::Magma::new(
+                cfg.magma_url.as_deref().unwrap_or(magma::DEFAULT_URL),
+                cfg.amboss_account_url.as_deref().unwrap_or(magma::DEFAULT_ACCOUNT_URL),
+            ),
             pool,
             db,
             secrets,
@@ -325,6 +341,9 @@ impl DomainService {
             fiat: OnceCell::new(),
             lsps2_offers: Default::default(),
             shc_quote_cache: Default::default(),
+            liquidity_lock: tokio::sync::Mutex::new(()),
+            liquidity_active: std::sync::atomic::AtomicBool::new(false),
+            liquidity_failures: Default::default(),
         });
         svc.migrate_legacy().await?;
         svc.ensure_env_domain().await?;

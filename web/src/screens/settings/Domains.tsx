@@ -7,6 +7,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { CopyButton, Field, Modal, QrBlock, Tabs } from "../../components/ui/extras";
+import { Tip } from "../../components/ui/tip";
 import { Input } from "../../components/ui/input";
 import {
   api as http,
@@ -123,11 +124,13 @@ export function DomainSettings() {
       <section className="space-y-3" aria-label="Domains">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold">Domains</h2>
-            <p className="text-sm text-muted">
-              Your own domain names, for Lightning addresses like alice@your-domain. Allod keeps their records with a DNS
-              provider, or lists them for you to add.
-            </p>
+            <h2 className="flex items-center gap-1.5 text-lg font-semibold">
+              Domains
+              <Tip label="About domains">
+                Allod keeps their records with a DNS provider, or lists them for you to add.
+              </Tip>
+            </h2>
+            <p className="text-sm text-muted">Your own domain names, for Lightning addresses like alice@your-domain.</p>
           </div>
           <span className="flex shrink-0 gap-2">
             <Button size="sm" variant="secondary" onClick={() => setBuying(true)} aria-label="Buy a domain">
@@ -247,7 +250,7 @@ function ServingSelect({ value, onChange, gateways }: { value: Serving; onChange
   return (
     <Field
       label="Serve it over HTTPS (for every wallet)"
-      hint="BIP-353 needs no server at all. LNURL needs the domain to reach this node over HTTPS."
+      tip="BIP-353 needs no server at all. LNURL needs the domain to reach this node over HTTPS."
     >
       <select
         className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm"
@@ -283,7 +286,7 @@ function ProviderSelect({
   providers: DnsProviderEntry[];
 }) {
   return (
-    <Field label="DNS records" hint="Manual: Allod lists the records and you add them at your DNS host.">
+    <Field label="DNS records" tip="Manual: Allod lists the records and you add them at your DNS host.">
       <select
         className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm"
         value={value ?? ""}
@@ -710,9 +713,12 @@ export function BuyDomain({
               </select>
             </Field>
             <ServingSelect value={serving} onChange={setServing} gateways={data.gateways} />
-            <p className="text-xs text-muted">
-              Allod tops the Njalla wallet up in bitcoin if it is short (on-chain: €5 or a multiple of €15), registers the
-              name once the payment confirms, turns DNSSEC on and keeps its records. Njalla keeps the owner details private.
+            <p className="flex items-center gap-1 text-xs text-muted">
+              Paid in bitcoin; Njalla keeps the owner details private.
+              <Tip label="How the purchase works">
+                Allod tops the Njalla wallet up in bitcoin if it is short (on-chain: €5 or a multiple of €15), registers the
+                name once the payment confirms, turns DNSSEC on and keeps its records.
+              </Tip>
             </p>
           </div>
         )}
@@ -1012,11 +1018,13 @@ function DnsProviders({ data, onChange }: { data: Domains; onChange: (v: Domains
     <section className="space-y-3" aria-label="DNS providers">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">DNS providers</h2>
-          <p className="text-sm text-muted">
-            With an API token, Allod adds and updates your domains' records itself. Hosts without an API (MyNymBox and
-            others) work too: Allod then lists the records for you to add by hand.
-          </p>
+          <h2 className="flex items-center gap-1.5 text-lg font-semibold">
+            DNS providers
+            <Tip label="About DNS providers">
+              Hosts without an API (MyNymBox and others) work too: Allod then lists the records for you to add by hand.
+            </Tip>
+          </h2>
+          <p className="text-sm text-muted">With an API token, Allod adds and updates your domains&apos; records itself.</p>
         </div>
         <Button size="sm" variant="secondary" onClick={() => setAdding(true)} aria-label="Add a DNS provider">
           <Plus size={16} weight="bold" /> Add
@@ -1357,10 +1365,13 @@ function DesecSignupForm({
           spellCheck={false}
         />
       </Field>
-      <p className="text-xs text-muted">
-        Then Allod waits for deSEC's mail (usually a minute or two), activates the account and adds it here. Domains you give
-        it are created at deSEC too; you then point the domain's name servers at deSEC and add the DS record at the registrar
-        (both shown in the domain's dialog).
+      <p className="flex items-center gap-1 text-xs text-muted">
+        Allod finishes the sign-up by itself.
+        <Tip label="What happens next">
+          Allod waits for deSEC&apos;s mail (usually a minute or two), activates the account and adds it here. Domains you give
+          it are created at deSEC too; you then point the domain&apos;s name servers at deSEC and add the DS record at the
+          registrar (both shown in the domain&apos;s dialog).
+        </Tip>
       </p>
       {error && <Alert tone="danger" title="deSEC">{error}</Alert>}
       <div className="flex justify-end gap-2">
@@ -1535,9 +1546,11 @@ function DesecGuide() {
           domain's settings).
         </li>
       </ol>
-      <p className="text-xs text-muted">
-        Name server changes take minutes to a few hours to reach everyone. Allod's checks show when the domain answers and
-        is signed.
+      <p className="flex items-center gap-1 text-xs text-muted">
+        Name server changes take a while.
+        <Tip label="How long">
+          Minutes to a few hours to reach everyone. Allod&apos;s checks show when the domain answers and is signed.
+        </Tip>
       </p>
     </div>
   );

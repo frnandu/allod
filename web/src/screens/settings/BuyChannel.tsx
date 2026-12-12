@@ -1,0 +1,125 @@
+import { useState } from "react";
+import { Link } from "react-router";
+import {
+  BuyLiquidityButton,
+  BuyLiquidityDialog,
+  CONNECTIVITY,
+  dollars,
+  stateLabel,
+  useMagma,
+  leaseText,
+} from "../../components/BuyLiquidity";
+import { Alert } from "../../components/ui/alert";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
+import { magma, type LiquidityOrder } from "../../lib/api";
+import { satAmount } from "../../lib/format";
+
+/** Settings → Lightning → Liquidity → Buy inbound: inbound channels bought at Amboss Magma,
+ * and their orders. */
+export function BuyChannel() {
+  const { data, error, mutate } = useMagma();
+  const [paying, setPaying] = useState<LiquidityOrder | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (error || (data && !data.available))
+    return (
+      <Alert tone="info" title="Not available here">
+        Buying inbound liquidity needs Allod&apos;s Lightning node service.
+      </Alert>
+    );
+  if (!data) return <p className="text-sm text-muted">Loading…</p>;
+  const cancel = async (o: LiquidityOrder) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await magma.cancel(o.id);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      void mutate();
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Buy inbound liquidity</CardTitle>
+        <CardDescription>
+          To receive, your node needs inbound liquidity: room on the other side of its channels. A seller on{" "}
+          {data.name ?? "Magma by Amboss"} opens a channel to your node and funds it. Main or another wallet pays once; the
+          seller gets the payment only once the channel is open, and the wallet that paid gets it back if it never opens.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {!data.mainnet ? (
+          <Alert tone="info" title="Mainnet only">
+            Magma sells channels on mainnet only.
+          </Alert>
+        ) : (
+          <>
+            {data.connection_error ? (
+              <Alert tone="warn" title="The seller cannot reach your node">
+                {data.connection_error}.{" "}
+                <Link to={CONNECTIVITY} className="font-medium text-accent underline">
+                  Open Connectivity settings
+                </Link>
+              </Alert>
+            ) : (
+              <p className="text-xs text-muted">
+                The seller connects to your node at <span className="break-all font-mono">{data.connection_uri}</span>.
+              </p>
+            )}
+            <div className="flex justify-end">
+              <BuyLiquidityButton disabled={!data.connection_uri} />
+            </div>
+          </>
+        )}
+
+        {err && <Alert tone="danger" title="Could not cancel">{err}</Alert>}
+        {data.orders.length > 0 && (
+          <div className="space-y-2" role="list" aria-label="Orders">
+            <p className="text-sm font-medium">Orders</p>
+            {data.orders.map((o) => {
+              const s = stateLabel(o);
+              return (
+                <div key={o.id} role="listitem" className="space-y-1 rounded-lg border border-line p-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">{satAmount(o.size_sat ?? o.est_size_sat)} inbound</span>
+                    <Badge tone={s.tone}>{s.text}</Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 text-xs text-muted">
+                    <span>{dollars(o.usd_cents)}</span>
+                    {o.invoice_sat != null && <span>{satAmount(o.invoice_sat)}</span>}
+                    {o.seller_alias && <span>from {o.seller_alias}</span>}
+                    <span>{o.private ? "private" : "public"}</span>
+                    {o.paid_from === "external" && <span>paid from another wallet</span>}
+                    {o.lease_ends_at ? (
+                      <span>kept open until about {new Date(o.lease_ends_at * 1000).toLocaleDateString()}</span>
+                    ) : (
+                      o.lease_blocks != null && <span>kept open {leaseText(o.lease_blocks)}</span>
+                    )}
+                  </div>
+                  {o.error && <p className="text-xs text-danger">{o.error}</p>}
+                  {o.state === "awaiting_payment" && (
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancel(o)}>
+                        Cancel
+                      </Button>
+                      <Button size="sm" disabled={busy} onClick={() => setPaying(o)}>
+                        Pay
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+      {paying && <BuyLiquidityDialog key={paying.id} order={paying} onClose={() => setPaying(null)} />}
+    </Card>
+  );
+}

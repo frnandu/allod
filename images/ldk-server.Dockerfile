@@ -55,7 +55,15 @@ RUN --mount=type=cache,target=/src/target,id=chain-proxy-target \
     --mount=type=secret,id=ACTIONS_RUNTIME_TOKEN,env=ACTIONS_RUNTIME_TOKEN \
     set -eu; \
     case "$CARGO_PROFILE" in release|fast-release) ;; *) echo "unsupported CARGO_PROFILE $CARGO_PROFILE" >&2; exit 1 ;; esac; \
+    # cargo trusts file times, which a cached COPY layer keeps; the target mount may hold
+    # a build of other sources, newer than them (see allod.Dockerfile): touch the crate
+    # unless its content and cargo fingerprints are what the last build here left.
+    built="target/$CARGO_PROFILE/.allod-sources"; \
+    fp() { find "target/$CARGO_PROFILE/.fingerprint" -maxdepth 2 -path "*/allod-chain-proxy-*/*" -type f -printf '%P %T@\n' 2>/dev/null | sort | sha256sum | cut -c1-16; }; \
+    sum=$(find crates/allod-chain-proxy -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64); \
+    grep -qxF "$sum $(fp)" "$built" 2>/dev/null || find crates/allod-chain-proxy -type f -exec touch {} +; \
     cargo-sccache.sh build --profile "$CARGO_PROFILE" --locked -p allod-chain-proxy \
+ && echo "$sum $(fp)" > "$built" \
  && install -m 0755 "target/$CARGO_PROFILE/allod-chain-proxy" /usr/local/bin/
 
 FROM source AS build

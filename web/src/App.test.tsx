@@ -294,7 +294,7 @@ describe("gate", () => {
           channel_id: "ab".repeat(32),
           user_channel_id: "jit",
           counterparty_node_id: "03" + "cd".repeat(32),
-          capacity_sat: 12_000,
+          capacity_sat: 12_660,
           outbound_capacity_msat: 5_000_000,
           inbound_capacity_msat: 5_000_000,
           is_outbound: false,
@@ -310,13 +310,33 @@ describe("gate", () => {
     expect(await screen.findByText(/Locked as channel reserve/)).toBeTruthy();
     cleanup();
     renderAt("/node/channels");
-    expect(await screen.findByText(/your reserve/)).toBeTruthy();
-    expect(screen.getByText(/their reserve/)).toBeTruthy();
+    // One row: who, type, status, capacity, and what it can send and receive.
+    expect(await screen.findByRole("img", { name: "Can send 5,000, can receive 5,000" })).toBeTruthy();
+    expect(screen.getByText("Active")).toBeTruthy();
+    expect(screen.getByText("Private")).toBeTruthy();
+    // The row's two ends, inside the bar.
+    const bar = screen.getByRole("img", { name: "Can send 5,000, can receive 5,000" });
+    expect(within(bar).getAllByText("5,000 sats").length).toBeGreaterThanOrEqual(2);
+    // The rest in the details: reserves, and what is neither side's, the anchors paid by the
+    // peer that opened the channel.
+    const details = screen.getByRole("button", { name: "Details" });
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(details);
+    const panel = document.getElementById(details.getAttribute("aria-controls")!)!;
+    expect(panel.hidden).toBe(false);
+    const legend = within(panel).getByRole("list", { name: "What the bar shows" });
+    expect(legend.textContent).toContain("1,000 sats your reserve");
+    expect(legend.textContent).toContain("1,000 sats their reserve");
+    expect(legend.textContent).toContain("660 sats anchors");
+    // What reserves and anchors are, and who paid the anchors, sits in the tip by the legend.
+    const tip = within(panel).getByRole("button", { name: "About: On the bar" });
+    expect(document.getElementById(tip.getAttribute("aria-describedby")!)!.textContent).toMatch(/330 sats, paid by the peer as the opener/);
   });
 
   it("splices a channel whose peer supports it, in sats only", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const posts: { path: string; body: unknown }[] = [];
+    const feeUpdates: unknown[] = [];
     const channel = (id: string, splicing: boolean) => ({
       channel_id: id.repeat(64).slice(0, 64),
       user_channel_id: id,
@@ -332,6 +352,10 @@ describe("gate", () => {
       counterparty_reserve_sat: 1_000,
       counterparty_supports_splicing: splicing,
       alias: splicing ? "Stable Channels" : undefined,
+      fee_base_msat: 1_000,
+      fee_ppm: 250,
+      counterparty_fee_base_msat: splicing ? null : 0,
+      counterparty_fee_ppm: splicing ? null : 1_000,
       fundings: [
         { txid: "aa".repeat(32), kind: "open", seen_at: 1 },
         { txid: "bb".repeat(32), kind: "splice", seen_at: 2, direction: "out", capacity_sat: 9_000, change_sat: -3_000 },
@@ -357,6 +381,10 @@ describe("gate", () => {
       "/api/channels/a/splice-in": splice("in"),
       "/api/channels/a/splice-out": splice("out"),
       "/api/channels/a/splice-bump": splice("bump"),
+      "/api/channels/b": (init) => {
+        feeUpdates.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      },
       "/api/fees": () => ({ source: "bitcoind", available: true, missing: [], targets: [{ blocks: 12, sat_per_vb: 3 }] }),
     });
     renderAt("/node/channels");
@@ -376,18 +404,52 @@ describe("gate", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     // With an alias, its pubkey is under Details, not next to the name.
-    expect(screen.getByText("Stable Channels")).toBeTruthy();
+    expect(screen.getAllByText("Stable Channels")[0]!.closest("a, span")).toBeTruthy();
     expect(screen.getAllByText("03" + "cd".repeat(32)).length).toBe(2);
-    expect(screen.getAllByText(/routing fee/)).toHaveLength(1);
-    // Each channel's opening and splice transactions, linked to the explorer.
+    // Only the public channel shows your routing fee, inside its details (not on the row), and
+    // opens its editor from there.
+    expect(screen.queryByRole("button", { name: /^Edit your routing fee/ })).toBeNull();
+    const fee = screen.getByRole("button", { name: "Edit your routing fee: 1,000 msat + 250 ppm", hidden: true });
+    expect(screen.getAllByRole("button", { name: /^Edit your routing fee/, hidden: true })).toHaveLength(1);
+    expect(fee.closest("[hidden]")).toBeTruthy();
+    expect(screen.getAllByText("Your routing fee")).toHaveLength(1);
+    expect(screen.getByText(/26 sats on a 100,000 sats payment/).getAttribute("role")).toBe("tooltip");
+    // The peer's own fee to reach you, with a note that your own payments never pay it.
+    const theirs = screen.getByRole("button", { name: "About: Their fee to reach you", hidden: true });
+    expect(screen.getAllByText("0 msat + 1,000 ppm")).toHaveLength(1);
+    expect(document.getElementById(theirs.getAttribute("aria-describedby")!)!.textContent).toMatch(
+      /100 sats on a 100,000 sats payment\. Payments you send from your node never pay it/,
+    );
+    fireEvent.click(fee);
+    const feeDialog = screen.getByRole("dialog", { name: "Routing fee" });
+    const save = within(feeDialog).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(within(feeDialog).getByLabelText(/^Rate \(ppm\)/), { target: { value: "1000" } });
+    expect(feeDialog.textContent).toContain("pays you 101 sats");
+    fireEvent.change(within(feeDialog).getByLabelText(/^Base fee/), { target: { value: "1.5" } });
+    expect(save.disabled).toBe(true);
+    fireEvent.change(within(feeDialog).getByLabelText(/^Base fee/), { target: { value: "0" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Routing fee" })).toBeNull());
+    expect(feeUpdates).toEqual([{ counterparty: "03" + "cd".repeat(32), fee_base_msat: 0, fee_ppm: 1000 }]);
+    // A click on the bar opens the channel's details, and another closes them.
+    const firstBar = screen.getAllByTestId("channel-bar")[0]!;
+    fireEvent.click(firstBar);
+    expect(screen.getAllByRole("button", { name: "Details" })[0]!.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(firstBar);
+    expect(screen.getAllByRole("button", { name: "Details" })[0]!.getAttribute("aria-expanded")).toBe("false");
+    // Each channel's opening and splice transactions, linked to the explorer, under Details.
+    expect(screen.queryByRole("link", { name: "aaaaaaaa…aaaaaa" })).toBeNull();
+    for (const d of screen.getAllByRole("button", { name: "Details" })) fireEvent.click(d);
+    expect(screen.getAllByRole("button", { name: "Details" })[0]!.getAttribute("aria-expanded")).toBe("true");
     const opened = screen.getAllByRole("link", { name: "aaaaaaaa…aaaaaa" })[0]!;
     expect(opened.getAttribute("href")).toBe(`https://mempool.space/tx/${"aa".repeat(32)}`);
     expect(screen.getAllByText(/Splice out −3,000 sats/).length).toBe(2);
     expect(screen.queryByText(/Spliced in/)).toBeNull();
     // The peer that supports splicing is marked, with an explanation on hover.
-    const mark = screen.getAllByRole("img", { name: "Supports splicing" });
+    const mark = screen.getAllByRole("button", { name: "Supports splicing" });
     expect(mark).toHaveLength(1);
-    expect(mark[0]!.getAttribute("title")).toMatch(/without closing it/);
+    expect(document.getElementById(mark[0]!.getAttribute("aria-describedby")!)!.textContent).toMatch(/without closing it/);
     // Sats only: no fiat value on the channels page.
     expect(screen.queryByText(/≈/)).toBeNull();
     const openAction = (name: string) => {
@@ -1753,6 +1815,320 @@ describe("setup wizard", () => {
           { enabled: true, lsps: [DEFAULT], trust_0conf: true, custom: [], auto: true, auto_max_fee_ppm: 25_000, auto_max_fee_msat: 5_000_000 },
         ]),
       );
+    });
+
+    it("buys an inbound channel at Magma: accepts the terms, then pays the invoice's amount after confirming", async () => {
+      session();
+      const URI = `02${"11".repeat(32)}@203.0.113.7:9735`;
+      const bodies: { path: string; body: unknown }[] = [];
+      const order = {
+        id: 7,
+        provider: "magma",
+        provider_name: "Magma by Amboss",
+        order_id: "tx-1",
+        state: "awaiting_payment",
+        provider_status: "WAITING_FOR_BUYER_PAYMENT",
+        connection_uri: URI,
+        private: false,
+        usd_cents: 741,
+        est_size_sat: 5_002_216,
+        size_sat: null,
+        invoice: "lnbc1…",
+        invoice_sat: 7_410,
+        payment_tx: null,
+        paid_from: null,
+        seller_pubkey: null,
+        seller_alias: null,
+        user_channel_id: null,
+        lease_blocks: null,
+        lease_ends_at: null,
+        error: null,
+        paid_at: null,
+        opened_at: null,
+        created_at: 1,
+        updated_at: 1,
+      };
+      let orders: unknown[] = [];
+      const outbound = 50_000;
+      mockApi({
+        "/api/info": () => info(true),
+        "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+        "/api/settings/lightning": () => ({ ...unset, gateways: [] }),
+        "/api/settings/lightning/liquidity": () => ({ available: false, sources: [] }),
+        "/api/liquidity/magma": () => ({
+          available: true,
+          name: "Magma by Amboss",
+          terms_url: "https://amboss.tech/terms",
+          mainnet: true,
+          connection_uri: URI,
+          connection_error: null,
+          may_announce: true,
+          terms_accepted: false,
+          sats_per_usd: 675_063,
+          min_usd_cents: 500,
+          min_size_sat: 3_375_315,
+          max_size_sat: 15_000_000,
+          main_balance_sat: 100_000,
+          outbound_sat: outbound,
+          dollar_sat: 1_000,
+          orders,
+        }),
+        "/api/balances": () => ({
+          lightning: { total_msat: 60_000_000, spendable_msat: 50_000_000, receivable_msat: 120_000_000 },
+          onchain: { total_sat: 0, spendable_sat: 0, reserved_sat: 0, pending_from_closures_sat: 0 },
+          accounts_total_msat: 0,
+          main_spendable_msat: 50_000_000,
+          in_flight_msat: 0,
+        }),
+        "/api/liquidity/magma/orders": (init) => {
+          bodies.push({ path: "order", body: JSON.parse(String(init?.body)) });
+          orders = [order];
+          return order;
+        },
+        "/api/liquidity/orders/7/pay": (init) => {
+          bodies.push({ path: "pay", body: JSON.parse(String(init?.body)) });
+          orders = [{ ...order, state: "paying" }];
+          return orders[0];
+        },
+      });
+      // The tab lives in the address; buying comes first on mainnet.
+      renderAt("/settings/lightning?tab=liquidity");
+      expect((await screen.findByRole("tab", { name: "Buy inbound" })).getAttribute("aria-selected")).toBe("true");
+      expect(await screen.findByText(URI)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Buy inbound liquidity/ }));
+      const choose = await screen.findByRole("dialog", { name: "Buy inbound liquidity" });
+      await waitFor(() => expect(choose.textContent).toContain("can receive 120,000"));
+      // 5,000,000 sats at 675,063 sats a dollar: $7.41, about 7,410 sats at $100,000.
+      const price = () => screen.getByRole("status", { name: "Price" }).textContent ?? "";
+      expect(price()).toContain("$7.41");
+      expect(price()).toContain("7,410");
+      // The slider's sizes: the largest the node takes costs more.
+      const slider = screen.getByRole("slider", { name: "Inbound size" });
+      fireEvent.change(slider, { target: { value: "7" } });
+      expect(price()).toContain("$22.23");
+      fireEvent.change(slider, { target: { value: "2" } });
+      // Private unless asked, under Advanced.
+      expect((screen.getByRole("checkbox", { name: /Public channel/ }) as HTMLInputElement).checked).toBe(false);
+      const next = screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
+      expect(next.disabled).toBe(true);
+      fireEvent.click(screen.getByLabelText(/I accept Amboss/));
+      expect(next.disabled).toBe(false);
+      fireEvent.click(next);
+      const dialog = await screen.findByRole("dialog", { name: "Pay for the channel" });
+      expect(dialog.textContent).toContain("7,410");
+      expect(bodies).toEqual([{ path: "order", body: { size_sat: 5_000_000, private: true, accept_terms: true } }]);
+      // Main has channels to pay through: it comes first.
+      expect(screen.getByRole("tab", { name: "From Main" }).getAttribute("aria-selected")).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "Pay from Main" }));
+      await waitFor(() => expect(bodies[1]).toEqual({ path: "pay", body: { amount_sat: 7_410 } }));
+      expect((await screen.findAllByText("Paying…")).length).toBeGreaterThan(0);
+    });
+
+    it("opens a channel to a connected peer, private unless asked, and offers inbound liquidity", async () => {
+      session();
+      const PEER = "03" + "cd".repeat(32);
+      const posts: unknown[] = [];
+      const magmaView = {
+        available: true,
+        name: "Magma by Amboss",
+        mainnet: true,
+        connection_uri: `02${"11".repeat(32)}@203.0.113.7:9735`,
+        connection_error: null,
+        may_announce: true,
+        terms_accepted: true,
+        sats_per_usd: 675_063,
+        min_usd_cents: 500,
+        min_size_sat: 3_375_315,
+        max_size_sat: 15_000_000,
+        main_balance_sat: 0,
+        outbound_sat: 0,
+        dollar_sat: 1_000,
+        orders: [],
+      };
+      const balances = {
+        lightning: { total_msat: 0, spendable_msat: 0, receivable_msat: 0 },
+        onchain: { total_sat: 50_000, spendable_sat: 50_000, reserved_sat: 0, pending_from_closures_sat: 0 },
+        accounts_total_msat: 0,
+        main_spendable_msat: 0,
+        in_flight_msat: 0,
+      };
+      mockApi({
+        "/api/info": () => info(true),
+        "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+        "/api/node": () => ({ pubkey: "02ab".repeat(16), network: "bitcoin", block_height: 1, version: "v", listening_addresses: [], announcement_addresses: [], node_uris: [], capabilities: {} }),
+        "/api/balances": () => balances,
+        "/api/liquidity/magma": () => magmaView,
+        "/api/peers": () => [
+          { node_id: PEER, alias: "Peer One", address: "198.51.100.4:9735", is_persisted: true, is_connected: true },
+          { node_id: "03" + "ef".repeat(32), alias: "Gone", address: "198.51.100.5:9735", is_persisted: true, is_connected: false },
+        ],
+        "/api/channels": (init) => {
+          if (init?.method === "POST") {
+            posts.push(JSON.parse(String(init.body)));
+            return new Response(JSON.stringify({ user_channel_id: "u1" }), { status: 201 });
+          }
+          return [];
+        },
+      });
+      renderAt("/node/channels");
+      expect(await screen.findByText(/buy inbound liquidity to receive/)).toBeTruthy();
+      expect(await screen.findByRole("button", { name: /Buy inbound liquidity/ })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Open channel" }));
+      // Only connected peers are offered, the first one picked; another node is typed in.
+      const pick = (await screen.findByRole("combobox", { name: "Peer" })) as HTMLSelectElement;
+      await waitFor(() => expect(pick.value).toBe(PEER));
+      expect([...pick.options].map((o) => o.textContent)).toEqual([`Peer One (${PEER.slice(0, 10)}…)`, "Another node…"]);
+      expect(screen.queryByLabelText("Peer address")).toBeNull();
+      expect((screen.getByRole("checkbox", { name: /Public channel/ }) as HTMLInputElement).checked).toBe(false);
+      fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: "100000" } });
+      const open = screen.getAllByRole("button", { name: "Open channel" }).at(-1)!;
+      fireEvent.click(open);
+      await waitFor(() =>
+        expect(posts).toEqual([{ pubkey: PEER, address: "198.51.100.4:9735", amount_sat: 100_000, public: false }]),
+      );
+    });
+
+    it("tells Receive the node has no inbound liquidity, and where to buy it", async () => {
+      session();
+      mockApi({
+        "/api/info": () => info(true),
+        "/api/node": () => ({ pubkey: "02ab".repeat(16), network: "bitcoin", block_height: 1, version: "v", listening_addresses: [], announcement_addresses: [], node_uris: [], capabilities: {} }),
+        "/api/balances": () => ({
+          lightning: { total_msat: 0, spendable_msat: 0, receivable_msat: 0 },
+          onchain: { total_sat: 0, spendable_sat: 0, reserved_sat: 0, pending_from_closures_sat: 0 },
+          accounts_total_msat: 0,
+          main_spendable_msat: 0,
+          in_flight_msat: 0,
+        }),
+        "/api/liquidity/magma": () => ({
+          available: true,
+          name: "Magma by Amboss",
+          mainnet: true,
+          connection_uri: `02${"11".repeat(32)}@203.0.113.7:9735`,
+          connection_error: null,
+          may_announce: true,
+          terms_accepted: true,
+          sats_per_usd: 675_063,
+          min_usd_cents: 500,
+          min_size_sat: 3_375_315,
+          max_size_sat: 15_000_000,
+          orders: [],
+        }),
+      });
+      renderAt("/receive");
+      expect(await screen.findByText(/no inbound liquidity yet/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Buy inbound liquidity/ }));
+      expect(await screen.findByRole("dialog", { name: "Buy inbound liquidity" })).toBeTruthy();
+    });
+
+    it("links the seller's unreachable node to Connectivity", async () => {
+      session();
+      mockApi({
+        "/api/info": () => info(true),
+        "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+        "/api/settings/lightning": () => ({ ...unset, gateways: [] }),
+        "/api/settings/lightning/liquidity": () => ({ available: false, sources: [] }),
+        "/api/liquidity/magma": () => ({
+          available: true,
+          name: "Magma by Amboss",
+          mainnet: true,
+          connection_uri: null,
+          connection_error: "your node is private: a seller cannot connect to it",
+          may_announce: false,
+          terms_accepted: true,
+          sats_per_usd: 675_063,
+          min_usd_cents: 500,
+          min_size_sat: 3_375_315,
+          max_size_sat: 15_000_000,
+          orders: [],
+        }),
+      });
+      renderAt("/settings/lightning?tab=liquidity");
+      expect(await screen.findByText("The seller cannot reach your node")).toBeTruthy();
+      expect((screen.getByRole("button", { name: /Buy inbound liquidity/ }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.click(screen.getByRole("link", { name: "Open Connectivity settings" }));
+      expect((await screen.findByRole("tab", { name: "Connectivity" })).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("pays a Magma order from another wallet when the node has no channel to pay through", async () => {
+      session();
+      const URI = `02${"11".repeat(32)}@203.0.113.7:9735`;
+      const INVOICE = `lnbc74100n1pmagma${"q".repeat(300)}end`;
+      const order = {
+        id: 8,
+        provider: "magma",
+        provider_name: "Magma by Amboss",
+        order_id: "tx-2",
+        state: "awaiting_payment",
+        provider_status: "WAITING_FOR_BUYER_PAYMENT",
+        connection_uri: URI,
+        private: true,
+        usd_cents: 741,
+        est_size_sat: 5_002_216,
+        size_sat: null,
+        invoice: INVOICE,
+        invoice_sat: 7_410,
+        payment_tx: null,
+        paid_from: null,
+        seller_pubkey: null,
+        seller_alias: null,
+        user_channel_id: null,
+        lease_blocks: 4320,
+        fee_rate_cap_ppm: 1000,
+        base_fee_cap_sat: 1,
+        invoice_expires_at: Math.floor(Date.now() / 1000) + 600,
+        lease_ends_at: null,
+        error: null,
+        paid_at: null,
+        opened_at: null,
+        created_at: 1,
+        updated_at: 1,
+      };
+      mockApi({
+        "/api/info": () => info(true),
+        "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+        "/api/settings/lightning": () => ({ ...unset, gateways: [] }),
+        "/api/settings/lightning/liquidity": () => ({ available: false, sources: [] }),
+        "/api/liquidity/magma": () => ({
+          available: true,
+          name: "Magma by Amboss",
+          terms_url: "https://amboss.tech/terms",
+          mainnet: true,
+          connection_uri: URI,
+          connection_error: null,
+          may_announce: false,
+          terms_accepted: true,
+          sats_per_usd: 675_063,
+          min_usd_cents: 500,
+          min_size_sat: 3_375_315,
+          max_size_sat: 15_000_000,
+          main_balance_sat: 0,
+          outbound_sat: 0,
+          orders: [order],
+        }),
+      });
+      renderAt("/settings/lightning");
+      fireEvent.click(await screen.findByRole("tab", { name: "Liquidity" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Pay" }));
+      const dialog = await screen.findByRole("dialog", { name: "Pay for the channel" });
+      // No channel yet: another wallet first, with the invoice as a QR code and to copy.
+      expect(screen.getByRole("tab", { name: "Another wallet" }).getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByRole("link", { name: "Open the invoice in a wallet" }).getAttribute("href")).toBe(`lightning:${INVOICE}`);
+      expect(dialog.querySelector("svg")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Copy invoice/ })).toBeTruthy();
+      // The invoice on one line, its whole text in the copy and the link.
+      expect(dialog.textContent).not.toContain(INVOICE);
+      expect(dialog.textContent).toContain("lnbc74100n1pmagmaqqqqqqq…");
+      expect(screen.queryByRole("button", { name: "Pay from Main" })).toBeNull();
+      // What the seller promised, and until when the invoice can be paid.
+      const terms = dialog.querySelector<HTMLElement>("[aria-label=\"Order terms\"]")!;
+      expect(terms.textContent).toContain("at least about 30 days (4,320 blocks)");
+      expect(terms.textContent).toContain("at most 1,000 ppm and 1 sats base fee");
+      expect(within(terms).getByRole("timer").textContent).toMatch(/^(10:00|9:5\d)$/);
+      // Main is there to see, but cannot pay.
+      fireEvent.click(screen.getByRole("tab", { name: "From Main" }));
+      expect(screen.getByText("Main cannot pay this")).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Pay from Main" }) as HTMLButtonElement).disabled).toBe(true);
     });
 
     it("names the default LSP by the alias it announced", async () => {

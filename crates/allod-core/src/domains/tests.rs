@@ -323,13 +323,26 @@ async fn harness<F>(cfg: DomainConfig, before: F) -> T
 where
     F: AsyncFnOnce(&Db, &SecretStore, &Arc<AppService>),
 {
+    harness_with(cfg, allod_ln::mock::MockBackend::new(), Default::default(), before).await
+}
+
+/// [`harness`] on a given mock node and wallet settings.
+async fn harness_with<F>(
+    cfg: DomainConfig,
+    node: allod_ln::mock::MockBackend,
+    wallet_cfg: crate::wallet::WalletConfig,
+    before: F,
+) -> T
+where
+    F: AsyncFnOnce(&Db, &SecretStore, &Arc<AppService>),
+{
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}/d.db", dir.path().display());
     let db = Db::connect(&url).await.unwrap();
     let pool = Db::any_pool(&url).await.unwrap();
-    let node = Arc::new(allod_ln::mock::MockBackend::new());
+    let node = Arc::new(node);
     let backend: Arc<dyn allod_ln::LightningBackend> = node.clone();
-    let wallet = Wallet::new(pool.clone(), backend, Default::default());
+    let wallet = Wallet::new(pool.clone(), backend, wallet_cfg);
     let phrase = allod_keys::RecoveryPhrase::generate().unwrap();
     let keys = allod_keys::NostrKeys::from_phrase(&phrase).unwrap();
     let apps =
@@ -3856,4 +3869,608 @@ async fn a_wallet_that_hashes_the_description_gets_the_committed_text() {
     t.svc.lnurl_callback("pay.example.com", "ext", &q).await.unwrap();
     assert_eq!(descriptions().len(), 3);
     assert_eq!(descriptions()[2], metadata);
+}
+
+// ---------------------------------------------------------------- Magma
+
+const SELLER: &str = "03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// The Amboss stand-in: what was asked of it, and what it answers.
+#[derive(Default)]
+struct MagmaMock {
+    /// Node logins (one per key made).
+    logins: u32,
+    /// The node has no public channel: Amboss refuses its login.
+    node_invisible: bool,
+    /// Anonymous accounts made, and logins to them.
+    sessions_made: u32,
+    session_logins: u32,
+    /// Keys handed out; the ones in `revoked` are refused.
+    keys: Vec<String>,
+    revoked: Vec<String>,
+    terms: bool,
+    /// `buy` inputs.
+    orders: Vec<Value>,
+    /// Sats the invoice asks; 0: the order's dollars at $100,000 per bitcoin.
+    invoice_sats: u64,
+    status: String,
+    payment_status: String,
+    /// The account sees only the order's transaction, not the marketplace order.
+    market_hidden: bool,
+    tx_status: String,
+}
+
+/// Amboss's account API at `/account`, Magma's at `/magma`.
+async fn magma_mock() -> (Arc<Mutex<MagmaMock>>, String) {
+    use axum::http::HeaderMap;
+    let m = Arc::new(Mutex::new(MagmaMock {
+        status: "WAITING_FOR_BUYER_PAYMENT".into(),
+        payment_status: "PENDING_PAYMENT".into(),
+        ..Default::default()
+    }));
+    let err = |msg: &str| Json(json!({ "data": null, "errors": [{ "message": msg }] }));
+    let (ma, mm) = (m.clone(), m.clone());
+    let app = Router::new()
+        .route(
+            "/account",
+            post(move |h: HeaderMap, Json(b): Json<Value>| {
+                let m = ma.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    let q = b["query"].as_str().unwrap_or_default();
+                    let mut m = m.lock().unwrap();
+                    if q.contains("session_login { create") {
+                        m.sessions_made += 1;
+                        return Json(json!({"data": {"public": {"session_login": {"create": {
+                            "account_id": "acc-1", "session_key": "sk1"}}}}}))
+                        .into_response();
+                    }
+                    if q.contains("session_login { login") {
+                        if b["variables"]["input"]["session_key"] != "sk1" {
+                            return err("invalid session").into_response();
+                        }
+                        m.session_logins += 1;
+                        return (
+                            [(
+                                axum::http::header::SET_COOKIE,
+                                "amboss-platform-auth=jwt-session; Max-Age=2592000; Path=/; HttpOnly; Secure",
+                            )],
+                            Json(json!({"data": {"public": {"session_login": {"login": {"success": true}}}}})),
+                        )
+                            .into_response();
+                    }
+                    let reply = (|| {
+                    if q.contains("login { node_login") {
+                        return Json(json!({"data": {"login": {"node_login": {
+                            "identifier": "id1", "message": "amboss-id1"}}}}));
+                    }
+                    if q.contains("public { node_login") {
+                        let input = &b["variables"]["input"];
+                        // The mock node signs `m` as "sig<len>".
+                        if input["identifier"] != "id1" || input["signature"] != "sig10" {
+                            return err("invalid signature");
+                        }
+                        if m.node_invisible {
+                            return err("Authentication requires at least one visible channel from your node in the network graph!");
+                        }
+                        m.logins += 1;
+                        return Json(json!({"data": {"public": {"node_login": {"jwt": "jwt-1"}}}}));
+                    }
+                    if q.contains("api_keys") {
+                        let auth = h.get("authorization").and_then(|v| v.to_str().ok());
+                        let input = &b["variables"]["input"];
+                        match auth {
+                            Some("Bearer jwt-1") => {
+                                assert_eq!(input["pubkey"], format!("02{}", "11".repeat(32)))
+                            }
+                            // The anonymous account has no node.
+                            Some("Bearer jwt-session") => assert!(input.get("pubkey").is_none()),
+                            _ => return err("Unauthorized token"),
+                        }
+                        assert_eq!(input["details"], "Allod");
+                        let key = format!("amboss_k{}", m.keys.len() + 1);
+                        m.keys.push(key.clone());
+                        return Json(json!({"data": {"api_keys": {"create": {"token": key}}}}));
+                    }
+                    err("unknown query")
+                    })();
+                    reply.into_response()
+                }
+            }),
+        )
+        .route(
+            "/magma",
+            post(move |h: HeaderMap, Json(b): Json<Value>| {
+                let m = mm.clone();
+                async move {
+                    let q = b["query"].as_str().unwrap_or_default();
+                    let mut m = m.lock().unwrap();
+                    if q.contains("liquidity_per_usd") {
+                        return Json(json!({"data": {"market": {"liquidity": {
+                            "liquidity_per_usd": {"sats": "675063"}}}}}));
+                    }
+                    let key = h
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.strip_prefix("Bearer "))
+                        .unwrap_or_default()
+                        .to_string();
+                    if !m.keys.contains(&key) || m.revoked.contains(&key) {
+                        return err("Unauthorized token");
+                    }
+                    if q.contains("legal") {
+                        m.terms = true;
+                        return Json(json!({"data": {"legal": {"accept": {"terms_of_service": true}}}}));
+                    }
+                    if q.contains("buy(") {
+                        if !m.terms {
+                            return err("Accept the Amboss Terms of Service (https://amboss.tech/terms) before ordering");
+                        }
+                        let input = b["variables"]["input"].clone();
+                        let cents: u64 = input["usd_cents"].as_str().unwrap().parse().unwrap();
+                        let sats = if m.invoice_sats > 0 { m.invoice_sats } else { cents * 10 };
+                        m.orders.push(input);
+                        let id = format!("tx-{}", m.orders.len());
+                        let invoice = format!("lnbcmock{}h{:064x}", sats * 1000, m.orders.len());
+                        return Json(json!({"data": {"account": {"liquidity": {"buy": {
+                            "order": {"transaction_id": id, "usd_cents": cents.to_string()},
+                            "payment": {"lightning_invoice": invoice, "amount": {"sats": sats.to_string()}},
+                        }}}}}));
+                    }
+                    if q.contains("transactions { get_one") {
+                        return Json(json!({"data": {"user": {"transactions": {"get_one": {
+                            "status": m.tx_status}}}}}));
+                    }
+                    if q.contains("get_order") && m.market_hidden {
+                        return err("Order not found!");
+                    }
+                    if q.contains("get_order") {
+                        return Json(json!({"data": {"user": {"market": {"orders": {"get_order": {
+                            "status": m.status,
+                            "payment_status": m.payment_status,
+                            "channel_id": null,
+                            "amount": {"satoshi": {"sats": "5002216"}},
+                            "promises": {
+                                "locked_min_block_length": 4320.0,
+                                "locked_fee_rate_cap": {"sats": "1000"},
+                                "locked_base_fee_cap": {"sats": "1"},
+                            },
+                            "source": {"pubkey": SELLER, "alias": "Seller\u{7}", "sockets": "198.51.100.9:9735"},
+                        }}}}}}));
+                    }
+                    err("unknown query")
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (m, format!("http://{addr}"))
+}
+
+/// A mainnet node with Magma's stand-in, $100,000 a bitcoin, an address at the home IP.
+async fn magma_harness() -> (T, Arc<Mutex<MagmaMock>>) {
+    use lightning::{Clearnet, Connectivity};
+    let (m, url) = magma_mock().await;
+    let mut node = allod_ln::mock::MockBackend::new();
+    node.network = allod_types::Network::Bitcoin;
+    let cfg = DomainConfig {
+        magma_url: Some(format!("{url}/magma")),
+        amboss_account_url: Some(format!("{url}/account")),
+        ..Default::default()
+    };
+    let wallet_cfg = crate::wallet::WalletConfig {
+        sync_timeout: std::time::Duration::from_millis(300),
+        poll_interval: std::time::Duration::from_millis(20),
+        ..Default::default()
+    };
+    let t = harness_with(
+        cfg,
+        node,
+        wallet_cfg,
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("USD".to_string(), 100_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    t.svc
+        .set_connectivity(Connectivity {
+            clearnet: Clearnet::Host,
+            host: Some("203.0.113.7".into()),
+            host_port: Some(9735),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    (t, m)
+}
+
+/// The order's state after one follow-up pass that runs now.
+async fn follow(t: &T, id: i64) -> Value {
+    sqlx::query("UPDATE liquidity_orders SET next_check_at = 0 WHERE id = $1")
+        .bind(id)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+    t.svc.liquidity_upkeep().await;
+    t.svc.liquidity_order_view(id).await.unwrap()
+}
+
+async fn wait_state(t: &T, id: i64, state: &str) -> Value {
+    for _ in 0..100 {
+        let v = t.svc.liquidity_order_view(id).await.unwrap();
+        if v["state"] == state {
+            return v;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("order {id} never became {state}: {}", t.svc.liquidity_order_view(id).await.unwrap());
+}
+
+/// Magma may not show the account the marketplace order behind `account.liquidity.buy`
+/// ("Order not found!"): the order's transaction tells it is paid, and the node's new
+/// inbound channel of about its size that it is open.
+#[tokio::test]
+async fn a_magma_order_followed_by_its_transaction() {
+    let (t, m) = magma_harness().await;
+    {
+        let mut mm = m.lock().unwrap();
+        mm.market_hidden = true;
+        mm.tx_status = "PENDING".into();
+    }
+    let o = t.svc.magma_buy(5_000_000, None, true).await.unwrap();
+    let id = o["id"].as_i64().unwrap();
+    assert_eq!(o["state"], "awaiting_payment");
+    assert_eq!(follow(&t, id).await["state"], "awaiting_payment");
+    // Paid from another wallet: Magma confirms the transaction.
+    m.lock().unwrap().tx_status = "CONFIRMED".into();
+    let o = follow(&t, id).await;
+    assert_eq!((&o["state"], &o["paid_from"]), (&json!("paid"), &json!("external")));
+    assert_eq!(follow(&t, id).await["state"], "paid", "no channel yet");
+    let channel = |id: &str, cap: u64| allod_ln::types::Channel {
+        channel_id: id.into(),
+        user_channel_id: id.into(),
+        counterparty_node_id: SELLER.into(),
+        short_channel_id: None,
+        funding_txid: Some("ab".repeat(32)),
+        capacity_sat: cap,
+        outbound_capacity_msat: 0,
+        inbound_capacity_msat: cap * 1000,
+        is_outbound: false,
+        is_channel_ready: true,
+        is_usable: true,
+        is_announced: false,
+        confirmations: Some(3),
+        confirmations_required: Some(3),
+        fee_base_msat: None,
+        fee_ppm: None,
+        cltv_expiry_delta: None,
+        force_close_spend_delay: None,
+        reserve_sat: 0,
+        counterparty_reserve_sat: 0,
+        counterparty_supports_splicing: false,
+        counterparty_fee_base_msat: None,
+        counterparty_fee_ppm: None,
+        counterparty_cltv_expiry_delta: None,
+    };
+    // An old small channel is not it.
+    t.node.add_channel(channel("old", 9_999));
+    assert_eq!(follow(&t, id).await["state"], "paid");
+    // The seller's size, below Magma's estimate (as seen: 2,585,656 sats for 3,505,826).
+    t.node.add_channel(channel("magma", 3_700_000));
+    let o = follow(&t, id).await;
+    assert_eq!((&o["state"], &o["user_channel_id"]), (&json!("open"), &json!("magma")));
+
+    // An earlier Allod called a paid order expired (Magma could not be asked, the invoice
+    // expired): asked once more, it is followed again; an unpaid one is asked only once.
+    let expire = |id: i64| {
+        sqlx::query(
+            "UPDATE liquidity_orders SET state = 'expired', paid_from = NULL, \
+             error = 'the invoice expired before it was paid', next_check_at = 0 WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&t.svc.pool)
+    };
+    let paid = t.svc.magma_buy(5_000_000, None, true).await.unwrap()["id"].as_i64().unwrap();
+    let unpaid = t.svc.magma_buy(5_000_000, None, true).await.unwrap()["id"].as_i64().unwrap();
+    expire(paid).await.unwrap();
+    expire(unpaid).await.unwrap();
+    m.lock().unwrap().tx_status = "PENDING".into();
+    t.svc.liquidity_upkeep().await;
+    assert_eq!(t.svc.liquidity_order_view(unpaid).await.unwrap()["state"], "expired");
+    assert_eq!(t.svc.liquidity_order_view(paid).await.unwrap()["state"], "expired");
+    // Both were asked once; a later payment report finds neither asked again.
+    m.lock().unwrap().tx_status = "CONFIRMED".into();
+    t.svc.liquidity_upkeep().await;
+    assert_eq!(t.svc.liquidity_order_view(paid).await.unwrap()["state"], "expired");
+    // The case seen: paid, and the first look after the update finds it so.
+    let revived = t.svc.magma_buy(5_000_000, None, true).await.unwrap()["id"].as_i64().unwrap();
+    expire(revived).await.unwrap();
+    t.svc.liquidity_upkeep().await;
+    let o = t.svc.liquidity_order_view(revived).await.unwrap();
+    assert_eq!(
+        (&o["state"], &o["paid_from"], &o["error"]),
+        (&json!("paid"), &json!("external"), &json!(null))
+    );
+
+    // A transaction Magma cancels ends the order, and says whom to ask.
+    let o = t.svc.magma_buy(5_000_000, None, true).await.unwrap();
+    let id = o["id"].as_i64().unwrap();
+    m.lock().unwrap().tx_status = "CANCELLED".into();
+    let o = follow(&t, id).await;
+    assert_eq!(o["state"], "failed");
+    assert!(o["error"].as_str().unwrap().contains("Magma canceled the order"), "{o}");
+}
+
+/// A node without a public channel (buying its first) cannot sign in to Amboss with its
+/// key: Allod makes an anonymous Amboss account, keeps its session key, and orders for the
+/// node by its address all the same. That account stays in use once made.
+#[tokio::test]
+async fn a_node_amboss_cannot_see_buys_through_an_anonymous_account() {
+    let (t, m) = magma_harness().await;
+    m.lock().unwrap().node_invisible = true;
+    let o = t.svc.magma_buy(5_000_000, None, true).await.unwrap();
+    assert_eq!(o["state"], "awaiting_payment");
+    {
+        let mm = m.lock().unwrap();
+        assert_eq!((mm.logins, mm.sessions_made, mm.session_logins), (0, 1, 1));
+        assert!(mm.terms, "accepted on the anonymous account");
+        let uri = format!("02{}@203.0.113.7:9735", "11".repeat(32));
+        assert_eq!(mm.orders[0]["connection_uri"], uri.as_str(), "still this node's channel");
+    }
+    assert_eq!(t.svc.secrets.read("amboss_session").unwrap().unwrap().as_str(), "sk1");
+    assert_eq!(t.svc.secrets.read("amboss_api_key").unwrap().unwrap().as_str(), "amboss_k1");
+
+    // A refused key: a new one from the same account, even once the node could sign in
+    // (its orders are that account's).
+    {
+        let mut mm = m.lock().unwrap();
+        mm.node_invisible = false;
+        mm.revoked.push("amboss_k1".into());
+    }
+    t.svc.magma_buy(5_000_000, None, true).await.unwrap();
+    let mm = m.lock().unwrap();
+    assert_eq!((mm.logins, mm.sessions_made, mm.session_logins), (0, 1, 2));
+    assert_eq!(mm.orders.len(), 2);
+}
+
+/// Allod signs in to Amboss with the node key, orders with the node's address, pays only
+/// the confirmed amount from Main, follows the order and links it to the channel.
+#[tokio::test]
+async fn a_magma_channel_is_ordered_paid_and_linked() {
+    use allod_ln::mock::SendBehaviour;
+    let (t, m) = magma_harness().await;
+    let v = t.svc.magma_view().await.unwrap();
+    assert_eq!(v["mainnet"], true);
+    let uri = format!("02{}@203.0.113.7:9735", "11".repeat(32));
+    assert_eq!(v["connection_uri"], uri.as_str());
+    assert_eq!(v["terms_accepted"], false);
+    assert_eq!(v["sats_per_usd"], 675_063);
+    assert_eq!(v["min_size_sat"], 3_375_315, "$5 at the price");
+
+    // The terms first; nothing is asked of Amboss before (no login, no key).
+    let e = t.svc.magma_buy(5_000_000, None, false).await.unwrap_err();
+    assert!(matches!(e, DomainError::Conflict(_)), "{e}");
+    assert_eq!(m.lock().unwrap().logins, 0);
+    // Above what the node takes.
+    let e = t.svc.magma_buy(20_000_000, None, true).await.unwrap_err();
+    assert!(e.to_string().contains("at most"), "{e}");
+
+    let before = t.wallet.balance(None).await.unwrap();
+    let o = t.svc.magma_buy(5_000_000, None, true).await.unwrap();
+    assert_eq!(o["state"], "awaiting_payment");
+    assert_eq!(o["usd_cents"], 741, "enough cents for the size, rounded up");
+    assert_eq!(o["invoice_sat"], 7_410);
+    // What the seller promised, and how long the invoice may be paid, before paying.
+    assert_eq!(o["lease_blocks"], 4320);
+    assert_eq!(o["fee_rate_cap_ppm"], 1000);
+    assert_eq!(o["base_fee_cap_sat"], 1);
+    assert!(o["invoice_expires_at"].as_i64().unwrap() > 0);
+    let id = o["id"].as_i64().unwrap();
+    {
+        let mm = m.lock().unwrap();
+        assert_eq!(mm.logins, 1);
+        assert!(mm.terms);
+        let input = &mm.orders[0];
+        assert_eq!(input["connection_uri"], uri.as_str(), "the seller connects to this address");
+        assert_eq!(input["usd_cents"], "741");
+        assert_eq!(input["options"]["private"], false, "the node announces itself");
+        assert_eq!(input["idempotency_key"].as_str().unwrap().len(), 32);
+    }
+    assert_eq!(t.svc.secrets.read("amboss_api_key").unwrap().unwrap().as_str(), "amboss_k1");
+    assert_eq!(t.svc.magma_view().await.unwrap()["terms_accepted"], true);
+
+    // Main pays only the amount the owner confirmed; the hold invoice stays pending.
+    assert!(t.svc.liquidity_pay(id, 7_000).await.is_err());
+    *t.node.send.lock().unwrap() = SendBehaviour::Hang;
+    let o = t.svc.liquidity_pay(id, 7_410).await.unwrap();
+    assert_eq!(o["state"], "paying");
+    let o = wait_state(&t, id, "paid").await;
+    assert_eq!(o["paid_from"], "main");
+    let tx = t.wallet.transaction(o["payment_tx"].as_str().unwrap()).await.unwrap();
+    assert_eq!(tx.state, "PENDING");
+    assert_eq!(tx.amount_msat, 7_410_000);
+    assert!(before - t.wallet.balance(None).await.unwrap() >= 7_410_000);
+    // Never twice.
+    assert!(t.svc.liquidity_pay(id, 7_410).await.is_err());
+
+    // The seller opens: Allod connects to it meanwhile.
+    m.lock().unwrap().status = "WAITING_FOR_CHANNEL_OPEN".into();
+    let o = follow(&t, id).await;
+    assert_eq!(o["state"], "paid");
+    assert_eq!(o["provider_status"], "WAITING_FOR_CHANNEL_OPEN");
+    assert_eq!(o["seller_alias"], "Seller", "control characters dropped");
+    use allod_ln::LightningBackend;
+    let peers = t.node.list_peers().await.unwrap();
+    assert!(peers.iter().any(|p| p.node_id == SELLER && p.address == "198.51.100.9:9735"));
+
+    // Open at Magma, but the node has no channel and the payment is pending: wait.
+    m.lock().unwrap().status = "VALID_CHANNEL_OPENING".into();
+    assert_eq!(follow(&t, id).await["state"], "paid");
+    let channel = |id: &str, peer: &str, cap: u64| allod_ln::types::Channel {
+        channel_id: id.into(),
+        user_channel_id: id.into(),
+        counterparty_node_id: peer.into(),
+        short_channel_id: None,
+        funding_txid: Some("ab".repeat(32)),
+        capacity_sat: cap,
+        outbound_capacity_msat: 0,
+        inbound_capacity_msat: cap * 1000,
+        is_outbound: false,
+        is_channel_ready: true,
+        is_usable: true,
+        is_announced: true,
+        confirmations: Some(3),
+        confirmations_required: Some(3),
+        fee_base_msat: None,
+        fee_ppm: None,
+        cltv_expiry_delta: None,
+        force_close_spend_delay: None,
+        reserve_sat: 0,
+        counterparty_reserve_sat: 0,
+        counterparty_supports_splicing: false,
+        counterparty_fee_base_msat: None,
+        counterparty_fee_ppm: None,
+        counterparty_cltv_expiry_delta: None,
+    };
+    t.node.add_channel(channel(
+        "other",
+        "03bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        5_000_000,
+    ));
+    t.node.add_channel(channel("magma", SELLER, 5_002_216));
+    let o = follow(&t, id).await;
+    assert_eq!(o["state"], "open");
+    assert_eq!(o["user_channel_id"], "magma");
+    assert_eq!(o["lease_blocks"], 4320);
+    assert!(o["lease_ends_at"].as_i64().unwrap() > now());
+    // The payment is the node's to settle: still pending here.
+    let tx = t.wallet.transaction(o["payment_tx"].as_str().unwrap()).await.unwrap();
+    assert_eq!(tx.state, "PENDING");
+    assert_eq!(m.lock().unwrap().orders.len(), 1, "ordered once");
+}
+
+/// A seller that never opens: the order ends, and Main's payment comes back only when the
+/// node says it failed. A refused key is made anew.
+#[tokio::test]
+async fn a_failed_magma_order_leaves_the_payment_to_the_node() {
+    use allod_ln::mock::SendBehaviour;
+    let (t, m) = magma_harness().await;
+    let o = t.svc.magma_buy(4_000_000, Some(true), true).await.unwrap();
+    let id = o["id"].as_i64().unwrap();
+    assert_eq!(m.lock().unwrap().orders[0]["options"]["private"], true);
+    *t.node.send.lock().unwrap() = SendBehaviour::Hang;
+    let balance = t.wallet.balance(None).await.unwrap();
+    let sats = o["invoice_sat"].as_u64().unwrap();
+    t.svc.liquidity_pay(id, sats).await.unwrap();
+    let o = wait_state(&t, id, "paid").await;
+
+    // Amboss refuses the key: Allod signs in again and goes on.
+    {
+        let mut mm = m.lock().unwrap();
+        mm.revoked.push("amboss_k1".into());
+        mm.status = "SELLER_FAILED_TO_OPEN_CHANNEL".into();
+    }
+    let o2 = follow(&t, id).await;
+    assert_eq!(o2["state"], "failed");
+    assert!(o2["error"].as_str().unwrap().contains("did not open"), "{o2}");
+    assert_eq!(m.lock().unwrap().keys.len(), 2);
+    assert_eq!(t.svc.secrets.read("amboss_api_key").unwrap().unwrap().as_str(), "amboss_k2");
+
+    // The sats stay reserved until the node fails the payment (the hold invoice canceled).
+    let tx = t.wallet.transaction(o["payment_tx"].as_str().unwrap()).await.unwrap();
+    assert_eq!(tx.state, "PENDING");
+    assert!(t.wallet.balance(None).await.unwrap() < balance);
+    t.node.complete(tx.ln_payment_id.as_deref().unwrap(), false, 0);
+    t.wallet.reconcile().await.unwrap();
+    assert_eq!(t.wallet.balance(None).await.unwrap(), balance);
+}
+
+/// A node buying its first channel cannot pay from Main: the owner pays the invoice from
+/// another wallet, Allod learns it from Magma and follows the order without touching Main.
+#[tokio::test]
+async fn a_magma_order_paid_from_another_wallet() {
+    let (t, m) = magma_harness().await;
+    let v = t.svc.magma_view().await.unwrap();
+    assert_eq!(v["outbound_sat"], 0, "no channels yet");
+    assert_eq!(v["dollar_sat"], 1_000, "$1 at $100,000 a bitcoin");
+    assert!(v["main_balance_sat"].as_i64().is_some());
+    let balance = t.wallet.balance(None).await.unwrap();
+    let o = t.svc.magma_buy(5_000_000, None, true).await.unwrap();
+    let id = o["id"].as_i64().unwrap();
+    // Still unpaid at Magma: nothing changes.
+    let o = follow(&t, id).await;
+    assert_eq!(o["state"], "awaiting_payment");
+    assert!(o["paid_from"].is_null());
+
+    // The other wallet's payment is held: paid, and Main pays nothing.
+    m.lock().unwrap().status = "WAITING_FOR_CHANNEL_OPEN".into();
+    let o = follow(&t, id).await;
+    assert_eq!(o["state"], "paid");
+    assert_eq!(o["paid_from"], "external");
+    assert!(o["payment_tx"].is_null());
+    assert!(t.svc.liquidity_pay(id, o["invoice_sat"].as_u64().unwrap()).await.is_err());
+    assert_eq!(t.wallet.balance(None).await.unwrap(), balance);
+
+    // Open at Magma: no Main payment to wait for, Magma's word stands.
+    m.lock().unwrap().status = "VALID_CHANNEL_OPENING".into();
+    let o = follow(&t, id).await;
+    assert_eq!(o["state"], "open");
+    assert_eq!(t.wallet.balance(None).await.unwrap(), balance);
+
+    // Paid elsewhere just before the owner pressed "Pay from Main": Main sends nothing.
+    m.lock().unwrap().status = "WAITING_FOR_BUYER_PAYMENT".into();
+    let o = t.svc.magma_buy(4_000_000, None, true).await.unwrap();
+    let id = o["id"].as_i64().unwrap();
+    m.lock().unwrap().status = "WAITING_FOR_CHANNEL_OPEN".into();
+    let o = t.svc.liquidity_pay(id, o["invoice_sat"].as_u64().unwrap()).await.unwrap();
+    assert_eq!(o["state"], "paid");
+    assert_eq!(o["paid_from"], "external");
+    assert_eq!(t.wallet.balance(None).await.unwrap(), balance);
+
+    // A seller that fails: the order ends; the other wallet's hold invoice is canceled.
+    m.lock().unwrap().status = "SELLER_FAILED_TO_OPEN_CHANNEL".into();
+    let o = follow(&t, id).await;
+    assert_eq!(o["state"], "failed");
+    assert!(o["error"].as_str().unwrap().contains("the wallet that paid"), "{o}");
+}
+
+/// An invoice that asks more than the order's dollars is never paid; a private node
+/// cannot order (the seller could not connect).
+#[tokio::test]
+async fn magma_refuses_a_dear_invoice_and_a_private_node() {
+    use lightning::Connectivity;
+    let (t, m) = magma_harness().await;
+    m.lock().unwrap().invoice_sats = 50_000;
+    let e = t.svc.magma_buy(4_000_000, None, true).await.unwrap_err();
+    assert!(e.to_string().contains("more than the exchange rate allows"), "{e}");
+    let orders = t.svc.liquidity_orders().await.unwrap();
+    assert_eq!(orders[0]["state"], "failed");
+    assert!(t.svc.liquidity_pay(orders[0]["id"].as_i64().unwrap(), 50_000).await.is_err());
+
+    t.svc.set_connectivity(Connectivity::default()).await.unwrap();
+    let v = t.svc.magma_view().await.unwrap();
+    assert!(v["connection_uri"].is_null());
+    assert!(v["connection_error"].as_str().unwrap().contains("private"));
+    let e = t.svc.magma_buy(4_000_000, None, true).await.unwrap_err();
+    assert!(e.to_string().contains("Connectivity"), "{e}");
+    assert_eq!(m.lock().unwrap().orders.len(), 1);
+}
+
+/// Off mainnet there is nothing to buy.
+#[tokio::test]
+async fn magma_is_mainnet_only() {
+    let (m, url) = magma_mock().await;
+    let cfg = DomainConfig {
+        magma_url: Some(format!("{url}/magma")),
+        amboss_account_url: Some(format!("{url}/account")),
+        ..Default::default()
+    };
+    let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    assert_eq!(t.svc.magma_view().await.unwrap()["mainnet"], false);
+    let e = t.svc.magma_buy(4_000_000, None, true).await.unwrap_err();
+    assert!(e.to_string().contains("mainnet"), "{e}");
+    assert_eq!(m.lock().unwrap().logins, 0);
 }

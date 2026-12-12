@@ -34,6 +34,7 @@ impl DomainService {
             loop {
                 this.reconcile().await;
                 this.rented_upkeep().await;
+                this.liquidity_upkeep().await;
                 this.desec_upkeep().await;
                 // Until the next full run, a gateway being bought or waiting for its first
                 // handshake gets a light pass every few seconds (tunnel and LNVPS only, no
@@ -50,6 +51,7 @@ impl DomainService {
                     this.gateway_health(&gateways, &mut Vec::new()).await;
                     this.lightning_files(&gateways, &mut Vec::new()).await;
                     this.rented_upkeep().await;
+                    this.liquidity_upkeep().await;
                     this.desec_upkeep().await;
                 }
                 let gap = this
@@ -68,6 +70,7 @@ impl DomainService {
     fn busy(&self) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         self.rented_active.load(Relaxed)
+            || self.liquidity_active.load(Relaxed)
             || self.gateway_waiting.load(Relaxed)
             || self.onion_waiting.load(Relaxed)
             || self.desec_waiting.load(Relaxed)

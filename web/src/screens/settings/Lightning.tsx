@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { ArrowsClockwise, CloudArrowUp, Detective, Globe, HardDrives, HouseLine, Prohibit } from "@phosphor-icons/react";
 import useSWR, { type KeyedMutator } from "swr";
 import { AddressLine, exposure, ExposurePaths, type Tone } from "../../components/LightningExposure";
@@ -25,9 +25,11 @@ import { unitWord } from "../../lib/format";
 
 type Tab = "connectivity" | "liquidity";
 
-/** Settings → Lightning (SPEC §12.7.2). */
+/** Settings → Lightning (SPEC §12.7.2). The tab lives in the address (`?tab=`), so other
+ * pages can link to Connectivity or Liquidity. */
 export function LightningSettings() {
-  const [tab, setTab] = useState<Tab>("connectivity");
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = params.get("tab") === "liquidity" ? "liquidity" : "connectivity";
   return (
     <SettingsGroup title="Lightning" description="How your Lightning node meets the rest of the network.">
       <Tabs
@@ -36,7 +38,7 @@ export function LightningSettings() {
           { id: "liquidity", label: "Liquidity" },
         ]}
         value={tab}
-        onChange={setTab}
+        onChange={(t) => setParams(t === "connectivity" ? {} : { tab: t }, { replace: true })}
       />
       {tab === "connectivity" && <Connectivity />}
       {tab === "liquidity" && <Liquidity />}

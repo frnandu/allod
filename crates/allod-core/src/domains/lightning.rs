@@ -323,9 +323,9 @@ fn remove_if_present(path: &std::path::Path) -> Result<bool, String> {
 }
 
 /// Where the choice leads: the addresses to announce and how the node listens.
-struct Plan {
-    clearnet: Option<String>,
-    onion: Option<String>,
+pub(super) struct Plan {
+    pub(super) clearnet: Option<String>,
+    pub(super) onion: Option<String>,
     listen: &'static str,
 }
 
@@ -492,7 +492,7 @@ impl DomainService {
         valid_onion(&std::fs::read_to_string(dir.join(ONION_FILE)).ok()?)
     }
 
-    fn plan(&self, c: &Connectivity, gateways: &[Gateway]) -> Plan {
+    pub(super) fn plan(&self, c: &Connectivity, gateways: &[Gateway]) -> Plan {
         let clearnet = match c.clearnet {
             Clearnet::None => None,
             Clearnet::Gateway => c

@@ -41,6 +41,16 @@ pub struct Channel {
     /// The peer advertised splicing (feature bit 62/63) when it last connected.
     #[serde(default)]
     pub counterparty_supports_splicing: bool,
+    /// What the peer charges to forward a payment to us over this channel, from its
+    /// `channel_update`: someone paying us through this peer pays it (it is in our invoices'
+    /// route hints); our own payments out of the channel never do. `None` until the peer has
+    /// sent one.
+    #[serde(default)]
+    pub counterparty_fee_base_msat: Option<u32>,
+    #[serde(default)]
+    pub counterparty_fee_ppm: Option<u32>,
+    #[serde(default)]
+    pub counterparty_cltv_expiry_delta: Option<u32>,
 }
 
 /// Peer connection.

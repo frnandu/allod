@@ -1,38 +1,109 @@
-import { ArrowsSplit, DotsThree, Plus, Spinner } from "@phosphor-icons/react";
+import { ArrowsSplit, CaretDown, DotsThree, PencilSimple, Plus, Spinner } from "@phosphor-icons/react";
 import { NodeLabel } from "../../components/NodeLabel";
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
-import { Amount } from "../../components/Amount";
 import { AnchorReserveWarning } from "../../components/AnchorReserveWarning";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
 import { CopyButton, Disclosure, Empty, Field, Modal } from "../../components/ui/extras";
+import { Tip } from "../../components/ui/tip";
 import { Input } from "../../components/ui/input";
-import { api, fetcher, type Balances, type Channel, type NodeInfo } from "../../lib/api";
-import { parseSats, satAmount, unitLabel, unitWord } from "../../lib/format";
-import { txUrl } from "../../lib/utils";
+import { api, fetcher, type Balances, type Channel, type NodeInfo, type Peer } from "../../lib/api";
+import { BuyLiquidityButton } from "../../components/BuyLiquidity";
+import { parseSats, satAmount, sats, unitLabel, unitWord } from "../../lib/format";
+import { cn, txUrl } from "../../lib/utils";
 import { feeRate, useFeeEstimates } from "../../components/FeeEstimates";
 
-/** The channel's capacity from our side to theirs: what we can send, our reserve, what is
- * neither (commitment fee, anchors, payments in flight), their reserve, what we can receive. */
-function Bar({ c }: { c: Channel }) {
+/** The parts of a channel's capacity, from our side to theirs (msat): what we can send, our
+ * reserve, what is neither (anchor outputs, the commitment fee, payments in flight), their
+ * reserve, what we can receive. */
+function parts(c: Channel) {
   const cap = c.capacity_sat * 1000 || 1;
   const mine = (c.reserve_sat ?? 0) * 1000;
   const theirs = (c.counterparty_reserve_sat ?? 0) * 1000;
   const other = Math.max(0, cap - c.outbound_capacity_msat - mine - theirs - c.inbound_capacity_msat);
-  const pct = (msat: number) => `${(msat / cap) * 100}%`;
-  const hatch = "repeating-linear-gradient(135deg, transparent 0 3px, rgb(0 0 0 / 0.18) 3px 5px)";
+  return { cap, send: c.outbound_capacity_msat, mine, other, theirs, receive: c.inbound_capacity_msat };
+}
+
+const msatText = (msat: number) => satAmount(Math.floor(msat / 1000));
+
+/** Your routing fee on a channel, as set: a base in msat and a rate in ppm. */
+function feeText(baseMsat: number, ppm: number) {
+  return `${baseMsat.toLocaleString()} msat + ${ppm.toLocaleString()} ppm`;
+}
+
+/** What forwarding `sat` through you earns at that fee, in sats (rounded down, as paid). */
+function feeFor(sat: number, baseMsat: number, ppm: number) {
+  return Math.floor((baseMsat + (sat * 1000 * ppm) / 1_000_000) / 1000);
+}
+
+const EXAMPLE_SAT = 100_000;
+
+/** The bar's looks, shared with the legend in the details. The fill: teal light enough for
+ * dark text in light mode, deep enough for light text in dark mode (each theme's accent,
+ * swapped). The locked parts tell apart by pattern: your reserve in the fill's teal (yours),
+ * the anchors as dots, their reserve in grey stripes the other way (theirs). */
+const SEND = "bg-[#2dd4bf] dark:bg-[#0f766e]";
+const MINE =
+  "bg-[repeating-linear-gradient(135deg,#2dd4bf_0_3px,transparent_3px_6px)] dark:bg-[repeating-linear-gradient(135deg,#14b8a6_0_3px,transparent_3px_6px)]";
+const ANCHORS =
+  "bg-[radial-gradient(circle,color-mix(in_oklab,var(--v-fg)_60%,transparent)_1px,transparent_1.5px)] bg-[length:4px_4px]";
+const THEIRS = "bg-[repeating-linear-gradient(45deg,color-mix(in_oklab,var(--v-fg)_35%,transparent)_0_2px,transparent_2px_5px)]";
+const RECEIVE = "bg-fg/10";
+
+/** Who opened the channel, in a sentence. */
+const opener = (c: Channel) => (c.is_outbound ? "you" : (c.alias ?? "the peer"));
+
+/** The channel as one thick bar: what you can send (in colour, from the left), what is locked
+ * (reserves, anchors: the hatched part), what you can receive (neutral, to the right), each
+ * end's amount inside it. One text colour reads on both the fill and the rest: the fill is
+ * the lighter teal under dark text in light mode (9.8:1), the deeper teal under light text in
+ * dark mode (4.5:1), and the neutral part contrasts with the text in both. */
+function BalanceBar({ c }: { c: Channel }) {
+  const p = parts(c);
+  const pct = (msat: number) => (msat / p.cap) * 100;
+  const send = pct(p.send);
+  const locked = [
+    { look: MINE, msat: p.mine, title: "Your reserve" },
+    { look: ANCHORS, msat: p.other, title: "Anchors" },
+    { look: THEIRS, msat: p.theirs, title: "Their reserve" },
+  ];
+  let at = send;
   return (
-    <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden>
-      <div className="h-full bg-accent" style={{ width: pct(c.outbound_capacity_msat) }} />
-      <div className="h-full bg-accent/45" style={{ width: pct(mine), backgroundImage: hatch }} title="Your reserve" />
-      <div className="h-full bg-line" style={{ width: pct(other) }} />
-      <div className="h-full bg-muted/30" style={{ width: pct(theirs), backgroundImage: hatch }} title="Their reserve" />
-      <div className="h-full bg-ok/40" style={{ width: pct(c.inbound_capacity_msat) }} />
+    <div
+      className={cn("relative h-7 w-full overflow-hidden rounded-md", RECEIVE, !c.is_usable && "opacity-50")}
+      role="img"
+      aria-label={`Can send ${sats(p.send)}, can receive ${sats(p.receive)}`}
+    >
+      <div className={cn("absolute inset-y-0 left-0", SEND)} style={{ width: `${send}%` }} title={`Can send ${msatText(p.send)}`} />
+      {locked.map((l) => {
+        if (l.msat <= 0) return null;
+        const left = at;
+        at += pct(l.msat);
+        return (
+          <div
+            key={l.title}
+            className={cn("absolute inset-y-0", l.look)}
+            style={{ left: `${left}%`, width: `${pct(l.msat)}%` }}
+            title={`${l.title}: ${msatText(l.msat)}`}
+          />
+        );
+      })}
+      <span aria-hidden className="absolute inset-0 flex items-center justify-between gap-3 px-3 text-xs font-medium tabular-nums text-fg">
+        <span className="truncate">{msatText(p.send)}</span>
+        <span className="truncate">{msatText(p.receive)}</span>
+      </span>
     </div>
   );
+}
+
+/** Whether the channel works now: a dot by the name, and its word on the line below. */
+function status(c: Channel): { dot: string; text: string; pulse: boolean } {
+  if (c.is_usable) return { dot: "bg-ok", text: "Active", pulse: false };
+  if (c.is_channel_ready) return { dot: "bg-warn", text: "Offline", pulse: false };
+  return { dot: "bg-warn", text: `Opening, ${c.confirmations ?? 0} of ${c.confirmations_required ?? 6}`, pulse: true };
 }
 
 /** A "…" button and the actions it opens; closes on a click elsewhere or Escape. */
@@ -122,13 +193,13 @@ function SpliceConfirming({ c, onDone }: { c: Channel; onDone: () => void }) {
   );
 }
 
-/** The transactions that funded the channel: its opening, then each splice. */
+/** The transactions that funded the channel, as a timeline: its opening, then each splice. */
 function Fundings({ c, network }: { c: Channel; network?: string }) {
   const list = c.fundings?.length ? c.fundings : c.funding_txid ? [{ txid: c.funding_txid, kind: "open" as const, seen_at: 0 }] : [];
   if (!list.length) return null;
   return (
-    <p className="flex flex-col gap-0.5 text-xs text-muted">
-      {list.map((f) => {
+    <ol className="relative space-y-2 border-l border-line pl-4">
+      {list.map((f, i) => {
         const url = txUrl(network, f.txid);
         const short = `${f.txid.slice(0, 8)}…${f.txid.slice(-6)}`;
         const change = "change_sat" in f && f.change_sat ? Math.abs(f.change_sat) : null;
@@ -141,29 +212,262 @@ function Fundings({ c, network }: { c: Channel; network?: string }) {
               : direction === "in"
                 ? "Splice in"
                 : "Splice";
+        const last = i === list.length - 1;
         return (
-          <span key={f.txid}>
-            {label}
-            {change != null && (
-              <>
-                {" "}
-                {direction === "out" ? "−" : "+"}
-                {satAmount(change)}
-              </>
-            )}{" "}
-            ·{" "}
-            {url ? (
-              <a href={url} target="_blank" rel="noreferrer" className="font-mono text-accent underline-offset-2 hover:underline" title={f.txid}>
-                {short}
-              </a>
-            ) : (
-              <span className="font-mono" title={f.txid}>
-                {short}
+          <li key={f.txid} className="relative">
+            <span
+              aria-hidden
+              className={cn(
+                "absolute -left-[21px] top-1 h-2 w-2 rounded-full ring-4 ring-surface",
+                last ? "bg-accent" : "bg-line",
+              )}
+            />
+            <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+              <span className="text-fg">
+                {label}
+                {change != null && (
+                  <>
+                    {" "}
+                    {direction === "out" ? "−" : "+"}
+                    {satAmount(change)}
+                  </>
+                )}
               </span>
-            )}
-          </span>
+              {url ? (
+                <a href={url} target="_blank" rel="noreferrer" className="font-mono text-accent underline-offset-2 hover:underline" title={f.txid}>
+                  {short}
+                </a>
+              ) : (
+                <span className="font-mono text-muted" title={f.txid}>
+                  {short}
+                </span>
+              )}
+            </span>
+          </li>
         );
       })}
+    </ol>
+  );
+}
+
+/** The bar's parts in its order, each with its look. */
+function BarLegend({ c }: { c: Channel }) {
+  const p = parts(c);
+  const items: { look: string; amount: number; text: string; locked?: boolean }[] = [
+    { look: SEND, amount: p.send, text: "can send" },
+    { look: MINE, amount: p.mine, text: "your reserve", locked: true },
+    { look: ANCHORS, amount: p.other, text: "anchors", locked: true },
+    { look: THEIRS, amount: p.theirs, text: "their reserve", locked: true },
+    { look: RECEIVE, amount: p.receive, text: "can receive" },
+  ];
+  return (
+    <ul className="flex flex-wrap gap-x-5 gap-y-2" aria-label="What the bar shows">
+      {items
+        .filter((i) => i.amount > 0 || !i.locked)
+        .map((i) => (
+          <li key={i.text} className="inline-flex items-center gap-2">
+            <span aria-hidden className={cn("h-3 w-5 shrink-0 rounded-[3px] ring-1 ring-inset ring-fg/15", i.look)} />
+            <span>
+              <span className="font-medium tabular-nums">{msatText(i.amount)}</span> <span className="text-muted">{i.text}</span>
+            </span>
+          </li>
+        ))}
+    </ul>
+  );
+}
+
+/** What the locked parts of the bar are, for the tip next to the legend. */
+function LockedTip({ c }: { c: Channel }) {
+  return (
+    <>
+      <span className="block">
+        <b>Reserves</b>: what each side must keep in the channel, so cheating would cost it. They cannot be sent and come
+        back when the channel closes.
+      </span>
+      <span className="mt-1.5 block">
+        <b>Anchors</b>: two outputs of 330 sats, paid by {opener(c)} as the opener (with any commitment fee or payment in
+        flight). They let either side speed up a force close; a cooperative close returns them to the opener.
+      </span>
+    </>
+  );
+}
+
+function Detail({ label, children, className, tip }: { label: string; children: React.ReactNode; className?: string; tip?: React.ReactNode }) {
+  return (
+    <div className={cn("min-w-0", className)}>
+      <dt className="flex items-center gap-1 text-muted">
+        {label}
+        {tip && <Tip label={`About: ${label}`}>{tip}</Tip>}
+      </dt>
+      <dd className="mt-0.5 min-w-0">{children}</dd>
+    </div>
+  );
+}
+
+/** One channel as a table row; its details open below it. */
+function ChannelRow({
+  c,
+  network,
+  actions,
+  onChanged,
+  onEditFees,
+}: {
+  c: Channel;
+  network?: string;
+  actions: { label: string; onSelect: () => void; danger?: boolean }[];
+  onChanged: () => void;
+  /** Public channels only: opens the editor of your routing fee. */
+  onEditFees?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const base = c.fee_base_msat ?? 0;
+  const ppm = c.fee_ppm ?? 0;
+  const detailsId = `channel-${c.user_channel_id}-details`;
+  const name = c.alias ?? `${c.counterparty_node_id.slice(0, 10)}…`;
+  const kind = c.is_announced ? "Public" : "Private";
+  const st = status(c);
+  return (
+    <div className="px-4 py-4 sm:px-5">
+      <div className="grid grid-cols-[1fr_auto] items-start gap-x-6 gap-y-4 md:grid-cols-[minmax(12rem,16rem)_1fr_auto] md:items-center">
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2 font-medium">
+            <span className="relative flex h-2 w-2 shrink-0" aria-hidden>
+              {st.pulse && <span className={cn("absolute inline-flex h-full w-full rounded-full opacity-60 motion-safe:animate-ping", st.dot)} />}
+              <span className={cn("relative inline-flex h-2 w-2 rounded-full", st.dot)} />
+            </span>
+            <NodeLabel pubkey={c.counterparty_node_id} alias={c.alias} head={10} tail={6} aliasOnly />
+            {c.counterparty_supports_splicing && (
+              <Tip label="Supports splicing" trigger={<ArrowsSplit size={13} aria-hidden />}>
+                Supports splicing: {unitWord()} can be added to this channel from on-chain (splice in) or moved out to an
+                on-chain address (splice out) without closing it.
+              </Tip>
+            )}
+          </div>
+          <p className="mt-1 truncate pl-4 text-xs text-muted">
+            <span className={cn(!c.is_usable && "text-warn")} title={c.is_channel_ready ? undefined : "Confirmations of the funding transaction"}>
+              {st.text}
+            </span>
+            <span aria-hidden> · </span>
+            <span title={c.is_announced ? "Announced to the network: routes payments for others." : "Not announced: used only for your own payments."}>{kind}</span>
+            <span aria-hidden> · </span>
+            <span className="tabular-nums">{satAmount(c.capacity_sat)}</span>
+          </p>
+        </div>
+        {/* A click on the bar opens the details too; the chevron is the keyboard's way in. */}
+        <div
+          className="col-span-2 cursor-pointer rounded-md transition hover:brightness-95 dark:hover:brightness-110 md:col-span-1 md:col-start-2 md:row-start-1"
+          onClick={() => setOpen(!open)}
+          data-testid="channel-bar"
+        >
+          <BalanceBar c={c} />
+        </div>
+        <span className="col-start-2 row-start-1 flex items-center justify-end md:col-start-3">
+          <button
+            type="button"
+            aria-label="Details"
+            aria-expanded={open}
+            aria-controls={detailsId}
+            onClick={() => setOpen(!open)}
+            className="rounded-lg p-1.5 text-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <CaretDown size={16} className={cn("transition-transform", open && "rotate-180")} />
+          </button>
+          <ActionsMenu label={`Channel actions: ${name}`} items={actions} />
+        </span>
+      </div>
+      {pendingSplice(c) && (
+        <div className="mt-2">
+          <SpliceConfirming c={c} onDone={onChanged} />
+        </div>
+      )}
+      <div id={detailsId} hidden={!open} className="mt-4 rounded-lg bg-surface-2/60 p-4 text-xs md:ml-[calc(min(16rem,100%)+1.5rem)]">
+        <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Detail label="On the bar" className="sm:col-span-2 lg:col-span-4" tip={<LockedTip c={c} />}>
+            <div className="mt-1.5">
+              <BarLegend c={c} />
+            </div>
+          </Detail>
+          <Detail label="Peer" className="sm:col-span-2">
+            <span className="flex items-start gap-1.5">
+              <span className="min-w-0 break-all font-mono">{c.counterparty_node_id}</span>
+              <CopyButton value={c.counterparty_node_id} label="Copy the peer's ID" compact />
+            </span>
+          </Detail>
+          <Detail label="Channel ID" className="sm:col-span-2">
+            <span className="flex items-center gap-1.5">
+              <span className="truncate font-mono" title={c.channel_id}>
+                {c.channel_id.slice(0, 16)}…{c.channel_id.slice(-8)}
+              </span>
+              <CopyButton value={c.channel_id} label="Copy the channel ID" compact />
+            </span>
+          </Detail>
+          <Detail label="Opened by">{c.is_outbound ? "You" : (c.alias ?? "The peer")}</Detail>
+          {c.is_announced && (
+            <Detail
+              label="Your routing fee"
+              tip={
+                <>
+                  What others pay you to route a payment through you over this channel:{" "}
+                  {satAmount(feeFor(EXAMPLE_SAT, base, ppm))} on a {satAmount(EXAMPLE_SAT)} payment.
+                </>
+              }
+            >
+              <span className="flex flex-wrap items-center gap-x-2">
+                <span className="tabular-nums">{feeText(base, ppm)}</span>
+                {onEditFees && (
+                  <button
+                    type="button"
+                    onClick={onEditFees}
+                    aria-label={`Edit your routing fee: ${feeText(base, ppm)}`}
+                    className="inline-flex items-center gap-1 rounded text-accent hover:underline"
+                  >
+                    <PencilSimple size={12} aria-hidden /> Edit
+                  </button>
+                )}
+              </span>
+            </Detail>
+          )}
+          {c.counterparty_fee_base_msat != null && c.counterparty_fee_ppm != null && (
+            <Detail
+              label="Their fee to reach you"
+              tip={
+                <>
+                  Set by {c.alias ?? "the peer"}: what someone paying you through this channel pays it on top,{" "}
+                  {satAmount(feeFor(EXAMPLE_SAT, c.counterparty_fee_base_msat, c.counterparty_fee_ppm))} on a{" "}
+                  {satAmount(EXAMPLE_SAT)} payment. Payments you send from your node never pay it.
+                </>
+              }
+            >
+              <span className="tabular-nums">{feeText(c.counterparty_fee_base_msat, c.counterparty_fee_ppm)}</span>
+            </Detail>
+          )}
+          <Detail label="History" className="sm:col-span-2 lg:col-span-4">
+            <div className="mt-1">
+              <Fundings c={c} network={network} />
+            </div>
+          </Detail>
+        </dl>
+      </div>
+    </div>
+  );
+}
+
+/** What the active channels can send and receive together. */
+function Totals({ channels }: { channels: Channel[] }) {
+  const usable = channels.filter((c) => c.is_usable);
+  const send = usable.reduce((a, c) => a + c.outbound_capacity_msat, 0);
+  const receive = usable.reduce((a, c) => a + c.inbound_capacity_msat, 0);
+  return (
+    <p className="text-sm text-muted">
+      {usable.length ? (
+        <>
+          <span className="font-mono font-medium tabular-nums text-accent">{satAmount(Math.floor(send / 1000))}</span> to send and{" "}
+          <span className="font-mono font-medium tabular-nums text-fg">{satAmount(Math.floor(receive / 1000))}</span>{" "}
+          to receive over {usable.length === 1 ? "1 active channel" : `${usable.length} active channels`}
+        </>
+      ) : (
+        "No channel is active yet."
+      )}
     </p>
   );
 }
@@ -182,96 +486,42 @@ export function Channels() {
   return (
     <div className="space-y-4">
       {data && balances && <AnchorReserveWarning channels={data} spendableSat={balances.onchain.spendable_sat} />}
-      <div className="flex justify-end">
-        <Button onClick={() => setOpenForm(true)}><Plus size={16} /> Open channel</Button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {data?.length ? <Totals channels={data} /> : <span />}
+        <div className="flex flex-wrap gap-2">
+          <BuyLiquidityButton variant="secondary" />
+          <Button onClick={() => setOpenForm(true)}><Plus size={16} /> Open channel</Button>
+        </div>
       </div>
       {data?.length ? (
-        <Card className="divide-y divide-line">
+        <Card className="divide-y divide-line overflow-visible">
           {data.map((c) => (
-            <div key={c.user_channel_id} className="space-y-2 p-4">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <NodeLabel pubkey={c.counterparty_node_id} alias={c.alias} head={10} tail={6} aliasOnly />
-                  {c.counterparty_supports_splicing && (
-                    <span
-                      className="inline-flex text-accent"
-                      title={`Supports splicing: ${unitWord()} can be added to this channel from on-chain (splice in) or moved out to an on-chain address (splice out) without closing it.`}
-                      aria-label="Supports splicing"
-                      role="img"
-                    >
-                      <ArrowsSplit size={16} weight="bold" />
-                    </span>
-                  )}
-                  {c.is_usable ? <Badge tone="ok">active</Badge> : c.is_channel_ready ? <Badge tone="warn">offline</Badge> : <Badge tone="warn">opening {c.confirmations ?? 0}/{c.confirmations_required ?? 6}</Badge>}
-                  {c.is_announced ? <Badge>public</Badge> : <Badge>private</Badge>}
-                </div>
-                <ActionsMenu
-                  label={`Channel actions: ${c.alias ?? c.counterparty_node_id.slice(0, 10)}`}
-                  items={[
-                    ...(canSplice(c)
-                      ? [
-                          { label: "Splice in", onSelect: () => setSplicing({ channel: c, direction: "in" }) },
-                          { label: "Splice out", onSelect: () => setSplicing({ channel: c, direction: "out" }) },
-                        ]
-                      : []),
-                    // Routing fees only matter on a public channel: nobody routes over a private one.
-                    ...(c.is_announced ? [{ label: "Routing fees", onSelect: () => setEditing(c) }] : []),
-                    { label: "Close channel", onSelect: () => setClosing(c), danger: true },
-                  ]}
-                />
-              </div>
-              <Bar c={c} />
-              <div className="flex justify-between gap-3 text-xs text-muted">
-                <span>
-                  Send <Amount noFiat msat={c.outbound_capacity_msat} className="text-sm font-semibold text-fg" />
-                  {!!c.reserve_sat && (
-                    <span title="Your balance the peer requires you to keep in this channel: it cannot be sent, and comes back to you when the channel closes.">
-                      {" "}+ <Amount noFiat msat={c.reserve_sat * 1000} /> your reserve
-                    </span>
-                  )}
-                </span>
-                <span className="text-right">
-                  Receive <Amount noFiat msat={c.inbound_capacity_msat} className="text-sm font-semibold text-fg" />
-                  {!!c.counterparty_reserve_sat && (
-                    <span title="The peer's balance your node requires it to keep in this channel: it can never come your way.">
-                      {" "}+ <Amount noFiat msat={c.counterparty_reserve_sat * 1000} /> their reserve
-                    </span>
-                  )}
-                </span>
-              </div>
-              <p className="text-xs text-muted">
-                Capacity <span className="font-mono text-sm font-semibold tabular-nums text-fg">{satAmount(c.capacity_sat)}</span>
-                {c.is_announced && <> · routing fee {c.fee_base_msat ?? 0} msat + {c.fee_ppm ?? 0} ppm</>}
-              </p>
-              {pendingSplice(c) && <SpliceConfirming c={c} onDone={() => void mutate()} />}
-              <Disclosure label="Details">
-                <dl className="space-y-2 text-xs">
-                  <div>
-                    <dt className="text-muted">Peer</dt>
-                    <dd className="flex min-w-0 items-center gap-2">
-                      <span className="break-all font-mono">{c.counterparty_node_id}</span>
-                      <span className="shrink-0">
-                        <CopyButton value={c.counterparty_node_id} label="Copy ID" />
-                      </span>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Channel ID</dt>
-                    <dd className="break-all font-mono">{c.channel_id}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-muted">Transactions</dt>
-                    <dd>
-                      <Fundings c={c} network={node?.network} />
-                    </dd>
-                  </div>
-                </dl>
-              </Disclosure>
-            </div>
+            <ChannelRow
+              key={c.user_channel_id}
+              c={c}
+              network={node?.network}
+              onChanged={() => void mutate()}
+              onEditFees={c.is_announced ? () => setEditing(c) : undefined}
+              actions={[
+                ...(canSplice(c)
+                  ? [
+                      { label: "Splice in", onSelect: () => setSplicing({ channel: c, direction: "in" }) },
+                      { label: "Splice out", onSelect: () => setSplicing({ channel: c, direction: "out" }) },
+                    ]
+                  : []),
+                // Routing fees only matter on a public channel: nobody routes over a private one.
+                ...(c.is_announced ? [{ label: "Routing fees", onSelect: () => setEditing(c) }] : []),
+                { label: "Close channel", onSelect: () => setClosing(c), danger: true },
+              ]}
+            />
           ))}
         </Card>
       ) : (
-        <Empty>{data ? "No channels yet. Open one to send and receive over Lightning." : "Loading…"}</Empty>
+        <Empty>
+          {data
+            ? "No channels yet. Open one to send over Lightning, or buy inbound liquidity to receive."
+            : "Loading…"}
+        </Empty>
       )}
       <OpenChannel open={openForm} onClose={() => setOpenForm(false)} onDone={() => void mutate()} />
       {editing && <EditFees channel={editing} onClose={() => setEditing(null)} onDone={() => void mutate()} />}
@@ -289,33 +539,77 @@ export function Channels() {
   );
 }
 
+/** Peer choice: a connected peer's node ID, or "other" for one typed in. */
+const OTHER = "other";
+
 function OpenChannel({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
-  const [peer, setPeer] = useState("");
+  const { data: peers } = useSWR<Peer[]>(open ? "/api/peers" : null, fetcher);
+  const connected = (peers ?? []).filter((p) => p.is_connected);
+  const [choice, setChoice] = useState<string | null>(null);
+  // A connected peer first, when there is one.
+  const picked = choice ?? connected[0]?.node_id ?? OTHER;
+  const peer = connected.find((p) => p.node_id === picked);
+  const [uri, setUri] = useState("");
   const [amount, setAmount] = useState("");
-  const [isPublic, setPublic] = useState(true);
+  // Private unless asked: a public channel announces the node and routes for others.
+  const [isPublic, setPublic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const target = peer ? { pubkey: peer.node_id, address: peer.address } : { pubkey: uri.trim() };
+  const ready = peer ? true : uri.includes("@");
   return (
     <Modal open={open} onClose={onClose} title="Open a channel">
       <div className="space-y-4">
-        <Field label="Peer" hint="node_id@host:port">
-          <Input value={peer} onChange={(e) => setPeer(e.target.value)} placeholder="03abc…@203.0.113.1:9735" spellCheck={false} />
+        <Field label="Peer" hint={peer ? peer.address : "node_id@host:port"}>
+          {connected.length > 0 && (
+            <select
+              aria-label="Peer"
+              className="mb-2 h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm"
+              value={picked}
+              onChange={(e) => setChoice(e.target.value)}
+            >
+              {connected.map((p) => (
+                <option key={p.node_id} value={p.node_id}>
+                  {p.alias ? `${p.alias} (${p.node_id.slice(0, 10)}…)` : `${p.node_id.slice(0, 16)}…`}
+                </option>
+              ))}
+              <option value={OTHER}>Another node…</option>
+            </select>
+          )}
+          {!peer && (
+            <Input
+              aria-label="Peer address"
+              value={uri}
+              onChange={(e) => setUri(e.target.value)}
+              placeholder="03abc…@203.0.113.1:9735"
+              spellCheck={false}
+            />
+          )}
         </Field>
         <Field label={`Amount (${unitLabel()})`} hint={`At least ${satAmount(20_000)}, paid from your on-chain balance.`}>
           <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={isPublic} onChange={(e) => setPublic(e.target.checked)} /> Public channel (can route payments for others)
-        </label>
+        <Disclosure label="Advanced">
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" checked={isPublic} onChange={(e) => setPublic(e.target.checked)} />
+            <span className="inline-flex items-center gap-1">
+              Public channel
+              <Tip label="About public channels">
+                Announced to the network, so it can route payments for others. Private keeps it between your node and the
+                peer.
+              </Tip>
+            </span>
+          </label>
+        </Disclosure>
         {error && <Alert tone="danger" title="Could not open the channel">{error}</Alert>}
         <Button
           className="w-full"
-          disabled={busy || !peer.includes("@") || !parseSats(amount)}
+          disabled={busy || !ready || !parseSats(amount)}
           onClick={async () => {
             setBusy(true);
             setError(null);
             try {
-              await api.post("/api/channels", { pubkey: peer.trim(), amount_sat: parseSats(amount), public: isPublic });
+              await api.post("/api/channels", { ...target, amount_sat: parseSats(amount), public: isPublic });
               onDone();
               onClose();
             } catch (e) {
@@ -332,35 +626,66 @@ function OpenChannel({ open, onClose, onDone }: { open: boolean; onClose: () => 
   );
 }
 
+/** Whole numbers only, as LDK takes them (u32). */
+const U32 = /^\d{1,10}$/;
+
 function EditFees({ channel, onClose, onDone }: { channel: Channel; onClose: () => void; onDone: () => void }) {
   const [base, setBase] = useState(String(channel.fee_base_msat ?? 0));
   const [ppm, setPpm] = useState(String(channel.fee_ppm ?? 0));
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const valid = U32.test(base.trim()) && U32.test(ppm.trim()) && Number(base) <= 4_294_967_295 && Number(ppm) <= 4_294_967_295;
+  const changed = Number(base) !== (channel.fee_base_msat ?? 0) || Number(ppm) !== (channel.fee_ppm ?? 0);
+  const name = channel.alias ?? `${channel.counterparty_node_id.slice(0, 10)}…`;
   return (
-    <Modal open onClose={onClose} title="Routing fees">
-      <div className="space-y-4">
-        <Field label="Base fee (msat)"><Input inputMode="numeric" value={base} onChange={(e) => setBase(e.target.value)} /></Field>
-        <Field label="Proportional fee (ppm)"><Input inputMode="numeric" value={ppm} onChange={(e) => setPpm(e.target.value)} /></Field>
+    <Modal open onClose={onClose} title="Routing fee">
+      <form
+        className="space-y-4"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!valid || !changed) return;
+          setBusy(true);
+          setError(null);
+          try {
+            await api.patch(`/api/channels/${channel.user_channel_id}`, {
+              counterparty: channel.counterparty_node_id,
+              fee_base_msat: Number(base),
+              fee_ppm: Number(ppm),
+            });
+            onDone();
+            onClose();
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <p className="flex items-center gap-1 text-sm text-muted">
+          What payments routed through you to {name} pay you.
+          <Tip label="When it applies">The network learns a new fee from your next channel update, within minutes.</Tip>
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Base fee (msat)" tip="Charged on every payment routed through you. 1,000 msat = 1 sat.">
+            <Input inputMode="numeric" value={base} onChange={(e) => setBase(e.target.value)} aria-invalid={!U32.test(base.trim())} />
+          </Field>
+          <Field label="Rate (ppm)" tip="Parts per million of the amount: 1,000 ppm = 0.1%.">
+            <Input inputMode="numeric" value={ppm} onChange={(e) => setPpm(e.target.value)} aria-invalid={!U32.test(ppm.trim())} />
+          </Field>
+        </div>
+        {valid ? (
+          <p className="rounded-lg bg-surface-2 px-3 py-2 text-sm" aria-live="polite">
+            A {satAmount(EXAMPLE_SAT)} payment routed through you pays you{" "}
+            <span className="font-medium tabular-nums">{satAmount(feeFor(EXAMPLE_SAT, Number(base), Number(ppm)))}</span>.
+          </p>
+        ) : (
+          <p className="text-sm text-danger">Both fees are whole numbers, 0 or more.</p>
+        )}
         {error && <Alert tone="danger" title="Could not update">{error}</Alert>}
-        <Button
-          className="w-full"
-          onClick={async () => {
-            try {
-              await api.patch(`/api/channels/${channel.user_channel_id}`, {
-                counterparty: channel.counterparty_node_id,
-                fee_base_msat: Number(base) || 0,
-                fee_ppm: Number(ppm) || 0,
-              });
-              onDone();
-              onClose();
-            } catch (e) {
-              setError(e instanceof Error ? e.message : String(e));
-            }
-          }}
-        >
-          Save
+        <Button type="submit" className="w-full" disabled={!valid || !changed || busy}>
+          {busy && <Spinner size={14} className="animate-spin" />} Save
         </Button>
-      </div>
+      </form>
     </Modal>
   );
 }
@@ -466,10 +791,16 @@ function SpliceChannel({
   return (
     <Modal open onClose={onClose} title={direction === "in" ? "Splice in" : "Splice out"}>
       <div className="space-y-4">
-        <p className="text-sm text-muted">
+        <p className="flex items-center gap-1 text-sm text-muted">
           {direction === "in"
-            ? `Adds ${unitWord()} from your on-chain balance to this channel, so you can send more over it. No new channel: one on-chain transaction, its fee paid from your on-chain balance.`
-            : `Moves ${unitWord()} from this channel to an on-chain address, without closing it. One on-chain transaction, its fee taken from the channel.`}
+            ? `Adds ${unitWord()} from your on-chain balance to this channel.`
+            : `Moves ${unitWord()} from this channel to an on-chain address.`}
+          <Tip label="How a splice works">
+            {direction === "in"
+              ? "So you can send more over it. No new channel: one on-chain transaction, its fee paid from your on-chain balance."
+              : "Without closing it: one on-chain transaction, its fee taken from the channel."}{" "}
+            The channel stays usable meanwhile.
+          </Tip>
         </p>
         <Field
           label={`Amount (${unitLabel()})`}
@@ -492,12 +823,12 @@ function SpliceChannel({
         {direction === "in" && (
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={all} onChange={(e) => setAll(e.target.checked)} />
-            <span>
+            <span className="inline-flex items-center gap-1">
               Use all
-              <span className="block text-xs text-muted">
+              <Tip label="About using all">
                 The node adds all the confirmed on-chain funds it can, after the fee and any on-chain reserve it keeps for
                 anchor channels.
-              </span>
+              </Tip>
             </span>
           </label>
         )}
@@ -506,11 +837,12 @@ function SpliceChannel({
             <Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="bc1…" spellCheck={false} />
           </Field>
         )}
-        <p className="rounded-lg bg-surface-2 p-3 text-xs text-muted">
-          Fee rate:{" "}
-          <span className="font-mono text-fg">{rate != null ? `about ${feeRate(rate)} sat/vB` : "no estimate yet"}</span>, Bitcoin
-          Core&apos;s estimate for confirming within about 2 hours (Low priority). The node picks it, up to 1.5× if the peer
-          asks for more; if fees rise before it confirms, use Speed up on the channel.
+        <p className="flex items-center gap-1 rounded-lg bg-surface-2 p-3 text-xs text-muted">
+          Fee rate: <span className="font-mono text-fg">{rate != null ? `about ${feeRate(rate)} sat/vB` : "no estimate yet"}</span>
+          <Tip label="About the fee rate">
+            Bitcoin Core&apos;s estimate for confirming within about 2 hours (Low priority). The node picks it, up to 1.5× if the
+            peer asks for more; if fees rise before it confirms, use Speed up on the channel.
+          </Tip>
         </p>
         {tooMuch && <p className="text-xs text-warn">More than is available.</p>}
         {error && <Alert tone="danger" title="Could not splice">{error}</Alert>}
