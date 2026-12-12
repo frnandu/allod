@@ -223,6 +223,9 @@ fn convert_channel(c: t::Channel) -> Channel {
         // `option_splice` (BOLT PR #1160), as LDK signals it.
         counterparty_supports_splicing: c.counterparty_features.contains_key(&62)
             || c.counterparty_features.contains_key(&63),
+        counterparty_fee_base_msat: c.counterparty_forwarding_info_fee_base_msat,
+        counterparty_fee_ppm: c.counterparty_forwarding_info_fee_proportional_millionths,
+        counterparty_cltv_expiry_delta: c.counterparty_forwarding_info_cltv_expiry_delta,
     }
 }
 

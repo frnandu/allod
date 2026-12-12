@@ -5,12 +5,14 @@ import { AccountSelect } from "../../components/AccountSelect";
 import useSWR from "swr";
 import { Amount } from "../../components/Amount";
 import { UnverifiedBackupWarning } from "../../components/BackupBanner";
+import { BuyLiquidityButton, canBuy, useMagma } from "../../components/BuyLiquidity";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { QRCodeSVG } from "qrcode.react";
 import { CopyButton, Empty, Field, QrBlock, Tabs } from "../../components/ui/extras";
+import { Tip } from "../../components/ui/tip";
 import { Input } from "../../components/ui/input";
 import { appIdOf, type AccountId } from "../../lib/account";
 import {
@@ -18,6 +20,7 @@ import {
   DOMAINS_KEY,
   fetcher,
   PUBLIC_NAME_KEY,
+  type Balances,
   type Domains,
   type NodeInfo,
   type Offer,
@@ -153,7 +156,10 @@ function AddressTab({ addresses }: { addresses: ReceiveAddress[] }) {
           {/* The QR code carries the bare name, which every wallet that can scan an address parses. */}
           <QRCodeSVG value={shown.address} size={220} className="rounded-xl bg-white p-3" />
           <p className="break-all text-center font-mono text-lg font-medium">{display(shown)}</p>
-          <p className="text-xs text-muted">Any amount, any number of times. Share it like an email address.</p>
+          <p className="flex items-center gap-1 text-xs text-muted">
+            Reusable
+            <Tip label="About the address">Any amount, any number of times. Share it like an email address.</Tip>
+          </p>
           <CopyButton value={display(shown)} />
         </div>
         {!shown.lnurl && (
@@ -266,8 +272,14 @@ function JitQuoteView({ quote, loading, error }: { quote?: JitQuote; loading: bo
       {c ? (
         <>
           <p className="flex flex-wrap items-baseline justify-between gap-2">
-            <span>
+            <span className="inline-flex items-center gap-1">
               Channel fee from <span className="font-medium">{c.name}</span>
+              <Tip label="About the channel fee">
+                {feeRule(c) && <>Its fee: {feeRule(c)}. </>}
+                The LSP takes its fee out of the payment
+                {c.min_lifetime ? ` and keeps the channel open at least ${blocksAsTime(c.min_lifetime)}` : ""}. The invoice
+                will not let it charge more.
+              </Tip>
             </span>
             <span className="font-mono">{c.fee_msat ? <Amount msat={c.fee_msat} /> : "free"}</span>
           </p>
@@ -276,11 +288,6 @@ function JitQuoteView({ quote, loading, error }: { quote?: JitQuote; loading: bo
             <span className="font-mono text-fg">
               <Amount msat={c.receive_msat} />
             </span>
-          </p>
-          {feeRule(c) && <p className="text-xs text-muted">Its fee: {feeRule(c)}.</p>}
-          <p className="text-xs text-muted">
-            The LSP takes its fee out of the payment{c.min_lifetime ? ` and keeps the channel open at least ${blocksAsTime(c.min_lifetime)}` : ""}
-            . The invoice will not let it charge more.
           </p>
         </>
       ) : (
@@ -310,6 +317,32 @@ function JitQuoteView({ quote, loading, error }: { quote?: JitQuote; loading: bo
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/** When the node cannot receive the amount (or anything) over its channels: how much it
+ * can, and a way to buy inbound liquidity. */
+function InboundHint({ amountSat }: { amountSat: number | null }) {
+  const { data: magma } = useMagma();
+  const { data: balances } = useSWR<Balances>(canBuy(magma) ? "/api/balances" : null, fetcher);
+  if (!canBuy(magma) || !balances) return null;
+  const receivable = Math.floor(balances.lightning.receivable_msat / 1000);
+  if (amountSat ? receivable >= amountSat : receivable > 0) return null;
+  return (
+    <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
+      <p>
+        {receivable > 0 ? (
+          <>
+            Your node can receive only <Amount noFiat msat={receivable * 1000} className="font-semibold" /> over its
+            channels now.
+          </>
+        ) : (
+          <>Your node has no inbound liquidity yet: no channel can bring a payment in.</>
+        )}{" "}
+        <span className="text-muted">Buy some, and it can receive.</span>
+      </p>
+      <BuyLiquidityButton size="sm" variant="secondary" suggestSat={amountSat ?? undefined} />
     </div>
   );
 }
@@ -368,9 +401,12 @@ function InvoiceTab({ account }: { account: AccountId }) {
       {plan?.plan === "jit" && (
         <>
           <Alert tone="info" title="A new channel opens for this payment">
-            This node&apos;s channels cannot receive <Amount msat={plan.amount_msat} /> now, so the invoice goes through{" "}
-            {plan.lsp ?? "an LSP"}: it opens a channel when the invoice is paid and takes its fee out of the payment.
-            Change this in Settings → Lightning → Liquidity.
+            This node&apos;s channels cannot receive <Amount msat={plan.amount_msat} /> now, so {plan.lsp ?? "an LSP"} opens
+            a channel when it is paid.{" "}
+            <Tip label="About just-in-time channels">
+              The invoice goes through the LSP, which takes its fee out of the payment. Change this in Settings → Lightning →
+              Liquidity.
+            </Tip>
           </Alert>
           <JitQuoteView quote={plan.quote} loading={false} />
           <UnverifiedBackupWarning what={`A just-in-time channel puts the received ${unitWord()} in a new channel on this node.`} />
@@ -381,6 +417,7 @@ function InvoiceTab({ account }: { account: AccountId }) {
           {plan.reason}
         </Alert>
       )}
+      {plan?.plan !== "jit" && <InboundHint amountSat={f.amount ?? null} />}
       {error && <Alert tone="danger" title="Could not create the invoice">{error}</Alert>}
       <Button
         size="lg"
@@ -493,7 +530,12 @@ function UnifiedTab() {
   }
   return (
     <>
-      <p className="text-sm text-muted">One QR code with both an invoice and an offer (BIP-321). Without an amount, only a reusable offer is included. Unified requests always pay into Main.</p>
+      <p className="flex items-center gap-1 text-sm text-muted">
+        One QR code with both an invoice and an offer (BIP-321).
+        <Tip label="About unified requests">
+          Without an amount, only a reusable offer is included. Unified requests always pay into Main.
+        </Tip>
+      </p>
       {f.fields(true)}
       {error && <Alert tone="danger" title="Could not create the request">{error}</Alert>}
       <Button

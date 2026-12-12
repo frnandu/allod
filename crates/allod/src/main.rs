@@ -479,6 +479,8 @@ async fn domain_service(
             ip_echo_urls: Vec::new(),
             lnvps_url: config.lnvps_url.clone(),
             shc_url: config.shc_url.clone(),
+            magma_url: config.magma_url.clone(),
+            amboss_account_url: config.amboss_account_url.clone(),
             dns_resolver: Some(config.dns_resolver),
             env_lsps2: config.lsps2_lsp.clone(),
         },

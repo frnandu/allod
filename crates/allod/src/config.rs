@@ -145,6 +145,12 @@ pub struct ConfigArgs {
     /// Testing only: base URL of a Sovereign Hybrid Compute user API stand-in.
     #[arg(long, env = "ALLOD_SHC_URL", global = true, hide = true)]
     pub shc_url: Option<String>,
+    /// Testing only: URL of an Amboss Magma GraphQL stand-in.
+    #[arg(long, env = "ALLOD_MAGMA_URL", global = true, hide = true)]
+    pub magma_url: Option<String>,
+    /// Testing only: URL of an Amboss account GraphQL stand-in (node login, API keys).
+    #[arg(long, env = "ALLOD_AMBOSS_ACCOUNT_URL", global = true, hide = true)]
+    pub amboss_account_url: Option<String>,
     /// The volume shared with the `tunnel` service (gateways, SPEC §12.7); unset: no
     /// gateway tunnels.
     #[arg(long, env = "ALLOD_TUNNEL_DIR", global = true)]
@@ -291,6 +297,8 @@ pub struct Config {
     pub zeus_url: Option<String>,
     pub lnvps_url: Option<String>,
     pub shc_url: Option<String>,
+    pub magma_url: Option<String>,
+    pub amboss_account_url: Option<String>,
     pub tunnel_dir: Option<PathBuf>,
     pub tor_dir: Option<PathBuf>,
     pub tor_proxy: Option<String>,
@@ -412,6 +420,8 @@ impl Config {
             zeus_url: args.zeus_url.filter(|s| !s.trim().is_empty()),
             lnvps_url: args.lnvps_url.filter(|s| !s.trim().is_empty()),
             shc_url: args.shc_url.filter(|s| !s.trim().is_empty()),
+            magma_url: args.magma_url.filter(|s| !s.trim().is_empty()),
+            amboss_account_url: args.amboss_account_url.filter(|s| !s.trim().is_empty()),
             tunnel_dir: args.tunnel_dir.filter(|d| !d.as_os_str().is_empty()),
             tor_dir: args.tor_dir.filter(|d| d.is_dir()),
             tor_proxy: args.tor_proxy.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),

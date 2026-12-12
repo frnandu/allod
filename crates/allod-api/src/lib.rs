@@ -59,6 +59,15 @@ pub fn router(state: AppState) -> Router {
             get(routes::lightning::liquidity).put(routes::lightning::set_liquidity),
         )
         .route("/api/settings/lightning/detect-ip", post(routes::lightning::detect_ip))
+        // inbound channels bought at Amboss Magma
+        .route("/api/liquidity/magma", get(routes::liquidity::magma))
+        .route("/api/liquidity/magma/orders", post(routes::liquidity::order))
+        .route("/api/liquidity/orders", get(routes::liquidity::orders))
+        .route(
+            "/api/liquidity/orders/{id}",
+            get(routes::liquidity::get_order).delete(routes::liquidity::cancel),
+        )
+        .route("/api/liquidity/orders/{id}/pay", post(routes::liquidity::pay))
         // network settings of the appliance host (Wi-Fi)
         .route("/api/system/network", get(routes::network::status))
         .route("/api/system/network/scan", post(routes::network::scan))

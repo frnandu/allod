@@ -135,6 +135,9 @@ async fn onchain_validation_and_balances() {
         reserve_sat: 1_000,
         counterparty_reserve_sat: 1_000,
         counterparty_supports_splicing: true,
+        counterparty_fee_base_msat: None,
+        counterparty_fee_ppm: None,
+        counterparty_cltv_expiry_delta: None,
     });
     let (_, b) = h.req("GET", "/api/balances", None).await;
     assert_eq!(b["lightning"]["reserve_msat"], 1_000_000);

@@ -1,6 +1,7 @@
 import { satAmount } from "../lib/format";
 import type { Channel } from "../lib/api";
 import { Alert } from "./ui/alert";
+import { Tip } from "./ui/tip";
 
 /** LDK's default on-chain reserve for each anchor channel. */
 export const ANCHOR_RESERVE_PER_CHANNEL_SAT = 25_000;
@@ -24,9 +25,12 @@ export function AnchorReserveWarning({
       Your {channels.length} channel{channels.length === 1 ? "" : "s"} would need{" "}
       {satAmount(required)} on-chain to keep the recommended{" "}
       {satAmount(ANCHOR_RESERVE_PER_CHANNEL_SAT)} per channel, but only{" "}
-      {satAmount(spendableSat)} are spendable. If a channel has to be force-closed,
-      the node may not be able to raise the closing fee, and your funds stay locked until
-      you add on-chain funds. This does not stop channels from opening or being used.
+      {satAmount(spendableSat)} are spendable.{" "}
+      <Tip label="Why it matters">
+        If a channel has to be force-closed, the node may not be able to raise the closing fee,
+        and your funds stay locked until you add on-chain funds. This does not stop channels
+        from opening or being used.
+      </Tip>
     </Alert>
   );
 }

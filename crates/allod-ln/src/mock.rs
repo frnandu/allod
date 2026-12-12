@@ -500,6 +500,9 @@ impl LightningBackend for MockBackend {
             reserve_sat: 0,
             counterparty_reserve_sat: 0,
             counterparty_supports_splicing: true,
+            counterparty_fee_base_msat: Some(1_000),
+            counterparty_fee_ppm: Some(100),
+            counterparty_cltv_expiry_delta: Some(40),
         });
         Ok(id)
     }

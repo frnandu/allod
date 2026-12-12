@@ -1,11 +1,13 @@
 import { CheckCircle, CircleNotch, WarningCircle } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router";
 import useSWR, { type KeyedMutator } from "swr";
+import { canBuy, useMagma } from "../../components/BuyLiquidity";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
-import { Field, Modal } from "../../components/ui/extras";
+import { Field, Modal, Tabs } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import {
   fetcher,
@@ -20,6 +22,7 @@ import { formatAgo } from "../../lib/eta";
 import { msatAmount, unitLabel } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
 import { cn } from "../../lib/utils";
+import { BuyChannel } from "./BuyChannel";
 
 /** How long a restart may take to begin before the page says something is off. */
 const RESTART_STALL_SECS = 180;
@@ -144,8 +147,38 @@ function shortLsp(lsp: string) {
   return `${pubkey.slice(0, 6)}…${pubkey.slice(-4)}@${address}`;
 }
 
-/** Settings → Lightning → Liquidity: just-in-time channels from an LSPS2 LSP (SPEC §2.3). */
+type LiquidityTab = "buy" | "jit";
+
+/** Settings → Lightning → Liquidity, two ways to receive without channels of one's own:
+ * inbound channels bought at Amboss Magma, and just-in-time channels from an LSPS2 LSP
+ * (SPEC §2.3). Buying comes first where it is possible (mainnet). */
 export function Liquidity() {
+  const [params, setParams] = useSearchParams();
+  const magma = useMagma();
+  const asked = params.get("liquidity");
+  if (!asked && !magma.data && !magma.error) return <p className="text-sm text-muted">Loading…</p>;
+  const buyable = canBuy(magma.data);
+  const tab: LiquidityTab = asked === "buy" || asked === "jit" ? asked : buyable ? "buy" : "jit";
+  return (
+    <div className="space-y-4">
+      <Tabs<LiquidityTab>
+        tabs={[
+          { id: "buy", label: "Buy inbound", muted: !buyable },
+          { id: "jit", label: "Just-in-time channels" },
+        ]}
+        value={tab}
+        onChange={(t) => {
+          const next = new URLSearchParams(params);
+          next.set("liquidity", t);
+          setParams(next, { replace: true });
+        }}
+      />
+      {tab === "buy" ? <BuyChannel /> : <JitChannels />}
+    </div>
+  );
+}
+
+function JitChannels() {
   const { data, error, mutate } = useSWR<LiquiditySettings>(LIQUIDITY_SETTINGS, fetcher, {
     // Follow the node's restart after a change.
     refreshInterval: (d) => (inProgress(d) || d?.applied === false ? 3000 : 0),

@@ -151,6 +151,26 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   (lightningdevkit/ldk-server#337) until it is merged. JIT
   payments need at least 5,000 sats: below that the LSP's reserve (≥1,000 sats), anchors
   and fees leave no room in a channel sized to the payment, and it never arrives.
+  The page has two tabs (`?tab=liquidity&liquidity=buy|jit`; Settings → Lightning's tab is
+  in the address too, so warnings link to `?tab=connectivity`): "Buy inbound" and
+  "Just-in-time channels". Buy inbound buys inbound channels at Amboss Magma
+  (`allod-core/src/domains/magma.rs`, mainnet only) through one dialog
+  (`web/src/components/BuyLiquidity.tsx`: a slider of sizes, the cost in $ and sats,
+  public only under Advanced), also offered on Node → Channels and on Receive when the
+  node cannot receive the amount. A seller connects to the node, so the order carries its address from
+  Connectivity (`connection_uri`): only Magma's GraphQL `account.liquidity.buy` takes one.
+  Allod gets its own Amboss API key by signing Amboss's login challenge with the node key
+  (`node_login`, then `api_keys.create`; kept in `secrets/amboss_api_key`, made again when
+  refused or near expiry). Amboss refuses that login to a node without a public channel
+  (every node buying its first), so Allod then makes an anonymous Amboss account
+  (`session_login.create`; session key in `secrets/amboss_session`) and uses it for good:
+  the order names the node by `connection_uri`, whatever the account; the owner accepts Amboss's terms once on the page. Main pays the
+  hold invoice only after the owner confirms its amount (`liquidity_orders`, migration
+  `0032`), or another wallet pays it from its QR code (the first channel: Main has none to
+  pay through); Allod learns that payment from Magma's order state (`paid_from`
+  `external`), never touching Main's ledger. The order is followed until Magma reports the
+  channel open and linked to it.
+  Sizes stop at 15M sats: LDK refuses inbound channels above 2^24 − 1 sats.
 - **Accounts**: isolated sub-wallets (Alby Hub style) on one double-entry ledger, each with its
   own statement, budget-free top-up/withdraw, and its own NWC connections, NIP-05 names and
   Lightning addresses.
