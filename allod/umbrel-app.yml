@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: bitcoin
 name: Allod
-version: "0.5.3"
+version: "0.6.0"
 tagline: Lightning wallet service with Nostr Wallet Connect and sub-wallets
 icon: https://raw.githubusercontent.com/frnandu/allod/master/web/public/favicon.svg
 description: >-
@@ -24,16 +24,20 @@ description: >-
   creates your node and its 12-word recovery phrase. Write the phrase down: it restores
   on-chain funds only. Lightning channel state is not in the phrase.
 releaseNotes: >-
-  - Gateways bought at LNVPS: a failed setup step is retried by itself, with a countdown,
-  and each step shows its progress and usual duration
+  - Rent a gateway at Sovereign Hybrid Compute; a gateway's invoice can be paid from another
+  wallet when Main is short
 
-  - A new gateway server waits for its first-boot updates instead of failing setup
+  - Own Lightning addresses can pay into another wallet over NWC, zaps included
 
-  - Only a gateway whose tunnel is up can be chosen for a domain or for Lightning
+  - Settings → Display: light/dark mode, BIP 177 unit (₿21,000), averaged fiat rates
 
-  - Changing Lightning settings restarts the node reliably on umbrelOS
+  - Recovery phrase as a SeedQR, and a watch-only export of the on-chain wallet
 
-  - The node no longer waits for the gossip sidecar while Bitcoin is still syncing
+  - New recovery phrases mix browser entropy (and optional dice or coins) with the server's
+
+  - Removing a domain keeps DNS records that were there before Allod
+
+  - Gateway tunnels work behind rootless Docker and on Ubuntu 25.04+
 
 developer: Allod
 website: https://allod.me
