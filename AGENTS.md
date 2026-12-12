@@ -14,7 +14,12 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   version, tip, peers, mempool, disk, warnings, fee estimates and, after a fast sync, background
   validation). Chain and mempool are asked apart: background validation can hold bitcoind's
   chain lock for minutes, so the chain figures may be old while the mempool and fees stay
-  current. The tip stays live without that lock: from the bundled bitcoind's log
+  current. ldk-server reaches bitcoind through `allod-chain-proxy` (`crates/allod-chain-proxy`,
+  inside the ldk-server image, started by `ldk-entrypoint.sh`; `LDK_CHAIN_PROXY=false`
+  bypasses it): it answers ldk-node's chain calls (tip, headers, blocks, `getnetworkinfo`)
+  from what bitcoind last said, fetched with patience, so ldk-node's 10 s tip deadline at
+  startup is met even when bitcoind takes minutes; fees, mempool and broadcasts pass
+  through. A tip bitcoind has not confirmed for 20 min is not shown. The tip stays live without that lock: from the bundled bitcoind's log
   (`sync-status.json`) or bitcoind's ZMQ `sequence` feed (found with `getzmqnotifications`;
   Umbrel and StartOS publish it), else from ldk-server. Each of the three cards starts folded to
   its badge and a few figures (plus what needs attention); open/closed is remembered per browser.
@@ -176,6 +181,7 @@ a REST API, and Nostr Wallet Connect. License: MIT.
 | `crates/allod-keys` | BIP39 phrase, Nostr keys, file-backed secret store |
 | `crates/allod-types` | shared enums and API types (network, chain mode, deployment info) |
 | `crates/allod-gossip` | gossip sidecar (RGS snapshots verified against bitcoind's UTXO set) |
+| `crates/allod-chain-proxy` | bitcoind RPC/REST proxy inside the ldk-server image: answers chain calls while bitcoind holds its chain lock |
 | `crates/allod-e2e`, `allod-devtools` | e2e harness and developer CLI (`nwc-uri`, `nwc`, `check`) |
 | `web/` | React 19 + Vite + Tailwind UI (embedded into the binary); Vitest + Playwright |
 | `images/`, `deploy/` | Dockerfiles/entrypoints and the production Compose bundle + regtest overlay |
