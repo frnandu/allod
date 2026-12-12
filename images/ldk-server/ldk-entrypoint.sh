@@ -194,14 +194,6 @@ case "$CHAIN" in
     : "${LDK_BITCOIND_RPC_ADDRESS:?LDK_BITCOIND_RPC_ADDRESS is required for chain mode $CHAIN}"
     : "${LDK_BITCOIND_RPC_USER:?LDK_BITCOIND_RPC_USER is required}"
     : "${LDK_BITCOIND_RPC_PASS:?LDK_BITCOIND_RPC_PASS is required}"
-    chain_section="[bitcoind]
-rpc_address = $(toml_str "$LDK_BITCOIND_RPC_ADDRESS")
-rpc_user = $(toml_str "$LDK_BITCOIND_RPC_USER")
-rpc_password = $(toml_str "$LDK_BITCOIND_RPC_PASS")"
-    if [ "$CHAIN" = bundled-rest ]; then
-      chain_section+="
-rest_address = $(toml_str "${LDK_BITCOIND_REST_ADDRESS:-$LDK_BITCOIND_RPC_ADDRESS}")"
-    fi
     ;;
   electrum)
     chain_url=$LDK_ELECTRUM_URL
@@ -218,12 +210,51 @@ esac
 if $uses_bitcoind; then
   prepare_bitcoind_rpc_credentials || die "bitcoind RPC credentials contain unsupported characters"
 fi
+# The bitcoind Allod's settings show, whatever stands in between.
+BITCOIND_ADDRESS=${LDK_BITCOIND_RPC_ADDRESS:-}
+
+# --- chain proxy ------------------------------------------------------------------------
+# While bitcoind holds its chain lock for long stretches (background validation after a
+# fast sync, large flushes), every chain call waits 5-100 s; ldk-node gives up on the tip
+# after 10 s and exits, and later lags the chain. allod-chain-proxy
+# (crates/allod-chain-proxy) answers those calls from what bitcoind last said, fetched
+# with patience, and passes the rest (fees, mempool, broadcasts) through unchanged. A tip
+# bitcoind has not confirmed for 20 min is not shown. Credentials go by environment only.
+# LDK_CHAIN_PROXY=false talks to bitcoind directly.
+if $uses_bitcoind && [ "${LDK_CHAIN_PROXY:-true}" = true ] && command -v allod-chain-proxy >/dev/null; then
+  CHAIN_PROXY_ADDRESS=127.0.0.1:${LDK_CHAIN_PROXY_PORT:-8331}
+  chain_proxy_rest=${LDK_BITCOIND_REST_ADDRESS:-$LDK_BITCOIND_RPC_ADDRESS}
+  run_chain_proxy() {
+    while true; do
+      CHAIN_PROXY_UPSTREAM=$BITCOIND_ADDRESS CHAIN_PROXY_REST_UPSTREAM=$chain_proxy_rest \
+        CHAIN_PROXY_RPC_USER=$LDK_BITCOIND_RPC_USER CHAIN_PROXY_RPC_PASS=$LDK_BITCOIND_RPC_PASS \
+        CHAIN_PROXY_LISTEN=$CHAIN_PROXY_ADDRESS allod-chain-proxy 2>&1 | sed -u 's/^/[chain-proxy] /' >&2
+      log "chain proxy stopped; starting it again"
+      sleep 1
+    done
+  }
+  run_chain_proxy &
+  # ldk-server and this script's own checks ask through it.
+  LDK_BITCOIND_RPC_ADDRESS=$CHAIN_PROXY_ADDRESS
+  LDK_BITCOIND_REST_ADDRESS=$CHAIN_PROXY_ADDRESS
+  log "chain proxy on $CHAIN_PROXY_ADDRESS for bitcoind at $BITCOIND_ADDRESS"
+fi
+if $uses_bitcoind; then
+  chain_section="[bitcoind]
+rpc_address = $(toml_str "$LDK_BITCOIND_RPC_ADDRESS")
+rpc_user = $(toml_str "$LDK_BITCOIND_RPC_USER")
+rpc_password = $(toml_str "$LDK_BITCOIND_RPC_PASS")"
+  if [ "$CHAIN" = bundled-rest ]; then
+    chain_section+="
+rest_address = $(toml_str "${LDK_BITCOIND_REST_ADDRESS:-$LDK_BITCOIND_RPC_ADDRESS}")"
+  fi
+fi
 # Report the source (never the RPC password) for Allod's Settings and /api/info.
 mkdir -p "$HANDOFF"
 rm -f "$CHAIN_ACTIVE.tmp"
 if $uses_bitcoind; then active_kind=bitcoind; else active_kind=$CHAIN; fi
 if ! { jq -n --arg mode "$CHAIN" --arg kind "$active_kind" --arg url "$chain_url" \
-         --arg rpc "$($uses_bitcoind && echo "$LDK_BITCOIND_RPC_ADDRESS")" --arg id "$chain_request_id" \
+         --arg rpc "$($uses_bitcoind && echo "$BITCOIND_ADDRESS")" --arg id "$chain_request_id" \
          '{mode: $mode, kind: $kind, request_id: $id}
           + (if $url != "" then {url: $url} else {} end)
           + (if $rpc != "" then {rpc_address: $rpc} else {} end)' >"$CHAIN_ACTIVE.tmp" \
@@ -231,8 +262,18 @@ if ! { jq -n --arg mode "$CHAIN" --arg kind "$active_kind" --arg url "$chain_url
   log "could not write $CHAIN_ACTIVE"
 fi
 
-# Wait for bitcoind so the first start does not fail on a cold stack.
-if $uses_bitcoind; then
+# Wait for bitcoind so the first start does not fail on a cold stack. Through the proxy:
+# until it has bitcoind's tip, however long a busy bitcoind takes (ldk-node needs the tip
+# within 10 s of starting).
+if [ -n "${CHAIN_PROXY_ADDRESS:-}" ]; then
+  n=0
+  until curl -fsS --max-time 5 "http://$CHAIN_PROXY_ADDRESS/ready" >/dev/null 2>&1; do
+    (( n % 15 == 0 )) && log "waiting for bitcoind at $BITCOIND_ADDRESS to answer its chain tip (slow while it validates the chain in the background or flushes); ldk-server starts when it does"
+    n=$((n + 1))
+    sleep 2
+  done
+  (( n == 0 )) || log "bitcoind answered its chain tip"
+elif $uses_bitcoind; then
   for i in $(seq 1 120); do
     if info=$(bitcoind_rpc getblockchaininfo 2>/dev/null) && [ "$info" != null ]; then break; fi
     [ "$i" = 120 ] && die "bitcoind at $LDK_BITCOIND_RPC_ADDRESS not reachable"

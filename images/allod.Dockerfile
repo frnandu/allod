@@ -36,6 +36,7 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/allod/Cargo.toml crates/allod/Cargo.toml
 COPY crates/allod-api/Cargo.toml crates/allod-api/Cargo.toml
+COPY crates/allod-chain-proxy/Cargo.toml crates/allod-chain-proxy/Cargo.toml
 COPY crates/allod-core/Cargo.toml crates/allod-core/Cargo.toml
 COPY crates/allod-db/Cargo.toml crates/allod-db/Cargo.toml
 COPY crates/allod-devtools/Cargo.toml crates/allod-devtools/Cargo.toml

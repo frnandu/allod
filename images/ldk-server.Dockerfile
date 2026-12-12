@@ -33,6 +33,30 @@ FROM source AS versions
 COPY images/ldk-server/ldk-versions.awk /tmp/
 RUN awk -f /tmp/ldk-versions.awk Cargo.lock >/versions.json && cat /versions.json
 
+# allod-chain-proxy (crates/allod-chain-proxy): answers ldk-server's chain calls while
+# bitcoind holds its chain lock (background validation after a fast sync). Built from the
+# Allod workspace at this commit, so it follows Allod's code, not the ldk-server pin.
+FROM ${RUST_IMAGE} AS chain-proxy
+WORKDIR /src
+ARG TARGETARCH
+ARG CARGO_PROFILE=release
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
+COPY images/install-sccache.sh images/cargo-sccache.sh /usr/local/bin/
+RUN install-sccache.sh "$TARGETARCH" || echo "sccache not installed" >&2
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates crates
+# target/ is a cache mount: only this small crate and its dependencies are compiled, and
+# a rebuild after an Allod change reuses them. The binary itself lands in the layer.
+RUN --mount=type=cache,target=/src/target,id=chain-proxy-target \
+    --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=secret,id=ACTIONS_RESULTS_URL,env=ACTIONS_RESULTS_URL \
+    --mount=type=secret,id=ACTIONS_RUNTIME_TOKEN,env=ACTIONS_RUNTIME_TOKEN \
+    set -eu; \
+    case "$CARGO_PROFILE" in release|fast-release) ;; *) echo "unsupported CARGO_PROFILE $CARGO_PROFILE" >&2; exit 1 ;; esac; \
+    cargo-sccache.sh build --profile "$CARGO_PROFILE" --locked -p allod-chain-proxy \
+ && install -m 0755 "target/$CARGO_PROFILE/allod-chain-proxy" /usr/local/bin/
+
 FROM source AS build
 ARG LDK_SERVER_REV
 # .git is gone, so ldk-server's build.rs cannot read HEAD. Give it the pin explicitly so
@@ -76,6 +100,7 @@ RUN apt-get update \
  && groupadd -g 1000 allod && useradd -u 1000 -g 1000 -M -d /data -s /usr/sbin/nologin allod \
  && mkdir -p /data /handoff /export && chown 1000:1000 /data /handoff /export
 COPY --from=binaries /usr/local/bin/ldk-server /usr/local/bin/ldk-server-cli /usr/local/bin/
+COPY --from=chain-proxy /usr/local/bin/allod-chain-proxy /usr/local/bin/
 COPY --from=versions /versions.json /usr/local/share/allod/ldk-versions.json
 COPY images/ldk-server/ldk-entrypoint.sh images/ldk-server/ldk-healthcheck.sh \
      images/ldk-server/ldk-restore-fence.sh /usr/local/bin/
