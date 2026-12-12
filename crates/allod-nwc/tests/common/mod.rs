@@ -61,6 +61,8 @@ pub async fn harness() -> H {
     let keys = Arc::new(NostrKeys::from_phrase(&RecoveryPhrase::parse(PHRASE).unwrap()).unwrap());
     let pool_copy = pool.clone();
     let apps = AppService::new(pool, keys, vec![relay_url.clone()], vec![]);
+    apps.set_avatar_dir(dir.path().join("avatars"));
+    apps.allow_local_icons(true);
     let nwc = NwcService::new_allow_private_relays(apps.clone(), wallet.clone(), backend);
     // Device notifications, with a local test push service allowed.
     let push = allod_core::PushService::new(pool_copy.clone(), &[4; 32], wallet.clone(), None);
@@ -313,3 +315,43 @@ impl C {
         self.all_kinds.lock().unwrap().clone()
     }
 }
+
+/// A local web server with pictures for app icons: `/icon.png` (a PNG), `/page.svg`
+/// (an SVG, refused), `/big.png` (over 512 KiB) and `/moved` (redirect to the PNG).
+#[allow(dead_code)]
+pub async fn image_server() -> String {
+    use axum::http::header;
+    use axum::response::{IntoResponse, Redirect};
+    use axum::routing::get;
+    let app = axum::Router::new()
+        .route(
+            "/icon.png",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], ICON_PNG.to_vec()) }),
+        )
+        .route(
+            "/page.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                )
+            }),
+        )
+        .route(
+            "/big.png",
+            get(|| async {
+                let mut b = ICON_PNG.to_vec();
+                b.resize(600 * 1024, 0);
+                ([(header::CONTENT_TYPE, "image/png")], b).into_response()
+            }),
+        )
+        .route("/moved", get(|| async { Redirect::temporary("/icon.png") }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// The bytes `image_server` serves at `/icon.png`.
+#[allow(dead_code)]
+pub const ICON_PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really a picture";

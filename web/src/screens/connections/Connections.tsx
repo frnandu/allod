@@ -1,4 +1,4 @@
-import { Plug, Plus } from "@phosphor-icons/react";
+import { Plus } from "@phosphor-icons/react";
 import { Link } from "react-router";
 import useSWR from "swr";
 import { Amount } from "../../components/Amount";
@@ -9,6 +9,7 @@ import { Empty } from "../../components/ui/extras";
 import { fetcher, type AppConn } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
+import { AppIcon } from "./AppIcon";
 import { BudgetBar } from "./BudgetBar";
 
 export function Connections() {
@@ -34,9 +35,7 @@ export function Connections() {
           {data.map((a) => (
             <Link key={a.id} to={`/connections/${a.id}`} className="grid gap-3 p-4 hover:bg-surface-2 sm:grid-cols-[1fr_220px]">
               <div className="flex min-w-0 items-start gap-3">
-                <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-surface-2 text-accent">
-                  <Plug size={18} />
-                </span>
+                <AppIcon icon={a.icon} className="mt-0.5 size-9" />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{a.name}</span>

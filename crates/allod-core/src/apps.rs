@@ -284,6 +284,11 @@ pub struct App {
     pub methods: Option<Vec<String>>,
     /// The notification types the client asked for (NWC-08). `None`: all.
     pub notification_types: Option<Vec<String>>,
+    /// The picture, a file Allod keeps (`/api/avatars/<sha256>.<ext>`); `None`: none.
+    pub icon: Option<String>,
+    /// The https URL the app named for its icon, when [`App::icon`] was fetched from
+    /// there; `None` when the owner chose the picture.
+    pub icon_from: Option<String>,
     pub scopes: Vec<String>,
 }
 
@@ -361,7 +366,7 @@ fn split_list(s: Option<String>) -> Option<Vec<String>> {
 const APP_COLUMNS: &str = "id, name, description, kind, app_pubkey, wallet_pubkey, \
     CAST(isolated AS INTEGER) AS isolated, max_amount_msat, budget_renewal, expires_at, \
     created_by_app_id, lud16_username, metadata, relay_urls, created_at, updated_at, \
-    last_used_at, closed_at, auth_state, auth_relays, methods, notification_types";
+    last_used_at, closed_at, auth_state, auth_relays, methods, notification_types, icon, icon_from";
 
 fn app_from_row(r: &AnyRow) -> Result<App, sqlx::Error> {
     let metadata: String = r.try_get("metadata")?;
@@ -389,6 +394,8 @@ fn app_from_row(r: &AnyRow) -> Result<App, sqlx::Error> {
         auth_relays: split_list(r.try_get("auth_relays")?).filter(|r| !r.is_empty()),
         methods: split_list(r.try_get("methods")?),
         notification_types: split_list(r.try_get("notification_types")?),
+        icon: r.try_get("icon")?,
+        icon_from: r.try_get("icon_from")?,
         scopes: Vec::new(),
     })
 }
@@ -425,6 +432,125 @@ pub struct NewApp {
     pub methods: Option<Vec<String>>,
     #[serde(skip)]
     pub notification_types: Option<Vec<String>>,
+    /// The app's own icon (NWC-08 requests and `create_connection` only): an https URL
+    /// Allod fetches once, with [`fetch_image`]'s limits, and keeps as a file.
+    #[serde(skip)]
+    pub icon: Option<String>,
+}
+
+/// A picture URL as Allod accepts it to fetch from: https (http only where local
+/// addresses are allowed: tests, regtest), at most 2,048 bytes, no credentials, and a
+/// public host. The address it resolves to is checked again when connecting.
+pub fn app_icon(url: Option<&str>, allow_local: bool) -> Option<String> {
+    let url = url?.trim();
+    if url.len() > 2048 {
+        return None;
+    }
+    allod_lnurl::check_egress_url(url, "https", Some("http"), allow_local).ok().map(String::from)
+}
+
+/// Resolves a picture's host when connecting and keeps only public addresses, so a name
+/// cannot point the fetch at the node's own network, also not by rebinding its DNS.
+struct PublicOnly {
+    allow_local: bool,
+}
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let allow_local = self.allow_local;
+        Box::pin(async move {
+            let addrs = allod_lnurl::resolve_egress_addrs(&host, 0, allow_local).await?;
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+/// Fetches a picture an app named (or the owner linked) once, so the browser never loads
+/// it from that site: the site would learn the owner's address each time a list is shown
+/// and could change the picture after approval. Public hosts only (also after up to two
+/// redirects), no proxy (it would resolve names itself), 5 s, at most
+/// [`AVATAR_MAX_BYTES`], and only a PNG, JPEG, WebP or GIF image. Returns its content type
+/// and bytes.
+pub async fn fetch_image(url: &str, allow_local: bool) -> Result<(&'static str, Vec<u8>), String> {
+    let url = app_icon(Some(url), allow_local).ok_or("not a public https:// URL")?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 2 {
+                return attempt.error("too many redirects");
+            }
+            match app_icon(Some(attempt.url().as_str()), allow_local) {
+                Some(_) => attempt.follow(),
+                None => attempt.error("redirect to a URL that is not public https"),
+            }
+        }))
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicOnly { allow_local }))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut resp = client
+        .get(&url)
+        .header(reqwest::header::ACCEPT, "image/png, image/jpeg, image/webp, image/gif")
+        .send()
+        .await
+        .map_err(|e| format!("could not be loaded: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("could not be loaded: HTTP {}", resp.status().as_u16()));
+    }
+    let too_big = || format!("larger than {} KiB", AVATAR_MAX_BYTES / 1024);
+    if resp.content_length().is_some_and(|n| n > AVATAR_MAX_BYTES as u64) {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("could not be loaded: {e}"))? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > AVATAR_MAX_BYTES {
+            return Err(too_big());
+        }
+    }
+    let (_, content_type) = sniff_image(&bytes).ok_or("not a PNG, JPEG, WebP or GIF image")?;
+    Ok((content_type, bytes))
+}
+
+/// Where Allod serves a picture the owner uploaded: `/api/avatars/<sha256>.<ext>`.
+pub const AVATAR_PATH: &str = "/api/avatars/";
+
+/// The largest picture the owner can upload. The web UI scales one down to 256 px first.
+pub const AVATAR_MAX_BYTES: usize = 512 * 1024;
+
+/// The file extension and content type of a PNG, JPEG, WebP or GIF image, judged by its
+/// first bytes; `None` for anything else (SVG included: it can carry scripts).
+pub fn sniff_image(b: &[u8]) -> Option<(&'static str, &'static str)> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("png", "image/png"))
+    } else if b.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(("jpg", "image/jpeg"))
+    } else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        Some(("webp", "image/webp"))
+    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        Some(("gif", "image/gif"))
+    } else {
+        None
+    }
+}
+
+/// The file name of an uploaded picture (`<sha256>.<ext>`) and its content type, from its
+/// served path or the name alone; `None` for anything else, so no other file is reached.
+pub fn avatar_file(name_or_url: &str) -> Option<(&str, &'static str)> {
+    let name = name_or_url.strip_prefix(AVATAR_PATH).unwrap_or(name_or_url);
+    let (hash, ext) = name.split_once('.')?;
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let content_type = match ext {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    };
+    Some((name, content_type))
 }
 
 /// A client's request for a connection to its own key (NWC-08), with the owner's choice
@@ -449,6 +575,8 @@ pub struct AuthorizeRequest {
     #[serde(default)]
     pub isolated: bool,
     pub metadata: Option<Value>,
+    /// The app's icon (`icon` of the request), shown next to the connection.
+    pub icon: Option<String>,
     /// Nostr flow: the client's relays, which receive the info event.
     #[serde(default)]
     pub relays: Vec<String>,
@@ -558,6 +686,7 @@ pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, App
         auth_relays: Some(req.relays.clone()).filter(|r| !r.is_empty()),
         methods: Some(methods),
         notification_types: Some(types),
+        icon: req.icon.clone(),
         ..Default::default()
     })
 }
@@ -576,6 +705,10 @@ pub struct AppPatch {
     pub metadata: Option<Value>,
     #[serde(default, with = "double_option")]
     pub relay_urls: Option<Option<Vec<String>>>,
+    /// An https URL, or the icon it has now; `Some(None)` (or `""`) removes it. Uploaded
+    /// pictures are set with [`AppService::set_avatar`].
+    #[serde(default, with = "double_option")]
+    pub icon: Option<Option<String>>,
 }
 
 mod double_option {
@@ -686,6 +819,11 @@ pub struct AppService {
     changed: watch::Sender<u64>,
     /// Written by the NWC service (`allod-nwc`), read by the API for the node page.
     relay_states: std::sync::Mutex<Option<RelayStates>>,
+    /// `{data_dir}/avatars`: the pictures of connections and accounts. Unset: none are
+    /// kept.
+    avatar_dir: std::sync::OnceLock<std::path::PathBuf>,
+    /// Pictures may come from local addresses and http (tests, regtest).
+    local_icons: std::sync::atomic::AtomicBool,
 }
 
 impl AppService {
@@ -705,7 +843,127 @@ impl AppService {
             client_relays,
             changed,
             relay_states: std::sync::Mutex::new(None),
+            avatar_dir: std::sync::OnceLock::new(),
+            local_icons: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Lets pictures come from local addresses over http (tests and regtest only).
+    pub fn allow_local_icons(&self, allow: bool) {
+        self.local_icons.store(allow, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn local_icons(&self) -> bool {
+        self.local_icons.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A picture at a URL, fetched with [`fetch_image`]'s limits, for the owner to see
+    /// before approving a request: the browser does not load it from that site.
+    pub async fn preview_icon(&self, url: &str) -> Result<(&'static str, Vec<u8>), AppError> {
+        fetch_image(url, self.local_icons())
+            .await
+            .map_err(|e| AppError::BadRequest(format!("the picture {e}")))
+    }
+
+    /// Keeps a picture as `{data_dir}/avatars/<sha256>.<ext>` and returns its served path.
+    async fn store_avatar(&self, image: &[u8]) -> Result<String, AppError> {
+        use sha2::{Digest, Sha256};
+        let dir = self
+            .avatar_dir
+            .get()
+            .ok_or_else(|| AppError::BadRequest("pictures cannot be stored here".into()))?;
+        if image.len() > AVATAR_MAX_BYTES {
+            return Err(AppError::BadRequest(format!(
+                "the picture is larger than {} KiB",
+                AVATAR_MAX_BYTES / 1024
+            )));
+        }
+        let (ext, _) = sniff_image(image).ok_or_else(|| {
+            AppError::BadRequest("the picture must be a PNG, JPEG, WebP or GIF image".into())
+        })?;
+        let name = format!("{}.{ext}", hex::encode(Sha256::digest(image)));
+        let io = |e: std::io::Error| AppError::Internal(format!("picture not stored: {e}"));
+        tokio::fs::create_dir_all(dir).await.map_err(io)?;
+        let path = dir.join(&name);
+        if tokio::fs::metadata(&path).await.is_err() {
+            // Written whole, then renamed: a reader never sees half a picture.
+            let tmp = dir.join(format!(".{name}.tmp"));
+            tokio::fs::write(&tmp, image).await.map_err(io)?;
+            tokio::fs::rename(&tmp, &path).await.map_err(io)?;
+        }
+        Ok(format!("{AVATAR_PATH}{name}"))
+    }
+
+    /// Fetches a picture from a URL and keeps it; returns its served path.
+    async fn import_icon(&self, url: &str) -> Result<String, AppError> {
+        let (_, bytes) = self.preview_icon(url).await?;
+        self.store_avatar(&bytes).await
+    }
+
+    /// Sets the picture of a connection or account; the one it replaces is deleted when
+    /// nothing else shows it.
+    async fn set_icon(
+        &self,
+        app: &App,
+        icon: Option<String>,
+        from: Option<String>,
+        now: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE apps SET icon = $1, icon_from = $2, updated_at = $3 WHERE id = $4")
+            .bind(&icon)
+            .bind(&from)
+            .bind(now)
+            .bind(app.id)
+            .execute(&self.pool)
+            .await?;
+        if icon != app.icon {
+            self.forget_avatar(app.icon.as_deref()).await;
+        }
+        Ok(())
+    }
+
+    /// Where uploaded pictures are kept (`{data_dir}/avatars`); set once at startup.
+    pub fn set_avatar_dir(&self, dir: std::path::PathBuf) {
+        let _ = self.avatar_dir.set(dir);
+    }
+
+    /// Stores a picture the owner uploaded for a connection or account and makes it its
+    /// picture. The file is named by its hash, so the same picture is kept once.
+    pub async fn set_avatar(&self, id: i64, image: &[u8], now: i64) -> Result<App, AppError> {
+        let app = self.get(id).await?;
+        if app.closed_at.is_some() {
+            return Err(AppError::BadRequest("this connection or account is closed".into()));
+        }
+        let url = self.store_avatar(image).await?;
+        self.set_icon(&app, Some(url), None, now).await?;
+        self.get(id).await
+    }
+
+    /// An uploaded picture by its file name: content type and bytes, `None` when there is
+    /// no such picture.
+    pub async fn avatar(&self, name: &str) -> Option<(&'static str, Vec<u8>)> {
+        let (name, content_type) = avatar_file(name)?;
+        let bytes = tokio::fs::read(self.avatar_dir.get()?.join(name)).await.ok()?;
+        Some((content_type, bytes))
+    }
+
+    /// Deletes an uploaded picture that was the icon of a connection or account and no
+    /// longer is the icon of any.
+    async fn forget_avatar(&self, old_icon: Option<&str>) {
+        let (Some(old), Some(dir)) = (old_icon, self.avatar_dir.get()) else { return };
+        let Some((name, _)) = avatar_file(old) else { return };
+        if !old.starts_with(AVATAR_PATH) {
+            return;
+        }
+        let used: Result<i64, _> = sqlx::query_scalar("SELECT COUNT(*) FROM apps WHERE icon = $1")
+            .bind(old)
+            .fetch_one(&self.pool)
+            .await;
+        if used.is_ok_and(|n| n == 0) {
+            if let Err(e) = tokio::fs::remove_file(dir.join(name)).await {
+                tracing::debug!(error = %e, "unused picture not deleted");
+            }
+        }
     }
 
     /// Records the NWC service's relay connections (it calls this every few seconds).
@@ -1029,7 +1287,17 @@ impl AppService {
             .await?;
         }
         tx.commit().await?;
-        let app = self.get(id).await?;
+        let mut app = self.get(id).await?;
+        // The app's icon is fetched once and kept; one that cannot be had is left out.
+        if let Some(from) = app_icon(req.icon.as_deref(), self.local_icons()) {
+            match self.import_icon(&from).await {
+                Ok(icon) => {
+                    self.set_icon(&app, Some(icon), Some(from), now).await?;
+                    app = self.get(id).await?;
+                }
+                Err(e) => tracing::info!(app_id = id, error = %e, "app icon not kept"),
+            }
+        }
         let uri = secret.map(|s| self.pairing_uri(&app, &s));
         self.bump();
         Ok((app, uri))
@@ -1065,10 +1333,28 @@ impl AppService {
             validate_relays(r)?;
         }
         let expires = patch.expires_at.unwrap_or(app.expires_at);
+        // A link the owner gives is fetched once and kept, like an app's icon.
+        let (icon, icon_from) = match patch.icon {
+            None => (app.icon.clone(), app.icon_from.clone()),
+            Some(None) => (None, None),
+            Some(Some(url)) if url.trim().is_empty() => (None, None),
+            Some(Some(url)) if Some(url.as_str()) == app.icon.as_deref() => {
+                (app.icon.clone(), app.icon_from.clone())
+            }
+            Some(Some(url)) => {
+                if app_icon(Some(&url), self.local_icons()).is_none() {
+                    return Err(AppError::BadRequest(
+                        "the picture must be a public https:// URL".into(),
+                    ));
+                }
+                (Some(self.import_icon(&url).await?), None)
+            }
+        };
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE apps SET name = $1, description = $2, max_amount_msat = $3, budget_renewal = $4, \
-             expires_at = $5, metadata = $6, relay_urls = $7, updated_at = $8 WHERE id = $9",
+             expires_at = $5, metadata = $6, relay_urls = $7, updated_at = $8, icon = $10, \
+             icon_from = $11 WHERE id = $9",
         )
         .bind(&name)
         .bind(patch.description.unwrap_or(app.description.clone()).trim())
@@ -1079,6 +1365,8 @@ impl AppService {
         .bind(relays.as_ref().map(|r| serde_json::to_string(r).unwrap_or_default()))
         .bind(now)
         .bind(id)
+        .bind(&icon)
+        .bind(&icon_from)
         .execute(&mut *tx)
         .await?;
         if let Some(scopes) = patch.scopes {
@@ -1105,6 +1393,9 @@ impl AppService {
             }
         }
         tx.commit().await?;
+        if icon != app.icon {
+            self.forget_avatar(app.icon.as_deref()).await;
+        }
         self.bump();
         self.get(id).await
     }
@@ -1683,6 +1974,34 @@ mod tests {
         assert_eq!(new.notification_types.as_deref().unwrap(), ["payment_received"]);
         assert!(new.scopes.iter().any(|s| s == "notifications"));
         assert_eq!(new.auth_relays.as_deref().unwrap(), ["wss://relay.example"]);
+    }
+
+    #[test]
+    fn app_icons_are_public_https_urls_only() {
+        assert_eq!(
+            app_icon(Some(" https://app.example/icon.png "), false).as_deref(),
+            Some("https://app.example/icon.png")
+        );
+        for bad in [
+            "http://app.example/icon.png",
+            "javascript:alert(1)",
+            "data:image/png;base64,AAAA",
+            "not a url",
+            "https://user:pw@app.example/icon.png",
+            "https://127.0.0.1/icon.png",
+            "https://192.168.1.1/icon.png",
+            "https://[::1]/icon.png",
+            "https://router.lan/icon.png",
+            "https://localhost/icon.png",
+            "https://nas.local/icon.png",
+        ] {
+            assert_eq!(app_icon(Some(bad), false), None, "{bad}");
+        }
+        assert_eq!(app_icon(None, false), None);
+        let long = format!("https://app.example/{}", "a".repeat(2048));
+        assert_eq!(app_icon(Some(&long), false), None);
+        // Tests and regtest: local http servers.
+        assert!(app_icon(Some("http://127.0.0.1:8080/icon.png"), true).is_some());
     }
 
     #[test]

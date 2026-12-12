@@ -497,6 +497,13 @@ async function fetchText(path: string): Promise<string> {
   return res.text();
 }
 
+/** Uploads a picture (PNG, JPEG, WebP or GIF, at most 512 KiB) as a connection's or
+ * account's icon; Allod keeps it in its data directory. */
+export async function uploadAvatar(appId: number, image: Blob): Promise<AppConn> {
+  const headers = { Accept: "application/json", "Content-Type": "application/octet-stream", ...authHeaders() };
+  return parse<AppConn>(await fetch(`/api/apps/${appId}/avatar`, { method: "PUT", headers, body: image }));
+}
+
 export const api = {
   get: <T>(path: string) => fetcher<T>(path),
   post: <T>(path: string, body?: unknown) => send<T>("POST", path, body),
@@ -1116,6 +1123,11 @@ export interface AppConn {
   scopes: string[];
   /** Set when the app asked for the connection itself (NWC-08): only these methods work. */
   methods?: string[] | null;
+  /** The picture, kept by Allod: `/api/avatars/<sha256>.<ext>`. */
+  icon?: string | null;
+  /** The https URL the app named for its icon, when the picture was fetched from there;
+   * null when the owner chose it. */
+  icon_from?: string | null;
   budget: Budget | null;
   balance_msat: number | null;
   requests?: { id: number; method: string | null; state: string; created_at: number }[];

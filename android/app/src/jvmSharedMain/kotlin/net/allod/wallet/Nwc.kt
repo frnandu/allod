@@ -307,8 +307,10 @@ class NwcClient(val uri: NwcUri) {
      * NIP-47 `create_connection` for an app's request (NWC-08, or NWC-07 with a key Allod made: [pubkey]), with
      * the methods the user approved. `state` and `relays` are passed on so the wallet
      * service (Allod) puts the `state` in its info event and sends it to the app's relays;
-     * services that do not know them ignore them. Returns `wallet_pubkey` (and, from Allod,
-     * `relays`).
+     * services that do not know them ignore them. The app's icon goes in `metadata.icon`
+     * (unless the app's own metadata already has one), where Allod reads it for its
+     * connection list and other services keep it as plain metadata. Returns
+     * `wallet_pubkey` (and, from Allod, `relays`).
      */
     suspend fun createConnection(req: WalletAuthRequest, pubkey: String, methods: List<String>): JSONObject {
         val params = JSONObject()
@@ -322,7 +324,9 @@ class NwcClient(val uri: NwcUri) {
         req.renewalPeriod?.let { params.put("budget_renewal", it) }
         req.expiresAt?.let { params.put("expires_at", it) }
         if (req.isolated) params.put("isolated", true)
-        req.metadata?.let { params.put("metadata", it) }
+        val metadata = req.metadata?.let { JSONObject(it.toString()) } ?: JSONObject()
+        if (req.icon != null && !metadata.has("icon")) metadata.put("icon", req.icon)
+        if (metadata.length() > 0) params.put("metadata", metadata)
         return request("create_connection", params)
     }
 

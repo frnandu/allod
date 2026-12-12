@@ -89,7 +89,7 @@ export function Home() {
           <div className="grid gap-px border-t border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
             {accounts.open.map((a) => (
               <Link key={a.id} to={`/accounts/${a.id}`} className="flex items-center gap-3 bg-surface p-4 hover:bg-surface-2">
-                <AccountAvatar accountId={a.id} seed={a.app_pubkey} size={30} />
+                <AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={30} />
                 <span className="min-w-0 flex-1 truncate text-sm font-medium">{a.name}</span>
                 <Amount msat={a.balance_msat} className="text-right text-sm" />
               </Link>

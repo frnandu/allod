@@ -96,6 +96,16 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   methods and types, and the info event carries the `state` to those relays.
   It also serves NWC-07 `nostrnwc://connect` links: it makes the key itself, calls
   `create_connection` without `state`, and returns the whole link to the app's `callback`.
+  The app's `icon` (from the confirmation page, or `create_connection`'s `icon` /
+  `metadata.icon`, where Allod for Android puts it) is fetched once by Allod and kept as a
+  file (`icon`, with the app's URL in `icon_from`, migration `0034`); the browser never
+  loads it from the app's site, which would learn the owner's IP whenever a list is shown
+  and could swap the picture after approval. The fetch (`apps::fetch_image`) takes public
+  https hosts only, checked again on connect and after each of at most two redirects, no
+  proxy, 5 s, at most 512 KiB, PNG/JPEG/WebP/GIF by their bytes (no SVG). One that fails
+  is left out, never refusing the connection. The confirmation page shows it through
+  `POST /api/apps/icon-preview` (a `data:` URL). The connection page says when the app
+  chose the picture and lets the owner replace or remove it.
 - **Lightning connectivity**: Settings → Lightning → Connectivity decides who can open
   connections to the node: Tor on/off, plus one internet path — none, a gateway's IPv4
   (home IP hidden) or the home IP (router port forward). Both off is private (ldk-server
@@ -173,7 +183,13 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   Sizes stop at 15M sats: LDK refuses inbound channels above 2^24 − 1 sats.
 - **Accounts**: isolated sub-wallets (Alby Hub style) on one double-entry ledger, each with its
   own statement, budget-free top-up/withdraw, and its own NWC connections, NIP-05 names and
-  Lightning addresses.
+  Lightning addresses. An account's picture is, first found: its own `icon` (uploaded with
+  `PUT /api/apps/{id}/avatar`, or an https link given to `PATCH /api/apps/{id}` that Allod
+  fetches once; kept as `{data_dir}/avatars/<sha256>.<ext>` and served without a session
+  at `/api/avatars/…`), the Nostr profile picture of its NIP-05 name, a pattern from its
+  key. Its own picture
+  never changes that Nostr profile; removing it brings the profile picture back. An
+  uploaded file goes when no connection or account shows it anymore.
 - **Public names**: NIP-05, Lightning addresses and BIP-353 names on domains the owner brings
   (with DNSSEC; DNS managed at deSEC or Njalla, domains bought through Njalla, a gateway
   rented at LNVPS or Sovereign Hybrid Compute when the node has no public address), and

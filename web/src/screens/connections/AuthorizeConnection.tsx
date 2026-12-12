@@ -1,6 +1,7 @@
 import { CheckCircle, Plugs } from "@phosphor-icons/react";
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
+import useSWR from "swr";
 import { Alert } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
@@ -66,6 +67,12 @@ function Confirm({ request }: { request: AuthRequest }) {
 
   const name = request.name ?? "An app";
   const icon = safeIcon(request.icon);
+  // Fetched by Allod, so the app's site does not learn who looks at the request, or when.
+  const { data: iconPreview } = useSWR(
+    icon ? ["icon-preview", icon] : null,
+    () => api.post<{ data_url: string }>("/api/apps/icon-preview", { url: icon }),
+    { revalidateOnFocus: false, shouldRetryOnError: false },
+  );
   const unknown = request.requestMethods.filter((m) => !(m in METHODS));
   const types = request.notificationTypes.filter((t) => t in NOTIFICATIONS);
   const spends = [...request.requestMethods, ...optional].some((m) => SPENDING_METHODS.includes(m));
@@ -78,6 +85,7 @@ function Confirm({ request }: { request: AuthRequest }) {
         pubkey: request.pubkey,
         state: request.state,
         name: request.name,
+        icon,
         expires_at: request.expiresAt,
         max_amount: request.maxAmount,
         renewal_period: request.renewalPeriod,
@@ -145,8 +153,8 @@ function Confirm({ request }: { request: AuthRequest }) {
       <Card>
         <CardContent className="space-y-5 pt-6 text-sm">
           <div className="flex items-center gap-3">
-            {icon ? (
-              <img src={icon} alt="" referrerPolicy="no-referrer" className="size-12 rounded-xl border border-line object-cover" />
+            {iconPreview?.data_url.startsWith("data:image/") ? (
+              <img src={iconPreview.data_url} alt="" className="size-12 rounded-xl border border-line object-cover" />
             ) : (
               <span className="flex size-12 items-center justify-center rounded-xl border border-line text-muted">
                 <Plugs size={24} />

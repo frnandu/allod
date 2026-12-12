@@ -672,6 +672,7 @@ async fn spawn_wallet(config: &Config, state: &AppState) -> Result<()> {
     let public_url = config.public_url.clone();
     let setup = state.setup.clone();
     let relays = (config.relays.clone(), config.client_relays.clone());
+    let avatar_dir = config.data_dir.join("avatars");
     let regtest = config.network == Some(allod_types::Network::Regtest);
     let dns_resolver = config.dns_resolver;
     let domains = state.domains.clone();
@@ -725,6 +726,7 @@ async fn spawn_wallet(config: &Config, state: &AppState) -> Result<()> {
                             regtest,
                         ) {
                             Ok((apps, push)) => {
+                                apps.set_avatar_dir(avatar_dir);
                                 let _ = apps_cell.set(apps);
                                 let _ = push_cell.set(push);
                             }
@@ -772,6 +774,8 @@ fn start_nwc(
     let push = allod_core::PushService::new(pool.clone(), &push_key, wallet.clone(), public_url);
     push.start();
     let apps = allod_core::AppService::new(pool, std::sync::Arc::new(keys), relays, client_relays);
+    // Regtest: app icons may come from local servers, like relays.
+    apps.allow_local_icons(allow_private_relays);
     let nwc = if allow_private_relays {
         allod_nwc::NwcService::new_allow_private_relays(apps.clone(), wallet, backend)
     } else {

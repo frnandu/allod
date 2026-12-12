@@ -1037,6 +1037,13 @@ impl NwcService {
         let exact = auth_state.is_some();
         let type_names: Vec<String> =
             types.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        // The app's icon, shown next to the connection: `icon`, else `metadata.icon` (where
+        // a wallet that follows the plain NIP-47 extension can pass it). A URL that is not
+        // https is dropped (by `AppService::create`), not refused.
+        let icon = params
+            .get("icon")
+            .or_else(|| params.get("metadata").and_then(|m| m.get("icon")))
+            .and_then(Value::as_str);
         let (app, _) = self
             .apps
             .create(
@@ -1053,6 +1060,7 @@ impl NwcService {
                     auth_state,
                     methods: exact.then_some(granted),
                     notification_types: exact.then_some(type_names),
+                    icon: icon.map(str::to_string),
                     ..Default::default()
                 },
                 Some(caller.id),
