@@ -85,7 +85,23 @@ RUN --mount=type=cache,target=/src/target \
     --mount=type=secret,id=ACTIONS_RUNTIME_TOKEN,env=ACTIONS_RUNTIME_TOKEN \
     set -eu; \
     [ -d "target/$CARGO_PROFILE/.fingerprint" ] || { mkdir -p target; cp -a /opt/target-deps/. target/; }; \
+    # cargo trusts file times, which a cached COPY layer keeps from whenever it was first
+    # built; the target mount may meanwhile hold artifacts of other sources (another
+    # checkout, an older commit, a build by an older version of this file), newer than
+    # them. A crate counts as built from these sources only if its content (with the
+    # files it embeds) and its cargo fingerprints are both what the last build here left;
+    # otherwise its files are touched, so cargo rebuilds it and its dependents.
+    built="target/$CARGO_PROFILE/.allod-sources"; : > /tmp/sources; \
+    fp() { find "target/$CARGO_PROFILE/.fingerprint" -maxdepth 2 -path "*/$1-*/*" -type f -printf '%P %T@\n' 2>/dev/null | sort | sha256sum | cut -c1-16; }; \
+    for d in crates/*/; do \
+      c=$(basename "$d"); extra=""; \
+      case "$c" in allod-api) extra=web/dist ;; allod-core) extra=deploy/relay ;; esac; \
+      sum=$(find "$d" $extra -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64); \
+      echo "$c $sum" >> /tmp/sources; \
+      grep -qxF "$c $sum $(fp "$c")" "$built" 2>/dev/null || find "$d" $extra -type f -exec touch {} +; \
+    done; \
     cargo-sccache.sh build --profile "$CARGO_PROFILE" --locked -p allod -p allod-devtools -p allod-gossip \
+ && while read -r c sum; do echo "$c $sum $(fp "$c")"; done < /tmp/sources > "$built" \
  && install -m 0755 "target/$CARGO_PROFILE/allod" "target/$CARGO_PROFILE/allod-devtools" "target/$CARGO_PROFILE/allod-gossip" /usr/local/bin/ \
  && mkdir -p /out/data /out/handoff /out/control /out/tunnel \
  && mkdir -p -m 0775 /out/tor
