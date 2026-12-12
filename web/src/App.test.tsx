@@ -1538,6 +1538,27 @@ describe("setup wizard", () => {
     expect(bodies[1]).toEqual({ kind: "bitcoind", rpc_address: "10.0.0.5:8332", rpc_user: "ldk", rpc_password: "pw" });
   });
 
+  it("says an Electrum stack moved to Esplora, and offers only Esplora servers of one's own", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const bodies: unknown[] = [];
+    const base = { default_mode: "electrum", network: "bitcoin", editable: true, presets: [] };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings/chain-source": (init) => {
+        if (init?.method === "PUT") bodies.push(JSON.parse(String(init.body)));
+        return { ...base, active: { mode: "esplora", kind: "esplora", url: "https://electrs.getalbypro.com" }, requested: null, restart_pending: false };
+      },
+    });
+    renderAt("/settings/bitcoin");
+    expect(await screen.findByText("Electrum servers are no longer supported")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: /Your own Esplora server/ }));
+    expect(screen.queryByRole("tab", { name: "Electrum" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Server URL"), { target: { value: "https://esplora.example.com/api" } });
+    fireEvent.click(screen.getByText("Use this source"));
+    await waitFor(() => expect(bodies).toEqual([{ kind: "esplora", url: "https://esplora.example.com/api" }]));
+  });
+
   describe("Lightning connectivity", () => {
     const PUB = "02ab".repeat(16) + "02";
     const ONION = "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion:9735";
@@ -1680,6 +1701,56 @@ describe("setup wizard", () => {
       await waitFor(() =>
         expect(puts).toEqual([
           { enabled: true, lsps: [DEFAULT, MINE], trust_0conf: true, custom: [{ name: "", lsp: MINE, token: "t0k" }] },
+        ]),
+      );
+    });
+
+    it("sets what an automatic channel may cost", async () => {
+      session();
+      const DEFAULT = `02${"ab".repeat(32)}@203.0.113.9:9735`;
+      const puts: unknown[] = [];
+      const settings = {
+        available: true,
+        enabled: true,
+        lsps: [DEFAULT],
+        trust_0conf: true,
+        auto: true,
+        auto_max_fee_ppm: 50_000,
+        auto_max_fee_msat: 10_000_000,
+        sources: [{ id: "default", name: "Default LSP", lsp: DEFAULT, suggested: true, custom: false, has_token: false }],
+        active: { lsps: [DEFAULT], trust_0conf: true },
+        applied: true,
+      };
+      mockApi({
+        "/api/info": () => info(true),
+        "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+        "/api/settings/lightning": () => ({ ...unset, gateways: [] }),
+        "/api/settings/lightning/liquidity": (init) => {
+          if (init?.method === "PUT") {
+            const body = JSON.parse(String(init.body));
+            puts.push(body);
+            return { ...settings, ...body };
+          }
+          return settings;
+        },
+      });
+      renderAt("/settings/lightning");
+      fireEvent.click(await screen.findByRole("tab", { name: "Liquidity" }));
+      const percent = (await screen.findByLabelText(/^Fee at most/)) as HTMLInputElement;
+      expect(percent.value).toBe("5");
+      expect((screen.getByLabelText(/^And at most/) as HTMLInputElement).value).toBe("10000");
+      expect((screen.getByLabelText(/^Open a channel when needed/) as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByRole("button", { name: "Save the limit" }) as HTMLButtonElement).disabled).toBe(true);
+      fireEvent.change(percent, { target: { value: "2.5" } });
+      expect(screen.getByRole("button", { name: "Save the limit" })).toBeTruthy();
+      // The cap is the Lightning node's too: changing it restarts the node, and says so.
+      fireEvent.change(screen.getByLabelText(/^And at most/), { target: { value: "5000" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save the limit and restart" }));
+      // The LSP choice goes back as it is.
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() =>
+        expect(puts).toEqual([
+          { enabled: true, lsps: [DEFAULT], trust_0conf: true, custom: [], auto: true, auto_max_fee_ppm: 25_000, auto_max_fee_msat: 5_000_000 },
         ]),
       );
     });
@@ -2571,22 +2642,17 @@ describe("receive", () => {
   });
   const tx = { public_id: "t9", state: "PENDING", amount_msat: 9_000_000, payment_request: "lnbcrt9", payment_hash: "ff".repeat(32) };
 
-  it("offers a just-in-time channel only when an LSP is configured", async () => {
+  it("asks how the amount would be received only when an LSP is configured, and leaves the choice to the node", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let asked = 0;
+    let created = "";
     mockApi({
       "/api/info": () => info(true),
       "/api/node": () => node(false),
-    });
-    renderAt("/receive");
-    await screen.findByPlaceholderText(/21,000/);
-    expect(screen.queryByRole("checkbox", { name: /Just-in-time channel/ })).toBeNull();
-    cleanup();
-
-    let created = "";
-    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
-    mockApi({
-      "/api/info": () => info(true),
-      "/api/node": () => node(true),
+      "/api/invoices/receive-plan": () => {
+        asked += 1;
+        return { plan: "channels", amount_msat: 9_000_000, inbound_msat: 50_000_000 };
+      },
       "/api/invoices": (init) => {
         created = String(init?.body);
         return tx;
@@ -2594,36 +2660,43 @@ describe("receive", () => {
       "/api/transactions/t9": () => tx,
     });
     renderAt("/receive");
-    const jit = await screen.findByRole("checkbox", { name: /Just-in-time channel/ });
-    // JIT invoices need an amount; the UI says so instead of calling the node.
-    fireEvent.click(jit);
-    fireEvent.click(screen.getByRole("button", { name: /Create invoice/ }));
-    expect(await screen.findByText("Just-in-time invoices need an amount.")).toBeTruthy();
+    await screen.findByPlaceholderText(/21,000/);
+    // No just-in-time switch: invoices decide on their own.
+    expect(screen.queryByRole("checkbox", { name: /Just-in-time channel/ })).toBeNull();
     fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: "9000" } });
     fireEvent.click(screen.getByRole("button", { name: /Create invoice/ }));
     await waitFor(() => expect(created).not.toBe(""));
-    expect(JSON.parse(created)).toMatchObject({ jit: true, amount_msat: 9_000_000 });
+    const body = JSON.parse(created);
+    expect(body).toMatchObject({ amount_msat: 9_000_000 });
+    expect(body.jit).toBeUndefined();
+    expect(body.max_lsp_fee_msat).toBeUndefined();
+    expect(asked).toBe(0);
   });
 
-  it("shows what a just-in-time channel costs, and caps the invoice at it", async () => {
+  it("shows when an invoice opens a channel, what it costs, and caps the invoice at it", async () => {
     let created = "";
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const STABLE = `03${"cd".repeat(32)}@stable.example:9735`;
     const MEGALITH = `02${"ab".repeat(32)}@203.0.113.9:9735`;
-    let fits = true;
-    let tooSmall = false;
-    let megalithOnly = false;
+    let plan: "channels" | "jit" | "refused" = "jit";
     mockApi({
       "/api/info": () => info(true),
       "/api/node": () => node(true),
-      "/api/invoices/jit-quote": () => {
-        if (tooSmall) return { amount_msat: 2_000_000, cheapest: null, lsps: [], min_amount_msat: 5_000_000 };
-        const stable = { lsp: STABLE, name: "Stable Channels", fee_msat: 0, receive_msat: 21_000_000, min_lifetime: 100 };
+      "/api/invoices/receive-plan": () => {
+        if (plan === "channels") return { plan, amount_msat: 21_000_000, inbound_msat: 90_000_000 };
+        if (plan === "refused")
+          return { plan, amount_msat: 21_000_000, reason: "this node can receive at most 0 sats over its channels, not 21,000 sats, and a just-in-time channel from Megalith LSP 2 would cost 2,500 sats, above the limit of 1,050 sats" };
         const megalith = { lsp: MEGALITH, name: "Megalith LSP 2", fee_msat: 2_500_000, receive_msat: 18_500_000, proportional: 20_564, min_fee_msat: 2_500_000 };
-        if (megalithOnly) return { amount_msat: 21_000_000, cheapest: megalith, lsps: [megalith] };
-        return fits
-          ? { amount_msat: 21_000_000, cheapest: stable, lsps: [megalith, stable] }
-          : { amount_msat: 21_000_000, cheapest: null, lsps: [{ lsp: MEGALITH, name: "Megalith LSP 2", min_payment_msat: 2_501_000, max_payment_msat: 16_000_000_000 }, { lsp: STABLE, name: "Stable Channels", error: "timed out" }] };
+        const stable = { lsp: STABLE, name: "Stable Channels", error: "timed out" };
+        return {
+          plan,
+          amount_msat: 21_000_000,
+          inbound_msat: 0,
+          fee_msat: 2_500_000,
+          receive_msat: 18_500_000,
+          lsp: "Megalith LSP 2",
+          quote: { amount_msat: 21_000_000, cheapest: megalith, lsps: [megalith, stable] },
+        };
       },
       "/api/invoices": (init) => {
         created = String(init?.body);
@@ -2632,52 +2705,36 @@ describe("receive", () => {
       "/api/transactions/t9": () => tx,
     });
     renderAt("/receive");
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Just-in-time channel/ }));
-    fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: "21000" } });
-    expect(await screen.findByText("Stable Channels", {}, { timeout: 3000 })).toBeTruthy();
-    expect(screen.getByText("free")).toBeTruthy();
+    fireEvent.change(await screen.findByLabelText(/Amount/), { target: { value: "21000" } });
+    expect(await screen.findByText("A new channel opens for this payment", {}, { timeout: 3000 })).toBeTruthy();
     expect(screen.getByText("You receive")).toBeTruthy();
-    expect(screen.getByText(/keeps the channel open at least ~17 hours/)).toBeTruthy();
-    expect(screen.getByText("Megalith LSP 2")).toBeTruthy();
+    expect(screen.getByText(/2\.0564% of the payment, at least 2,500 sats/)).toBeTruthy();
+    expect(screen.getByText("did not answer")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Create invoice/ }));
     await waitFor(() => expect(created).not.toBe(""));
-    expect(JSON.parse(created)).toMatchObject({ jit: true, amount_msat: 21_000_000, max_lsp_fee_msat: 0 });
+    expect(JSON.parse(created)).toMatchObject({ amount_msat: 21_000_000, max_lsp_fee_msat: 2_500_000 });
     cleanup();
 
-    // A share of the payment with a minimum: the rule is shown next to the fee.
-    megalithOnly = true;
+    // Enough room in the channels: nothing to say, no cap.
+    plan = "channels";
     created = "";
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     renderAt("/receive");
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Just-in-time channel/ }));
-    fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: "21000" } });
-    expect(await screen.findByText(/2\.0564% of the payment, at least 2,500 sats/, {}, { timeout: 3000 })).toBeTruthy();
+    fireEvent.change(await screen.findByLabelText(/Amount/), { target: { value: "21000" } });
+    await waitFor(() => expect(screen.queryByText(/Checking this node/)).toBeNull(), { timeout: 3000 });
+    expect(screen.queryByText("A new channel opens for this payment")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Create invoice/ }));
     await waitFor(() => expect(created).not.toBe(""));
-    expect(JSON.parse(created)).toMatchObject({ max_lsp_fee_msat: 2_500_000 });
-    megalithOnly = false;
+    expect(JSON.parse(created).max_lsp_fee_msat).toBeUndefined();
     cleanup();
 
-    // At or under the node's channel reserve: too small for any LSP.
-    cleanup();
-    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
-    tooSmall = true;
-    renderAt("/receive");
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Just-in-time channel/ }));
-    fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: "2000" } });
-    expect(await screen.findByText("Too small for a just-in-time channel", {}, { timeout: 3000 })).toBeTruthy();
-    expect((screen.getByRole("button", { name: /Create invoice/ }) as HTMLButtonElement).disabled).toBe(true);
-    tooSmall = false;
-    cleanup();
-
-    // No LSP takes the amount: say so, and do not create an invoice the node would refuse.
-    fits = false;
+    // A channel is needed and cannot be had: say why, and do not create an invoice that would fail.
+    plan = "refused";
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     renderAt("/receive");
-    fireEvent.click(await screen.findByRole("checkbox", { name: /Just-in-time channel/ }));
-    fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: "21000" } });
-    expect(await screen.findByText("No LSP takes this amount", {}, { timeout: 3000 })).toBeTruthy();
-    expect(screen.getByText("did not answer")).toBeTruthy();
+    fireEvent.change(await screen.findByLabelText(/Amount/), { target: { value: "21000" } });
+    expect(await screen.findByText("This node cannot receive this amount now", {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByText(/above the limit of 1,050 sats/)).toBeTruthy();
     expect((screen.getByRole("button", { name: /Create invoice/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -2687,15 +2744,25 @@ describe("receive", () => {
       "/api/info": () => info(true),
       "/api/backup": () => ({ verified: false }),
       "/api/node": () => node(true),
+      "/api/invoices/receive-plan": () => ({
+        plan: "jit",
+        amount_msat: 21_000_000,
+        inbound_msat: 0,
+        fee_msat: 0,
+        lsp: "Stable Channels",
+        quote: { amount_msat: 21_000_000, cheapest: null, lsps: [] },
+      }),
     });
     renderAt("/receive");
     expect(await screen.findByText("Back up your recovery phrase")).toBeTruthy();
-    const jit = await screen.findByRole("checkbox", { name: /Just-in-time channel/ });
     expect(screen.queryByText("Your recovery phrase is not backed up")).toBeNull();
-    fireEvent.click(jit);
-    expect(await screen.findByText("Your recovery phrase is not backed up")).toBeTruthy();
-    fireEvent.click(jit);
-    fireEvent.click(screen.getByText("On-chain"));
+    // An invoice that opens a channel puts the payment in a new channel.
+    fireEvent.change(screen.getByLabelText(/Amount/), { target: { value: "21000" } });
+    expect(await screen.findByText("Your recovery phrase is not backed up", {}, { timeout: 3000 })).toBeTruthy();
+    cleanup();
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    renderAt("/receive");
+    fireEvent.click(await screen.findByText("On-chain"));
     expect(await screen.findByText("Your recovery phrase is not backed up")).toBeTruthy();
     cleanup();
 

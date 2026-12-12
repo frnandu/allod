@@ -82,8 +82,9 @@ async fn notifications_follow_visibility() {
     let _ = c_id;
 }
 
-/// NWC-321 `receive` with `jit`: the invoice comes back through the LSPS2 LSP, with
-/// the fee cap passed through. Without a configured LSP the request fails cleanly.
+/// NWC-321 `receive` with `jit`: the invoice comes back through the LSPS2 LSP, next to
+/// the offer (which opens a channel on its own). Without a configured LSP the request
+/// fails cleanly.
 #[tokio::test]
 async fn receive_can_ask_for_a_jit_channel_invoice() {
     let h = harness().await;
@@ -94,19 +95,74 @@ async fn receive_can_ask_for_a_jit_channel_invoice() {
     assert!(r["error"]["message"].as_str().unwrap().contains("LSPS2"), "{r}");
 
     h.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
-    let r = a
-        .call("receive", json!({"amount": 9_000_000, "jit": true, "max_lsp_fee_msat": 1_500}))
-        .await;
+    let r = a.call("receive", json!({"amount": 9_000_000, "jit": true})).await;
     let uri = r["result"]["bip321"].as_str().unwrap_or_default();
     assert!(uri.contains("lightning=") && uri.contains("lno="), "{r}");
     assert!(r["result"]["transaction_id"].is_string(), "{r}");
-    let jits = h.node.jit_invoices();
-    assert_eq!(jits.len(), 1);
-    assert_eq!(jits[0].1, Some(1_500));
+    assert_eq!(h.node.jit_invoices().len(), 1);
 
-    // The fee cap only makes sense together with jit.
-    let r = a.call("receive", json!({"amount": 9_000_000, "max_lsp_fee_msat": 1_500})).await;
+    // A fee cap makes no sense for an invoice that opted out of JIT.
+    let r = a
+        .call("receive", json!({"amount": 9_000_000, "jit": false, "max_lsp_fee_msat": 1_500}))
+        .await;
     assert!(r["error"].is_object(), "{r}");
+}
+
+/// The policy of the Liquidity settings, for the tests below.
+struct Advisor(Result<u64, String>);
+
+impl allod_core::wallet::JitAdvisor for Advisor {
+    fn policy(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<allod_core::wallet::JitPolicy>> + Send + '_>,
+    > {
+        Box::pin(async {
+            Some(allod_core::wallet::JitPolicy { max_fee_ppm: 50_000, max_fee_msat: 10_000_000 })
+        })
+    }
+    fn offer(
+        &self,
+        _amount_msat: u64,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<allod_core::wallet::JitOffer, String>>
+                + Send
+                + '_,
+        >,
+    > {
+        let r = self.0.clone().map(|fee_msat| allod_core::wallet::JitOffer {
+            fee_msat,
+            valid_until: allod_core::wallet::now() + 3_600,
+            lsp: "Test LSP".into(),
+        });
+        Box::pin(async move { r })
+    }
+}
+
+/// `make_invoice` without any JIT parameter: a node without inbound liquidity hands out an
+/// invoice through the LSP, refuses one whose channel would cost too much (OTHER, with the
+/// reason), and `jit: false` opts out.
+#[tokio::test]
+async fn make_invoice_opens_a_channel_when_inbound_is_short() {
+    let h = harness().await;
+    let (a, _) = h.connect(&["make_invoice"], None, false).await;
+    h.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
+    h.wallet.set_jit_advisor(std::sync::Arc::new(Advisor(Ok(2_500_000))));
+
+    let r = a.call("make_invoice", json!({"amount": 100_000_000})).await;
+    assert!(r["result"]["invoice"].is_string(), "{r}");
+    assert_eq!(h.node.jit_invoices().len(), 1);
+
+    // 2,500 sats for a 20,000-sat payment is above the 5% limit.
+    let r = a.call("make_invoice", json!({"amount": 20_000_000})).await;
+    assert_eq!(r["error"]["code"], "OTHER", "{r}");
+    assert!(r["error"]["message"].as_str().unwrap().contains("above the limit"), "{r}");
+
+    // Opted out: a plain invoice, as before.
+    let r = a.call("make_invoice", json!({"amount": 20_000_000, "jit": false})).await;
+    assert!(r["result"]["invoice"].is_string(), "{r}");
+    assert_eq!(h.node.jit_invoices().len(), 1);
 }
 
 #[tokio::test]

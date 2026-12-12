@@ -220,6 +220,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/payments/decode", post(routes::wallet::decode))
         .route("/api/invoices", post(routes::wallet::invoice))
         .route("/api/invoices/jit-quote", get(routes::lightning::jit_quote))
+        .route("/api/invoices/receive-plan", get(routes::lightning::receive_plan))
         .route("/api/offers", get(routes::wallet::offers).post(routes::wallet::new_offer))
         .route("/api/offers/{id}", patch(routes::wallet::offer_state))
         .route("/api/receive", post(routes::wallet::receive))

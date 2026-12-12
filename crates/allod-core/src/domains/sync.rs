@@ -100,6 +100,7 @@ impl DomainService {
         if let Err(e) = self.drop_closed_accounts().await {
             errors.push(format!("accounts: {e}"));
         }
+        self.retire_unreachable_offers().await;
         let offers = self.ensure_offers(&mut errors).await;
         let gateways = store::list_gateways(&self.pool).await.unwrap_or_default();
         orphan_gateway_alerts(&self.pool, &gateways).await;
@@ -189,6 +190,65 @@ impl DomainService {
             }
         }
         Ok(())
+    }
+
+    /// Retires the offers of BIP-353 names that payers can no longer reach, so the passes
+    /// that follow give each name a new offer and publish it (DNS, twelve.cash, clank).
+    ///
+    /// A node that is not in the public graph (no announced channel) cannot be reached by
+    /// node id: its offers name a connected peer as the introduction node of their blinded
+    /// paths, fixed when the offer was made. When that peer is neither an LSP in use (which
+    /// the wallet keeps connected) nor a channel peer (which ldk-node reconnects to), the
+    /// invoice requests of payers end there. Only offers whose every path names its
+    /// introduction node by node id are judged, and only while one of those lasting peers
+    /// is connected, so the new offer can go through it.
+    pub(crate) async fn retire_unreachable_offers(&self) -> usize {
+        let Some(wallet) = self.wallet.get() else { return 0 };
+        let node = wallet.node();
+        let (Ok(channels), Ok(peers), Ok(offers)) =
+            (node.list_channels().await, node.list_peers().await, wallet.offers(None).await)
+        else {
+            return 0;
+        };
+        let lsps = self.lsps2_in_use().await.unwrap_or_default();
+        let mut lasting: std::collections::HashSet<String> =
+            channels.iter().map(|c| c.counterparty_node_id.to_ascii_lowercase()).collect();
+        lasting.extend(
+            lsps.iter().filter_map(|l| l.split_once('@')).map(|(id, _)| id.to_ascii_lowercase()),
+        );
+        let connected = peers
+            .iter()
+            .any(|p| p.is_connected && lasting.contains(&p.node_id.to_ascii_lowercase()));
+        if !connected {
+            return 0;
+        }
+        let mut retired = 0;
+        for o in offers.iter().filter(|o| o.state == "active") {
+            let Some(name) = o
+                .metadata
+                .as_deref()
+                .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+                .and_then(|m| m.get("bip353").and_then(|v| v.as_str()).map(str::to_string))
+            else {
+                continue;
+            };
+            let Ok(d) = node.decode_offer(&o.offer).await else { continue };
+            if d.paths == 0
+                || d.intro_nodes.len() != d.paths
+                || d.intro_nodes.iter().any(|n| lasting.contains(&n.to_ascii_lowercase()))
+            {
+                continue;
+            }
+            tracing::info!(
+                name = %name,
+                through = %d.intro_nodes.join(","),
+                "domains: the offer goes through a node that is no longer a peer; replacing it"
+            );
+            if wallet.set_offer_state(&o.offer_id, "disabled").await.is_ok() {
+                retired += 1;
+            }
+        }
+        retired
     }
 
     /// Every address gets its own active offer; returns offer id → offer string.

@@ -1,8 +1,11 @@
 //! Chain source chosen in Settings (SPEC §2.3.2). The owner can switch ldk-server
 //! between the stack's default (`ALLOD_CHAIN` and the `.env` settings), an external
-//! Bitcoin Core node over RPC, and an external Electrum or Esplora server (Alby,
-//! mempool.space, Blockstream or their own). Allod never runs an Electrum or Esplora
-//! server itself.
+//! Bitcoin Core node over RPC, and an external Esplora server (Alby, mempool.space,
+//! Blockstream or their own). Allod never runs an Esplora server itself.
+//!
+//! ldk-node no longer has an Electrum client, so Electrum cannot be chosen any more. A
+//! stack or an earlier choice that names one moves to the same provider's Esplora server
+//! (ldk-server's entrypoint, `ldk-electrum.sh`); the active file then says `esplora`.
 //!
 //! Allod writes the choice into the handoff directory; ldk-server's entrypoint applies
 //! it, restarts the node when it changes, and reports the source the node started with
@@ -27,6 +30,7 @@ pub enum SourceKind {
     Default,
     /// A Bitcoin Core node over JSON-RPC.
     Bitcoind,
+    /// Read from an earlier choice only: ldk-server moves it to Esplora.
     Electrum,
     Esplora,
 }
@@ -112,15 +116,8 @@ pub fn presets(network: Network) -> Vec<Preset> {
     match network {
         Network::Bitcoin => vec![
             p("alby-esplora", "Alby", Esplora, "https://electrs.getalbypro.com"),
-            p("alby-electrum", "Alby", Electrum, "ssl://electrum.getalbypro.com:50002"),
             p("mempool-esplora", "mempool.space", Esplora, "https://mempool.space/api"),
             p("blockstream-esplora", "Blockstream", Esplora, "https://blockstream.info/api"),
-            p(
-                "blockstream-electrum",
-                "Blockstream",
-                Electrum,
-                "ssl://electrum.blockstream.info:50002",
-            ),
         ],
         Network::Signet => {
             vec![p("mempool-esplora", "mempool.space", Esplora, "https://mempool.space/signet/api")]
@@ -138,12 +135,6 @@ pub fn presets(network: Network) -> Vec<Preset> {
                 "Blockstream",
                 Esplora,
                 "https://blockstream.info/testnet/api",
-            ),
-            p(
-                "blockstream-electrum",
-                "Blockstream",
-                Electrum,
-                "ssl://electrum.blockstream.info:60002",
             ),
         ],
         Network::Regtest => Vec::new(),
@@ -311,7 +302,12 @@ impl ChainSourceStore {
         };
         match kind {
             SourceKind::Default => {}
-            SourceKind::Electrum | SourceKind::Esplora => {
+            SourceKind::Electrum => {
+                return bad(
+                    "the Lightning node no longer supports Electrum servers: choose an Esplora server or a Bitcoin Core node",
+                );
+            }
+            SourceKind::Esplora => {
                 source.url = Some(validate_url(kind, req.url.as_deref().unwrap_or(""))?);
             }
             SourceKind::Bitcoind => {
@@ -387,6 +383,19 @@ mod tests {
         assert!(validate_url(Esplora, "https://").is_err());
         assert!(validate_url(Esplora, "https://a\"b").is_err());
         assert!(validate_url(Esplora, "").is_err());
+    }
+
+    #[test]
+    fn electrum_cannot_be_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChainSourceStore::new(dir.path());
+        let err = store
+            .request(SourceRequest {
+                url: Some("ssl://electrum.getalbypro.com:50002".into()),
+                ..req(SourceKind::Electrum)
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("Esplora"), "{err}");
     }
 
     #[test]

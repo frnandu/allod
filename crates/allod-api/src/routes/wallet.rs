@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use allod_core::wallet::{InvoiceRequest, OfferRequest, PayRequest, TxFilter};
+use allod_core::wallet::{InvoiceRequest, JitMode, OfferRequest, PayRequest, TxFilter};
 use allod_core::{Wallet, WalletError};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -33,6 +33,9 @@ impl From<WalletError> for ApiError {
             ),
             WalletError::QuotaExceeded => {
                 ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "QUOTA_EXCEEDED", e.to_string())
+            }
+            WalletError::InsufficientInbound(m) => {
+                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "INSUFFICIENT_INBOUND_LIQUIDITY", m)
             }
             WalletError::AlreadyPaid | WalletError::InProgress => ApiError::conflict(e.to_string()),
             WalletError::NotFound => ApiError::not_found("not found"),
@@ -251,9 +254,10 @@ pub struct NewInvoice {
     description: String,
     expiry_secs: Option<u32>,
     app_id: Option<i64>,
-    /// Receive through an LSPS2 just-in-time channel (needs a configured LSP).
+    /// Just-in-time channel: left out, only when the node's channels cannot take the
+    /// amount; `true` always (needs a configured LSP); `false` never.
     #[serde(default)]
-    jit: bool,
+    jit: Option<bool>,
     /// Cap on the total LSP fee for a just-in-time channel (msat).
     max_lsp_fee_msat: Option<u64>,
 }
@@ -264,7 +268,7 @@ fn invoice_request(req: NewInvoice) -> InvoiceRequest {
         amount_msat: req.amount_msat,
         description: req.description,
         expiry_secs: req.expiry_secs,
-        jit: req.jit,
+        jit: JitMode::from_flag(req.jit),
         max_lsp_fee_msat: req.max_lsp_fee_msat,
         ..Default::default()
     }

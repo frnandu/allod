@@ -53,6 +53,15 @@ for bad in '{"enabled": true, "lsps": [{"lsp": "nope"}]}' '{"enabled": true, "ls
   echo "$bad" >"$req"
   [ "$(run "$stack" stacktoken)" = "$stack|stacktoken false" ] || fail "bad request: $bad"
 done
+# The LSP fee limit: Allod's, else the stack's (10,000 sats by default); not a number: ignored.
+fee() { LDK_LSPS2_LSP=$stack LDK_LSPS2_MAX_FEE_MSAT=${1:-} lsps2_resolve "$req"; echo "$LSPS2_MAX_FEE_MSAT"; }
+rm -f "$req"; [ "$(LDK_LSPS2_LSP=$stack lsps2_resolve "$req"; echo "$LSPS2_MAX_FEE_MSAT")" = 10000000 ] || fail "default fee limit"
+[ "$(fee 2000000)" = 2000000 ] || fail "stack fee limit"
+echo "{\"enabled\": true, \"lsps\": [{\"lsp\": \"$other\"}], \"max_fee_msat\": 25000000}" >"$req"
+[ "$(fee 2000000)" = 25000000 ] || fail "Allod's fee limit: $(fee 2000000)"
+echo "{\"enabled\": true, \"lsps\": [{\"lsp\": \"$other\"}], \"max_fee_msat\": \"lots\"}" >"$req"
+[ "$(fee 2000000)" = 2000000 ] || fail "bad fee limit"
+[ "$(status)" = "ignored: max_fee_msat must be a whole number of msat" ] || fail "status bad fee: $(status)"
 # What became of the choice, for Allod's page.
 rm -f "$req"; [ "$(status)" = "none" ] || fail "status none"
 echo '{"enabled": false}' >"$req"; [ "$(status)" = "off" ] || fail "status off"

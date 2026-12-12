@@ -2503,6 +2503,125 @@ async fn several_stack_lsps_are_all_suggested() {
     );
 }
 
+/// A BIP-353 name's offer that goes through a node which is no longer a peer (an LSP the
+/// owner left, a peer from before) is retired, so the next pass gives the name a new one
+/// through a peer that lasts; offers through an LSP in use stay.
+#[tokio::test]
+async fn offers_through_a_departed_peer_are_replaced() {
+    let lsp_id = format!("02{}", "ab".repeat(32));
+    let old_id = format!("03{}", "cd".repeat(32));
+    let cfg = DomainConfig {
+        env_lsps2: Some(format!("{lsp_id}@203.0.113.9:9735")),
+        ..Default::default()
+    };
+    let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    let offer = |intro: &str| {
+        *t.node.offer_intro.lock().unwrap() = Some(intro.to_string());
+        crate::public_name::name_offer(
+            &t.wallet,
+            None,
+            "satoshi@example.com",
+            "₿satoshi@example.com".into(),
+        )
+    };
+    let old = offer(&old_id).await.unwrap();
+
+    // The LSP is not connected yet: nothing better to move to, nothing retired.
+    assert_eq!(t.svc.retire_unreachable_offers().await, 0);
+    allod_ln::LightningBackend::connect_peer(&*t.node, &lsp_id, "203.0.113.9:9735", false)
+        .await
+        .unwrap();
+    assert_eq!(t.svc.retire_unreachable_offers().await, 1);
+    let rows = t.wallet.offers(None).await.unwrap();
+    assert_eq!(rows.iter().find(|o| o.offer_id == old.offer_id).unwrap().state, "disabled");
+
+    // The name's new offer goes through the LSP, and stays.
+    let new = offer(&lsp_id).await.unwrap();
+    assert_ne!(new.offer_id, old.offer_id);
+    assert_eq!(t.svc.retire_unreachable_offers().await, 0);
+    // Offers that are not a name's are left alone.
+    *t.node.offer_intro.lock().unwrap() = Some(old_id.clone());
+    t.wallet.create_offer(Default::default()).await.unwrap();
+    assert_eq!(t.svc.retire_unreachable_offers().await, 0);
+}
+
+/// Automatic channels (SPEC §7.4): on by default with a 5% / 10,000-sat limit; the owner's
+/// limit reaches the wallet's policy, and the cap in sats reaches ldk-server too.
+#[tokio::test]
+async fn lsps2_automatic_channel_policy() {
+    use crate::wallet::{JitAdvisor, JitPolicy};
+    use lsps2::Lsps2Request;
+    let stack = format!("02{}@203.0.113.9:9735", "ab".repeat(32));
+    let handoff = tempfile::tempdir().unwrap();
+    let request = handoff.path().join(lsps2::REQUEST_FILE);
+    let cfg = DomainConfig {
+        handoff_dir: Some(handoff.path().to_path_buf()),
+        env_lsps2: Some(stack.clone()),
+        ..Default::default()
+    };
+    let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+
+    let v = t.svc.lsps2_view().await.unwrap();
+    assert_eq!(v["auto"], true);
+    assert_eq!(
+        (v["auto_max_fee_ppm"].clone(), v["auto_max_fee_msat"].clone()),
+        (json!(50_000), json!(10_000_000))
+    );
+    assert_eq!(
+        t.svc.policy().await,
+        Some(JitPolicy { max_fee_ppm: 50_000, max_fee_msat: 10_000_000 })
+    );
+
+    // Saving the LSPs keeps the defaults; the request file is written once.
+    let base = Lsps2Request { enabled: true, lsps: vec![stack.clone()], ..Default::default() };
+    t.svc.set_lsps2(base.clone()).await.unwrap();
+    let written = std::fs::read_to_string(&request).unwrap();
+    let saved_at = t.svc.lsps2_choice().await.unwrap().saved_at;
+
+    // A higher share: Allod's own check, ldk-server is not handed anything new.
+    t.svc
+        .set_lsps2(Lsps2Request { auto_max_fee_ppm: Some(100_000), ..base.clone() })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&request).unwrap(), written);
+    assert_eq!(t.svc.lsps2_choice().await.unwrap().saved_at, saved_at);
+    // A higher cap: ldk-server applies it to every channel (BOLT12 offers too), so it gets
+    // it and restarts.
+    let v = t
+        .svc
+        .set_lsps2(Lsps2Request { auto_max_fee_msat: Some(25_000_000), ..base.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        (v["auto_max_fee_ppm"].clone(), v["auto_max_fee_msat"].clone()),
+        (json!(100_000), json!(25_000_000))
+    );
+    assert_eq!(
+        t.svc.policy().await,
+        Some(JitPolicy { max_fee_ppm: 100_000, max_fee_msat: 25_000_000 })
+    );
+    let handed: Value = serde_json::from_str(&std::fs::read_to_string(&request).unwrap()).unwrap();
+    assert_eq!(handed["max_fee_msat"], 25_000_000);
+    assert!(t.svc.lsps2_choice().await.unwrap().saved_at.is_some());
+
+    // Left out on the next save: kept. Turned off: no policy.
+    t.svc.set_lsps2(base.clone()).await.unwrap();
+    assert_eq!(t.svc.lsps2_choice().await.unwrap().auto_max_fee_msat, 25_000_000);
+    t.svc.set_lsps2(Lsps2Request { auto: Some(false), ..base.clone() }).await.unwrap();
+    assert_eq!(t.svc.policy().await, None);
+    // No LSP in use: no policy either.
+    t.svc.set_lsps2(Lsps2Request { auto: Some(true), ..base }).await.unwrap();
+    t.svc.set_lsps2(Lsps2Request { enabled: false, ..Default::default() }).await.unwrap();
+    assert_eq!(t.svc.policy().await, None);
+
+    // More than 100% of the payment is refused.
+    let err = t
+        .svc
+        .set_lsps2(Lsps2Request { auto_max_fee_ppm: Some(1_000_001), ..Default::default() })
+        .await;
+    assert!(matches!(err, Err(DomainError::BadRequest(_))));
+}
+
 #[tokio::test]
 async fn lsps2_choice_reaches_ldk_server() {
     use lsps2::{CustomLspRequest, Lsps2Request};
@@ -2547,12 +2666,13 @@ async fn lsps2_choice_reaches_ldk_server() {
             lsps: both.clone(),
             trust_0conf: false,
             custom: custom(Some("t0k")),
+            ..Default::default()
         })
         .await
         .unwrap();
     assert_eq!(
         read(),
-        json!({"enabled": true, "trust_0conf": false, "lsps": [{"lsp": stack}, {"lsp": mine, "token": "t0k"}]})
+        json!({"enabled": true, "trust_0conf": false, "lsps": [{"lsp": stack}, {"lsp": mine, "token": "t0k"}], "max_fee_msat": 10_000_000})
     );
     assert_eq!(
         (v["sources"][1]["has_token"].clone(), v["applied"].clone()),
@@ -2586,6 +2706,7 @@ async fn lsps2_choice_reaches_ldk_server() {
             lsps: both.clone(),
             trust_0conf: false,
             custom: custom(None),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -2598,12 +2719,13 @@ async fn lsps2_choice_reaches_ldk_server() {
             lsps: vec![mine.clone()],
             trust_0conf: true,
             custom: custom(None),
+            ..Default::default()
         })
         .await
         .unwrap();
     assert_eq!(
         read(),
-        json!({"enabled": true, "trust_0conf": true, "lsps": [{"lsp": mine, "token": "t0k"}]})
+        json!({"enabled": true, "trust_0conf": true, "lsps": [{"lsp": mine, "token": "t0k"}], "max_fee_msat": 10_000_000})
     );
 
     // Off; removing the custom LSP drops its token.
@@ -2614,6 +2736,7 @@ async fn lsps2_choice_reaches_ldk_server() {
             lsps: vec![],
             trust_0conf: false,
             custom: vec![],
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -2640,20 +2763,29 @@ async fn lsps2_choice_reaches_ldk_server() {
             lsps: vec![mine.clone()],
             trust_0conf: false,
             custom: vec![],
+            ..Default::default()
         },
         Lsps2Request {
             enabled: true,
             lsps: vec![stack.clone()],
             trust_0conf: false,
             custom: vec![CustomLspRequest { name: "x".into(), lsp: "nope".into(), token: None }],
+            ..Default::default()
         },
         Lsps2Request {
             enabled: true,
             lsps: vec![stack.clone()],
             trust_0conf: false,
             custom: vec![CustomLspRequest { name: "dup".into(), lsp: same_node, token: None }],
+            ..Default::default()
         },
-        Lsps2Request { enabled: true, lsps: vec![], trust_0conf: false, custom: vec![] },
+        Lsps2Request {
+            enabled: true,
+            lsps: vec![],
+            trust_0conf: false,
+            custom: vec![],
+            ..Default::default()
+        },
     ] {
         assert!(matches!(t.svc.set_lsps2(req).await, Err(DomainError::BadRequest(_))));
     }

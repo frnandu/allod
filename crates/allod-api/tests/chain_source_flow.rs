@@ -31,6 +31,18 @@ async fn switches_from_bundled_to_esplora_and_back() {
 
     let (st, v) = h.req("PUT", PATH, Some(json!({"kind": "electrum", "url": "https://x"}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    // ldk-node has no Electrum client any more: no Electrum preset, and none can be chosen.
+    let (_, list) = h.req("GET", PATH, None).await;
+    assert!(list["presets"].as_array().unwrap().iter().all(|p| p["kind"] != "electrum"));
+    let (st, v) = h
+        .req(
+            "PUT",
+            PATH,
+            Some(json!({"kind": "electrum", "url": "ssl://electrum.getalbypro.com:50002"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["error"]["message"].as_str().unwrap().contains("Esplora"), "{v}");
 
     let (st, v) = h
         .req("PUT", PATH, Some(json!({"kind": "esplora", "url": "https://mempool.space/api/"})))

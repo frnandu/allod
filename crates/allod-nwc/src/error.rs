@@ -78,6 +78,8 @@ pub fn nwc_error_from(e: WalletError) -> NwcError {
         WalletError::Unsupported(_) => Code::NotImplemented,
         WalletError::InsufficientBalance => Code::InsufficientBalance,
         WalletError::QuotaExceeded => Code::QuotaExceeded,
+        // NIP-47 has no code for missing inbound liquidity; the message says what is wrong.
+        WalletError::InsufficientInbound(_) => Code::Other,
         WalletError::AlreadyPaid | WalletError::InProgress => Code::Other,
         WalletError::NotFound => Code::NotFound,
         WalletError::Expired => Code::Expired,

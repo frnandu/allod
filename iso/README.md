@@ -90,7 +90,7 @@ saved Wi-Fi networks. At boot `allod-data-setup` looks for, in this order:
    Never offered: the boot stick, swap, encrypted (LUKS), LVM or RAID members, and
    anything under 10 GB. Size: about 70 GB with the bundled Bitcoin node (pruned, fast
    sync; the prune target follows the disk: about 22 GB of blocks on a 50 GB disk, at
-   most 50 GB; under about 35 GB the node does not fit), about 10 GB with an external Electrum/Esplora server. To choose again later,
+   most 50 GB; under about 35 GB the node does not fit), about 10 GB with an external Esplora server. To choose again later,
    delete `allod-data.conf` from the stick (or the `ALLOD_DATA` label) and reboot.
 
 On the first boot with a new image the images are loaded (`docker load`) and

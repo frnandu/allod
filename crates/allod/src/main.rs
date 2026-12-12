@@ -672,6 +672,7 @@ async fn spawn_wallet(config: &Config, state: &AppState) -> Result<()> {
     let relays = (config.relays.clone(), config.client_relays.clone());
     let regtest = config.network == Some(allod_types::Network::Regtest);
     let dns_resolver = config.dns_resolver;
+    let domains = state.domains.clone();
     tokio::spawn(async move {
         let mut last = String::new();
         loop {
@@ -690,7 +691,26 @@ async fn spawn_wallet(config: &Config, state: &AppState) -> Result<()> {
                             // Local LNURL test services speak plain http.
                             wallet.allow_http_lnurl();
                         }
+                        // Invoices open a just-in-time channel on their own when the node's
+                        // channels cannot take them (Settings → Lightning → Liquidity).
+                        if let Some(d) = &domains {
+                            wallet.set_jit_advisor(d.clone());
+                        }
                         wallet.start();
+                        // Stay connected to the LSPs: a node without channels is reached
+                        // through them (offers, JIT invoices).
+                        if domains.is_some() {
+                            let w = wallet.clone();
+                            tokio::spawn(async move {
+                                let mut tick = tokio::time::interval(Duration::from_secs(30));
+                                loop {
+                                    tick.tick().await;
+                                    if let Err(e) = w.keep_lsps_connected().await {
+                                        tracing::debug!(error = %e, "LSP connections not checked");
+                                    }
+                                }
+                            });
+                        }
                         let _ = cell.set(wallet.clone());
                         tracing::info!("wallet started");
                         match start_nwc(

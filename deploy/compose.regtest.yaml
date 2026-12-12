@@ -1,6 +1,6 @@
 # Regtest overlay for development and CI (SPEC §2.3.9). Use through `just`:
 #   just up                     # ALICE_CHAIN=bundled by default
-#   just up chain=electrum
+#   just up chain=esplora
 # or directly:
 #   docker compose -f compose.yaml -f compose.regtest.yaml --env-file regtest.env up -d
 #

@@ -135,14 +135,14 @@ pub trait LightningBackend: Send + Sync + 'static {
     ) -> BackendResult<CreatedInvoice>;
     /// Creates a fixed-amount invoice paid through an LSPS2 just-in-time channel
     /// (SPEC §5.1): when the payer pays it, the LSP opens an inbound channel and
-    /// forwards over it. Requires a configured LSP (see `Capabilities::jit_receive`);
-    /// `max_lsp_fee_msat` caps the total fee the LSP may deduct for opening it.
+    /// forwards over it. Requires a configured LSP (see `Capabilities::jit_receive`).
+    /// What the LSP may deduct for opening it is capped by ldk-server's global
+    /// `lsps2_max_total_lsp_fee_limit_msat`, not per invoice.
     async fn bolt11_receive_jit(
         &self,
         amount_msat: u64,
         description: InvoiceDescription,
         expiry_secs: u32,
-        max_lsp_fee_msat: Option<u64>,
     ) -> BackendResult<CreatedInvoice>;
     async fn bolt11_receive_for_hash(
         &self,
@@ -151,12 +151,8 @@ pub trait LightningBackend: Send + Sync + 'static {
         expiry_secs: u32,
         payment_hash: &str,
     ) -> BackendResult<CreatedInvoice>;
-    async fn bolt11_claim_for_id(
-        &self,
-        payment_id: &str,
-        claimable_amount_msat: u64,
-        preimage: &str,
-    ) -> BackendResult<()>;
+    /// Claims a held payment with its preimage; ldk-node claims whatever it holds for it.
+    async fn bolt11_claim_for_id(&self, payment_id: &str, preimage: &str) -> BackendResult<()>;
     async fn bolt11_fail_for_id(&self, payment_id: &str) -> BackendResult<()>;
     async fn bolt11_send(
         &self,

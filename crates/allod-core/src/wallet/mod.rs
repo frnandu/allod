@@ -12,6 +12,7 @@ pub mod bip321;
 pub mod bip353;
 pub mod budget;
 pub mod counterparty;
+pub mod jit;
 pub mod ledger;
 pub mod outbox;
 pub mod store;
@@ -29,6 +30,7 @@ use sqlx::{AnyConnection, AnyPool, Row};
 use tokio::sync::{broadcast, Mutex};
 
 use bip321::Instruction;
+pub use jit::{JitAdvisor, JitMode, JitOffer, JitPolicy, ReceivePlan};
 pub use store::{NewTx, OfferRow, Tx};
 
 /// Wallet errors.
@@ -42,6 +44,9 @@ pub enum WalletError {
     InsufficientBalance,
     #[error("this payment would exceed the connection's budget")]
     QuotaExceeded,
+    /// The node's channels cannot take the amount and no just-in-time channel can be had.
+    #[error("{0}")]
+    InsufficientInbound(String),
     #[error("this invoice has already been paid")]
     AlreadyPaid,
     #[error("a payment for this invoice is already in progress")]
@@ -127,9 +132,10 @@ pub struct InvoiceRequest {
     pub description_hash: Option<String>,
     pub expiry_secs: Option<u32>,
     pub metadata: Option<String>,
-    /// Receive through an LSPS2 just-in-time channel (needs a configured LSP and an
-    /// amount; SPEC §7.4).
-    pub jit: bool,
+    /// Whether the invoice may go through an LSPS2 just-in-time channel (SPEC §7.4):
+    /// automatically when the node's channels cannot take the amount (the default),
+    /// always, or never.
+    pub jit: JitMode,
     /// Cap on the total fee the LSP may deduct for opening the JIT channel.
     pub max_lsp_fee_msat: Option<u64>,
 }
@@ -213,6 +219,8 @@ pub struct Decoded {
 /// expire no later than the LSPS2 offer it was made from; ldk-node selects the cheapest
 /// offer, which LSPs publish for about an hour (Megalith: one hour).
 const JIT_MAX_EXPIRY_SECS: u32 = 3_600;
+/// A JIT invoice expires this long before the LSP offer it was quoted from.
+const JIT_OFFER_MARGIN_SECS: i64 = 120;
 
 /// The smallest just-in-time payment. The LSP pays the new channel's anchors (660 sats)
 /// and commitment fee and must keep the reserve the node asks of it (at least 1,000 sats,
@@ -368,6 +376,8 @@ pub struct Wallet {
     bip353: std::sync::RwLock<bip353::Bip353Resolver>,
     /// Splices started through Allod and not agreed yet: channel → `in` / `out`.
     splice_requests: std::sync::Mutex<std::collections::HashMap<String, &'static str>>,
+    /// The Liquidity settings and the LSPs' offers, for automatic channels.
+    jit_advisor: std::sync::OnceLock<Arc<dyn JitAdvisor>>,
 }
 
 /// A `channel_fundings` row: channel, txid, kind, seen at, direction, capacity.
@@ -401,6 +411,185 @@ impl Wallet {
             lnurl: std::sync::RwLock::new(allod_lnurl::LnurlClient::new(false)),
             bip353: Default::default(),
             splice_requests: Default::default(),
+            jit_advisor: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// Lets invoices open a just-in-time channel when the node's own cannot take them.
+    pub fn set_jit_advisor(&self, advisor: Arc<dyn JitAdvisor>) {
+        let _ = self.jit_advisor.set(advisor);
+    }
+
+    /// Connects the node to every LSP in use it is not connected to, and returns how many
+    /// were connected now (SPEC §7.4). A node without channels is reachable only through
+    /// them: its offers name a connected peer as their introduction node, and its JIT
+    /// invoices route through them. ldk-node connects to the LSPs when it starts but does
+    /// not reconnect to one it has no channel with, so a dropped connection would leave
+    /// its offers unanswered until the next restart. Not persisted as a peer: an LSP the
+    /// owner stops using is not reconnected to.
+    pub async fn keep_lsps_connected(&self) -> Result<usize, WalletError> {
+        let Some(advisor) = self.jit_advisor.get() else { return Ok(0) };
+        let lsps = advisor.lsps().await;
+        if lsps.is_empty() {
+            return Ok(0);
+        }
+        let peers = self.node.list_peers().await?;
+        let mut connected = 0;
+        for lsp in lsps {
+            let Some((node_id, address)) = lsp.split_once('@') else { continue };
+            if peers.iter().any(|p| p.node_id.eq_ignore_ascii_case(node_id) && p.is_connected) {
+                continue;
+            }
+            match self.node.connect_peer(node_id, address, false).await {
+                Ok(()) => {
+                    connected += 1;
+                    tracing::info!(lsp = %node_id, "connected to LSP");
+                }
+                Err(e) => tracing::warn!(lsp = %node_id, error = %e, "cannot connect to LSP"),
+            }
+        }
+        Ok(connected)
+    }
+
+    /// What the node can receive over its channels now: the inbound capacity of every
+    /// usable channel (peer connected, channel ready).
+    pub async fn inbound_msat(&self) -> Result<u64, WalletError> {
+        Ok(self
+            .node
+            .list_channels()
+            .await?
+            .iter()
+            .filter(|c| c.is_usable)
+            .map(|c| c.inbound_capacity_msat)
+            .sum())
+    }
+
+    /// How an invoice for `amount_msat` would be received (SPEC §7.4): over the node's
+    /// channels, or through a just-in-time channel. `Err` when it cannot be received at all
+    /// (a channel is needed and cannot be had), or the request is not valid.
+    pub async fn plan_receive(
+        &self,
+        amount_msat: Option<u64>,
+        mode: JitMode,
+        max_lsp_fee_msat: Option<u64>,
+    ) -> Result<ReceivePlan, WalletError> {
+        let jit_receive = self.node.capabilities().jit_receive;
+        match mode {
+            JitMode::Never => {
+                return Ok(ReceivePlan::Channels { inbound_msat: self.inbound_msat().await? })
+            }
+            JitMode::Always => {
+                // A JIT channel is sized for the payment, so the invoice needs an amount,
+                // and the LSP must be configured.
+                if !jit_receive {
+                    return Err(WalletError::BadRequest(
+                        "no LSPS2 LSP is configured for just-in-time receive".into(),
+                    ));
+                }
+                let amount = amount_msat.filter(|a| *a > 0).ok_or_else(|| {
+                    WalletError::BadRequest("just-in-time invoices need an amount".into())
+                })?;
+                if amount < JIT_MIN_RECEIVE_MSAT {
+                    return Err(WalletError::BadRequest(
+                        "just-in-time invoices need at least 5,000 sats: in a smaller channel the LSP's reserve and fees leave no room for the payment"
+                            .into(),
+                    ));
+                }
+                let inbound_msat = self.inbound_msat().await?;
+                let Some(cap) = max_lsp_fee_msat else {
+                    return Ok(ReceivePlan::Jit {
+                        inbound_msat,
+                        fee_msat: None,
+                        valid_until: None,
+                        lsp: None,
+                    });
+                };
+                // ldk-node takes no fee cap per invoice: check the caller's against the
+                // LSPs' offer before making it.
+                let advisor = self.jit_advisor.get().ok_or_else(|| {
+                    WalletError::BadRequest(
+                        "max_lsp_fee_msat cannot be checked: the LSPs' fees are not known here"
+                            .into(),
+                    )
+                })?;
+                let offer = advisor.offer(amount).await.map_err(|why| {
+                    WalletError::BadRequest(format!(
+                        "no LSP offers a just-in-time channel for this amount ({why})"
+                    ))
+                })?;
+                if offer.fee_msat > cap {
+                    return Err(WalletError::BadRequest(format!(
+                        "a just-in-time channel from {} costs {}, above max_lsp_fee_msat ({})",
+                        offer.lsp,
+                        jit::sats(offer.fee_msat),
+                        jit::sats(cap),
+                    )));
+                }
+                return Ok(ReceivePlan::Jit {
+                    inbound_msat,
+                    fee_msat: Some(offer.fee_msat),
+                    valid_until: Some(offer.valid_until),
+                    lsp: Some(offer.lsp),
+                });
+            }
+            JitMode::Auto => {}
+        }
+        let inbound_msat = self.inbound_msat().await?;
+        // Without an amount the payer decides how much: nothing to size a channel by.
+        let Some(amount) = amount_msat.filter(|a| *a > 0) else {
+            return Ok(ReceivePlan::Channels { inbound_msat });
+        };
+        if inbound_msat >= amount.saturating_add(jit::inbound_margin_msat(amount)) {
+            return Ok(ReceivePlan::Channels { inbound_msat });
+        }
+        // Automatic channels off, or no LSP: the invoice is made as before.
+        let advisor = match self.jit_advisor.get() {
+            Some(a) if jit_receive => a.clone(),
+            _ => return Ok(ReceivePlan::Channels { inbound_msat }),
+        };
+        let Some(policy) = advisor.policy().await else {
+            return Ok(ReceivePlan::Channels { inbound_msat });
+        };
+        if amount < JIT_MIN_RECEIVE_MSAT {
+            return Err(jit::short_inbound_error(amount, inbound_msat, &jit::below_minimum()));
+        }
+        let offer = advisor.offer(amount).await.map_err(|why| {
+            jit::short_inbound_error(
+                amount,
+                inbound_msat,
+                &format!("no LSP offers a just-in-time channel for it ({why})"),
+            )
+        })?;
+        let limit = policy.limit_msat(amount).min(max_lsp_fee_msat.unwrap_or(u64::MAX));
+        if offer.fee_msat > limit {
+            // LSPs charge a minimum fee: a larger payment keeps the same fee within the
+            // share. Said only when the owner's share, not a cap, is what the fee is above.
+            let share_bound = policy.limit_msat(amount) < policy.max_fee_msat
+                && max_lsp_fee_msat.is_none_or(|c| c >= policy.limit_msat(amount));
+            let from = (share_bound
+                && policy.max_fee_ppm > 0
+                && offer.fee_msat <= policy.max_fee_msat)
+                .then(|| offer.fee_msat.saturating_mul(1_000_000).div_ceil(policy.max_fee_ppm))
+                .map(|a| {
+                    format!("; at this fee, from {} it fits", jit::sats(a.div_ceil(1_000) * 1_000))
+                })
+                .unwrap_or_default();
+            return Err(jit::short_inbound_error(
+                amount,
+                inbound_msat,
+                &format!(
+                    "a just-in-time channel from {} would cost {}, above the limit of {}{from} (Settings → Lightning → Liquidity)",
+                    offer.lsp,
+                    jit::sats(offer.fee_msat),
+                    jit::sats(limit),
+                ),
+            ));
+        }
+        Ok(ReceivePlan::Jit {
+            inbound_msat,
+            fee_msat: Some(offer.fee_msat),
+            valid_until: Some(offer.valid_until),
+            lsp: Some(offer.lsp),
         })
     }
 
@@ -1276,36 +1465,29 @@ impl Wallet {
             return Err(WalletError::BadRequest("amount must be greater than 0".into()));
         }
         let expiry = req.expiry_secs.unwrap_or(86_400).clamp(60, 31_536_000);
-        // LSPS2 (bLIP-52 §3) requires a JIT invoice to expire no later than the selected
-        // `opening_fee_params.valid_until`, because the LSP stops honouring the offer after
-        // it. ldk-node picks the cheapest offer, and LSPs publish that one for about an hour
-        // (Megalith: exactly one hour), so a longer-lived invoice could be handed out only to
-        // be failed by the LSP when it is finally paid.
-        let expiry = if req.jit { expiry.min(JIT_MAX_EXPIRY_SECS) } else { expiry };
+        let plan = self.plan_receive(req.amount_msat, req.jit, req.max_lsp_fee_msat).await?;
         let desc = match &req.description_hash {
             Some(h) => InvoiceDescription::Hash(h.clone()),
             None => InvoiceDescription::Direct(req.description.clone()),
         };
-        let created = if req.jit {
-            // A JIT channel is sized for the payment, so the invoice needs an amount,
-            // and the LSP must be configured (SPEC §7.4).
-            if !self.node.capabilities().jit_receive {
-                return Err(WalletError::BadRequest(
-                    "no LSPS2 LSP is configured for just-in-time receive".into(),
-                ));
+        let (created, expiry) = match &plan {
+            ReceivePlan::Jit { valid_until, .. } => {
+                // LSPS2 (bLIP-52 §3) requires a JIT invoice to expire no later than the
+                // selected `opening_fee_params.valid_until`, because the LSP stops honouring
+                // the offer after it. ldk-node picks the cheapest offer, and LSPs publish that
+                // one for about an hour (Megalith: exactly one hour), so a longer-lived invoice
+                // could be handed out only to be failed by the LSP when it is finally paid.
+                let mut expiry = expiry.min(JIT_MAX_EXPIRY_SECS);
+                if let Some(until) = valid_until {
+                    let left = until - JIT_OFFER_MARGIN_SECS - now();
+                    expiry = expiry.min(u32::try_from(left.max(60)).unwrap_or(expiry));
+                }
+                let amount = req.amount_msat.unwrap_or_default();
+                (self.node.bolt11_receive_jit(amount, desc, expiry).await?, expiry)
             }
-            let amount = req.amount_msat.filter(|a| *a > 0).ok_or_else(|| {
-                WalletError::BadRequest("just-in-time invoices need an amount".into())
-            })?;
-            if amount < JIT_MIN_RECEIVE_MSAT {
-                return Err(WalletError::BadRequest(
-                    "just-in-time invoices need at least 5,000 sats: in a smaller channel the LSP's reserve and fees leave no room for the payment"
-                        .into(),
-                ));
+            ReceivePlan::Channels { .. } => {
+                (self.node.bolt11_receive(req.amount_msat, desc, expiry).await?, expiry)
             }
-            self.node.bolt11_receive_jit(amount, desc, expiry, req.max_lsp_fee_msat).await?
-        } else {
-            self.node.bolt11_receive(req.amount_msat, desc, expiry).await?
         };
         // ldk-node keeps the preimage of invoices it created (needed for self payments).
         let preimage = self
@@ -1337,7 +1519,7 @@ impl Wallet {
                 description_hash: req.description_hash,
                 metadata: req.metadata,
                 expires_at: Some(t + i64::from(expiry)),
-                jit: req.jit,
+                jit: plan.is_jit(),
                 ..Default::default()
             },
             t,
@@ -1452,25 +1634,39 @@ impl Wallet {
     }
 
     /// BIP-321 receive (SPEC §8.4.15): with an amount, a BOLT11 invoice and a fixed
-    /// offer; without, a variable-amount offer. `req.jit` asks for a just-in-time
-    /// channel invoice (needs an amount and a configured LSP; the offer stays normal).
+    /// offer; without, a variable-amount offer. The invoice goes through a just-in-time
+    /// channel when `req.jit` asks for one, or when the node's channels cannot take the
+    /// amount; the offer does the same on its own (ldk-node opens one for an offer payment
+    /// its channels cannot take, under its global fee limit). A node that cannot make an
+    /// offer (no channels and no connected peer to name as its introduction node) still
+    /// hands out the invoice alone.
     pub async fn receive(&self, req: InvoiceRequest) -> Result<(String, Option<Tx>), WalletError> {
-        let offer = self
-            .create_offer(OfferRequest {
-                app_id: req.app_id,
-                amount_msat: req.amount_msat,
-                description: req.description.clone(),
-                metadata: req.metadata.clone(),
-                ..Default::default()
-            })
-            .await?;
+        let offer_req = OfferRequest {
+            app_id: req.app_id,
+            amount_msat: req.amount_msat,
+            description: req.description.clone(),
+            metadata: req.metadata.clone(),
+            ..Default::default()
+        };
         match req.amount_msat {
             Some(_) => {
                 let tx = self.create_invoice(req).await?;
                 let inv = tx.payment_request.clone().unwrap_or_default();
-                Ok((format!("bitcoin:?lightning={inv}&lno={}", offer.offer), Some(tx)))
+                match self.create_offer(offer_req).await {
+                    Ok(offer) => {
+                        Ok((format!("bitcoin:?lightning={inv}&lno={}", offer.offer), Some(tx)))
+                    }
+                    Err(e @ (WalletError::Backend(_) | WalletError::Unsupported(_))) => {
+                        tracing::warn!(error = %e, "receive: no offer, the invoice goes alone");
+                        Ok((format!("bitcoin:?lightning={inv}"), Some(tx)))
+                    }
+                    Err(e) => Err(e),
+                }
             }
-            None => Ok((format!("bitcoin:?lno={}", offer.offer), None)),
+            None => {
+                let offer = self.create_offer(offer_req).await?;
+                Ok((format!("bitcoin:?lno={}", offer.offer), None))
+            }
         }
     }
 
@@ -1498,7 +1694,7 @@ impl Wallet {
         }
         let ln_id = tx.ln_payment_id.clone().unwrap_or(hash);
         let amount = tx.claimable_amount_msat.unwrap_or(tx.amount_msat);
-        self.node.bolt11_claim_for_id(&ln_id, u64::try_from(amount).unwrap_or(0), &pre).await?;
+        self.node.bolt11_claim_for_id(&ln_id, &pre).await?;
         let t = now();
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
@@ -3102,6 +3298,7 @@ impl Wallet {
                 offer_id,
                 payer_note,
                 quantity,
+                lsp_fee_msat,
             } => {
                 let exists: Option<i64> = sqlx::query("SELECT id FROM transactions WHERE direction = 'incoming' AND ln_payment_id = $1")
                     .bind(&p.id).fetch_optional(&mut *dbtx).await?.map(|r| r.get(0));
@@ -3136,13 +3333,30 @@ impl Wallet {
                         t,
                     )
                     .await?;
+                    // Through a just-in-time channel the LSP withheld its opening fee:
+                    // `amount` is what reached the node, as for a BOLT11 JIT receipt.
+                    // The receiving wallet bears the fee; the payer sent the gross.
+                    let fee = lsp_fee_msat.map(i).unwrap_or(0);
+                    let gross = amount.checked_add(fee).ok_or_else(|| {
+                        WalletError::Internal("offer receipt plus LSP fee overflowed".into())
+                    })?;
+                    if fee > 0 {
+                        sqlx::query(
+                            "UPDATE transactions SET fee_msat = $1, jit = $2 WHERE id = $3",
+                        )
+                        .bind(fee)
+                        .bind(true)
+                        .bind(tx.id)
+                        .execute(&mut *dbtx)
+                        .await?;
+                    }
                     let code = Self::wallet_code(&mut dbtx, app_id).await?;
                     ledger::post(
                         &mut dbtx,
                         "receive_settle",
                         Some(tx.id),
                         "offer payment received",
-                        &[(ledger::EXTERNAL, -amount), (&code, amount)],
+                        &[(ledger::EXTERNAL, -gross), (ledger::FEES, fee), (&code, amount)],
                         t,
                     )
                     .await?;

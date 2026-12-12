@@ -21,8 +21,9 @@ allod-nwc = { path = "crates/allod-nwc" }
 allod-lnurl = { path = "crates/allod-lnurl" }
 allod-api = { path = "crates/allod-api", default-features = false }
 
-# ldk-server (pinned, see SPEC §0 / §2.2)
-ldk-server-client = { git = "https://github.com/lightningdevkit/ldk-server.git", rev = "d7e7a2e708664af922c53c786ad6a5df622f5dd8" }
+# ldk-server (pinned, see SPEC §0 / §2.2): the frnandu fork, upstream main plus
+# lightningdevkit/ldk-server#337 (BOLT12 JIT, global LSP fee limit), until it is merged.
+ldk-server-client = { git = "https://github.com/frnandu/ldk-server.git", rev = "b59aecc213801a5ee28a2ecfd862487eade7450d" }
 # rust-lightning at the commit the pinned ldk-node uses, so the gossip sidecar's RGS
 # snapshots match the parser ldk-node runs.
 lightning = { git = "https://github.com/lightningdevkit/rust-lightning", rev = "d7a980641c6325ddda5072a0f470ef8392676cf5", features = ["std"] }
