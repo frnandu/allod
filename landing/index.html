@@ -893,10 +893,10 @@ docker compose up -d</code></pre>
       </li>
       <li>
         <h3>Or install the APK directly</h3>
-        <p>Download <a href="https://blossom.ditto.pub/cdec4f5edff68299a23918b7025b5738d17574b48765f54d9168571995d60407.apk">allod-android-0.4.6.apk</a> on your phone, open it and allow your browser to install unknown apps. To check the file on a computer:</p>
+        <p>Download <a href="https://blossom.ditto.pub/b291fc060f3fb89a0278a27cf20104a01adbe3a8b9093d459e346c1107e477b8.apk">allod-android-0.5.1.apk</a> on your phone, open it and allow your browser to install unknown apps. To check the file on a computer:</p>
         <div class="cmd">
           <button class="copy" type="button">Copy</button>
-<pre><code>echo "cdec4f5edff68299a23918b7025b5738d17574b48765f54d9168571995d60407  allod-android-0.4.6.apk" | sha256sum -c</code></pre>
+<pre><code>echo "b291fc060f3fb89a0278a27cf20104a01adbe3a8b9093d459e346c1107e477b8  allod-android-0.5.1.apk" | sha256sum -c</code></pre>
         </div>
         <p>The SHA-256 of the signing certificate, for AppVerifier or <code>apksigner verify --print-certs</code>:</p>
         <div class="cmd">
@@ -904,6 +904,15 @@ docker compose up -d</code></pre>
 <pre><code>62a7cc013e9467b058bca1f9a3a6efebd62684526bcc458c65cc7c4d253406a2</code></pre>
         </div>
         <p>The app then updates itself from signed releases on Nostr.</p>
+      </li>
+      <li>
+        <h3>Or run it on a Linux computer</h3>
+        <p>The same app runs on Linux (x86-64): install <a href="https://blossom.ditto.pub/b8f8c53a25e6f9522ea718d0fb715c46088cc8f928f3924009acdb6b9a1f7095.deb">allod_0.5.1_amd64.deb</a> (Ubuntu 24.04, Debian 13 or newer) with <code>sudo apt install ./allod_0.5.1_amd64.deb</code>, or download <a href="https://blossom.ditto.pub/220f5e95a5c7dd217174e561ab951389c7cb3c9ae7c8ae76167f4bfd9480d8f3.AppImage">Allod-0.5.1-x86_64.AppImage</a>, make it executable and run it. Both update themselves like the phone app. To check the files:</p>
+        <div class="cmd">
+          <button class="copy" type="button">Copy</button>
+<pre><code>echo "b8f8c53a25e6f9522ea718d0fb715c46088cc8f928f3924009acdb6b9a1f7095  allod_0.5.1_amd64.deb
+220f5e95a5c7dd217174e561ab951389c7cb3c9ae7c8ae76167f4bfd9480d8f3  Allod-0.5.1-x86_64.AppImage" | sha256sum -c --ignore-missing</code></pre>
+        </div>
       </li>
       <li>
         <h3>Connect your wallet</h3>

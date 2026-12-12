@@ -273,6 +273,7 @@ There is nothing to run on these: walk the person through the steps.
   link; pick an identity the person created, not the node default. The node must keep at
   least one identity, or Archipelago does not start Allod.
 - **Android app**: a wallet on the phone, connected to the node over Nostr Wallet Connect.
-  From Zapstore, or as an APK from the releases.
+  From Zapstore, or as an APK from the releases. The same app runs on Linux, as a .deb or an
+  AppImage from the same releases.
 
 More detail, with pictures: https://allod.me/#install
