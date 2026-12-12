@@ -9,6 +9,8 @@ source /usr/local/lib/allod/ldk-rpc.sh
 source /usr/local/lib/allod/ldk-lsps2.sh
 # shellcheck source=images/ldk-server/ldk-announce.sh
 source /usr/local/lib/allod/ldk-announce.sh
+# shellcheck source=images/ldk-server/ldk-electrum.sh
+source /usr/local/lib/allod/ldk-electrum.sh
 
 log() { echo "[ldk-entrypoint] $*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -177,10 +179,27 @@ trap 'if [ -e "$RESTART_MARK" ]; then exit "$RESTART_EXIT"; fi; exit 143' TERM
 trap 'exit 130' INT
 watch_settings &
 
+# ldk-node has no Electrum client any more: an Electrum stack (or choice in Allod) moves to
+# Esplora (electrum_to_esplora). Allod's settings show the source ldk-server reports.
+from_electrum=""
+if [ "$CHAIN" = electrum ]; then
+  from_electrum=${LDK_ELECTRUM_URL:-none}
+  LDK_ESPLORA_URL=$(electrum_to_esplora "${LDK_ELECTRUM_URL:-}")
+  CHAIN=esplora
+  if [ -n "$LDK_ESPLORA_URL" ]; then
+    log "Electrum is no longer supported: using Esplora server $LDK_ESPLORA_URL instead of $from_electrum"
+  fi
+fi
+
 n=0
-while { [ "$CHAIN" = electrum ] && [ -z "${LDK_ELECTRUM_URL:-}" ]; } \
-  || { [ "$CHAIN" = esplora ] && [ -z "${LDK_ESPLORA_URL:-}" ]; }; do
-  [ $((n % 60)) = 0 ] && log "no $CHAIN server set: pick one in Allod (Settings > Bitcoin > Chain source) or set LDK_${CHAIN^^}_URL"
+while [ "$CHAIN" = esplora ] && [ -z "${LDK_ESPLORA_URL:-}" ]; do
+  if [ $((n % 60)) = 0 ]; then
+    if [ -n "$from_electrum" ]; then
+      log "Electrum ($from_electrum) is no longer supported and has no known Esplora server: pick an Esplora server or Bitcoin Core node in Allod (Settings > Bitcoin > Chain source) or set LDK_ESPLORA_URL"
+    else
+      log "no esplora server set: pick one in Allod (Settings > Bitcoin > Chain source) or set LDK_ESPLORA_URL"
+    fi
+  fi
   n=$((n + 1))
   sleep 5
 done
@@ -203,17 +222,12 @@ rpc_password = $(toml_str "$LDK_BITCOIND_RPC_PASS")"
 rest_address = $(toml_str "${LDK_BITCOIND_REST_ADDRESS:-$LDK_BITCOIND_RPC_ADDRESS}")"
     fi
     ;;
-  electrum)
-    chain_url=$LDK_ELECTRUM_URL
-    chain_section="[electrum]
-server_url = $(toml_str "$chain_url")"
-    ;;
   esplora)
     chain_url=$LDK_ESPLORA_URL
     chain_section="[esplora]
 server_url = $(toml_str "$chain_url")"
     ;;
-  *) die "unknown LDK_CHAIN $CHAIN (bundled, bundled-rest, external-bitcoind, electrum, esplora)" ;;
+  *) die "unknown LDK_CHAIN $CHAIN (bundled, bundled-rest, external-bitcoind, esplora)" ;;
 esac
 if $uses_bitcoind; then
   prepare_bitcoind_rpc_credentials || die "bitcoind RPC credentials contain unsupported characters"
@@ -270,6 +284,9 @@ fi
 # Allod's settings can replace all of it with several LSPs (lsps2_resolve, ldk-lsps2.sh):
 # ldk-node asks each for an offer and takes the cheapest for the payment.
 case "${LDK_LSPS2_LSP_TRUST_0CONF:-false}" in true|false) ;; *) die "LDK_LSPS2_LSP_TRUST_0CONF must be true or false" ;; esac
+# The most an LSP may take for opening a channel, BOLT11 and BOLT12 alike (10,000 sats
+# unless Allod's settings say otherwise).
+[[ "${LDK_LSPS2_MAX_FEE_MSAT:-0}" =~ ^[0-9]+$ ]] || die "LDK_LSPS2_MAX_FEE_MSAT must be a whole number of msat"
 if ! lsps2_stack; then
   die "LDK_LSPS2_LSP must be pubkey@host:port (comma-separated for several), got: $STACK_BAD"
 fi
@@ -278,7 +295,8 @@ liquidity_section=""
 for i in "${!LSPS2_LSPS[@]}"; do
   lsp=${LSPS2_LSPS[$i]}
   [ -n "$liquidity_section" ] || liquidity_section="
-[liquidity]"
+[liquidity]
+lsps2_max_total_lsp_fee_limit_msat = $LSPS2_MAX_FEE_MSAT"
   liquidity_section+="
 [[liquidity.lsps_client]]
 node_pubkey = $(toml_str "$(echo "${lsp%@*}" | tr 'A-F' 'a-f')")
@@ -297,7 +315,8 @@ done
 rm -f "$LSPS2_ACTIVE.tmp"
 if ! { printf '%s\n' "${LSPS2_LSPS[@]}" | jq -R . | jq -s --argjson trust "$LSPS2_TRUST_0CONF" \
          --argjson at "$(date +%s)" --arg status "$LSPS2_REQUEST_STATUS" --arg error "$LSPS2_REQUEST_ERROR" \
-         '{lsps: map(select(. != "")), trust_0conf: $trust, started_at: $at, request: $status}
+         --argjson max_fee "$LSPS2_MAX_FEE_MSAT" \
+         '{lsps: map(select(. != "")), trust_0conf: $trust, max_fee_msat: $max_fee, started_at: $at, request: $status}
           + (if $error != "" then {request_error: $error} else {} end)' >"$LSPS2_ACTIVE.tmp" \
      && chmod 0444 "$LSPS2_ACTIVE.tmp" && mv -f "$LSPS2_ACTIVE.tmp" "$LSPS2_ACTIVE"; }; then
   log "could not write $LSPS2_ACTIVE"
@@ -324,6 +343,39 @@ if $uses_bitcoind && [ "$NETWORK" = bitcoin ] && [ "${LDK_WAIT_FOR_FEES:-true}" 
     sleep 30
   done
   log "bitcoind fee estimates available"
+fi
+
+# ldk-node reads the chain tip from Bitcoin Core while it starts and gives up after 10 s
+# (ldk-node #1276: every build needs a known tip). A bitcoind that holds its chain lock for
+# long stretches (background validation after a fast sync, a large flush) answers slower,
+# and ldk-server would exit and restart over and over. Start it once bitcoind answers the
+# tip (getbestblockhash, getblockheader) within 8 s, twice in a row.
+tip_quick() {
+  local hash
+  hash=$(BITCOIND_RPC_MAX_TIME=8 bitcoind_rpc getbestblockhash 2>/dev/null | jq -r 'strings') \
+    && [ -n "$hash" ] \
+    && BITCOIND_RPC_MAX_TIME=8 bitcoind_rpc getblockheader "[\"$hash\"]" 2>/dev/null | jq -e '.height' >/dev/null
+}
+if $uses_bitcoind && [ "${LDK_WAIT_FOR_TIP:-true}" = true ]; then
+  n=0 ok=0
+  while [ "$ok" -lt 2 ]; do
+    if tip_quick; then
+      ok=$((ok + 1))
+    else
+      ok=0
+      if (( n % 6 == 0 )); then
+        why="bitcoind is busy"
+        # Two chainstates: a fast-synced node still validates the chain in the background.
+        if [ "$(BITCOIND_RPC_MAX_TIME=8 bitcoind_rpc getchainstates 2>/dev/null | jq -r '.chainstates | length' 2>/dev/null)" = 2 ]; then
+          why="bitcoind is validating the chain in the background after a fast sync"
+        fi
+        log "waiting for bitcoind to answer the chain tip within 8 s ($why); ldk-server starts when it does"
+      fi
+      n=$((n + 1))
+    fi
+    sleep 5
+  done
+  (( n == 0 )) || log "bitcoind answers the chain tip again"
 fi
 
 # --- gossip: RGS from the local gossip sidecar by default (SPEC §2.3.2 rule 5) -----

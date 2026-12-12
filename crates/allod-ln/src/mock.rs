@@ -31,13 +31,15 @@ struct State {
     invoices: HashMap<String, (CreatedInvoice, Option<u64>, String)>, // hash -> (invoice, amount, preimage)
     hold_invoices: HashMap<String, CreatedInvoice>,                   // hash -> invoice
     offers: HashMap<String, (CreatedOffer, Option<u64>)>,
+    /// Introduction node of each offer's blinded path.
+    offer_intros: HashMap<String, String>,
     channels: Vec<Channel>,
     peers: Vec<Peer>,
     counter: u64,
     claimed: Vec<(String, String)>,
     failed: Vec<String>,
     /// JIT-channel invoices: hash -> max LSP fee limit.
-    jit_invoices: HashMap<String, Option<u64>>,
+    jit_invoices: Vec<String>,
 }
 
 /// Blocks one mock balance RPC after taking its snapshot.
@@ -74,6 +76,10 @@ pub struct MockBackend {
     pub repeat_payment_page_token: std::sync::atomic::AtomicBool,
     /// Whether an LSPS2 LSP is configured (JIT receive, default false).
     pub jit_receive: std::sync::atomic::AtomicBool,
+    /// Offers cannot be made, as on a node without channels or connected peers.
+    pub offers_fail: std::sync::atomic::AtomicBool,
+    /// The introduction node new offers go through (none: no blinded path).
+    pub offer_intro: Mutex<Option<String>>,
     /// `max_fee_msat` of the latest send (BOLT11 or BOLT12).
     pub last_max_fee: Mutex<Option<u64>>,
     /// Expiry the wallet asked for on the latest invoice.
@@ -112,6 +118,8 @@ impl MockBackend {
             payment_page_size: Mutex::new(None),
             repeat_payment_page_token: std::sync::atomic::AtomicBool::new(false),
             jit_receive: std::sync::atomic::AtomicBool::new(false),
+            offers_fail: std::sync::atomic::AtomicBool::new(false),
+            offer_intro: Mutex::new(None),
             network: Network::Regtest,
         }
     }
@@ -137,7 +145,6 @@ impl MockBackend {
         &self,
         amount_msat: Option<u64>,
         jit: bool,
-        max_lsp_fee_msat: Option<u64>,
     ) -> BackendResult<CreatedInvoice> {
         let preimage = self.next_id();
         let hash = sha256_hex(&hex::decode(&preimage).unwrap());
@@ -164,15 +171,15 @@ impl MockBackend {
         let mut s = self.state.lock().unwrap();
         s.payments.insert(hash.clone(), p);
         if jit {
-            s.jit_invoices.insert(hash.clone(), max_lsp_fee_msat);
+            s.jit_invoices.push(hash.clone());
         }
         s.invoices.insert(hash, (created.clone(), amount_msat, preimage));
         Ok(created)
     }
 
-    /// Invoices created via a just-in-time channel: `(payment_hash, max LSP fee limit)`.
-    pub fn jit_invoices(&self) -> Vec<(String, Option<u64>)> {
-        self.state.lock().unwrap().jit_invoices.iter().map(|(h, f)| (h.clone(), *f)).collect()
+    /// Payment hashes of the invoices created via a just-in-time channel, oldest first.
+    pub fn jit_invoices(&self) -> Vec<String> {
+        self.state.lock().unwrap().jit_invoices.clone()
     }
 
     /// Expiry the wallet asked for on the latest invoice.
@@ -260,6 +267,18 @@ impl MockBackend {
         amount_msat: u64,
         payer_note: Option<String>,
     ) -> LnPayment {
+        self.pay_offer_jit(offer_id, amount_msat, payer_note, None)
+    }
+
+    /// Simulates a payer paying one of our offers through a just-in-time channel: the LSP
+    /// withheld `lsp_fee_msat`, and `amount_msat` is what arrived.
+    pub fn pay_offer_jit(
+        &self,
+        offer_id: &str,
+        amount_msat: u64,
+        payer_note: Option<String>,
+        lsp_fee_msat: Option<u64>,
+    ) -> LnPayment {
         let preimage = self.next_id();
         let hash = sha256_hex(&hex::decode(&preimage).unwrap());
         let p = LnPayment {
@@ -270,6 +289,7 @@ impl MockBackend {
                 offer_id: offer_id.into(),
                 payer_note,
                 quantity: None,
+                lsp_fee_msat,
             },
             direction: Direction::Inbound,
             status: LnStatus::Succeeded,
@@ -583,17 +603,16 @@ impl LightningBackend for MockBackend {
         e: u32,
     ) -> BackendResult<CreatedInvoice> {
         *self.last_receive_expiry.lock().unwrap() = Some(e);
-        self.mock_invoice(amount_msat, false, None).await
+        self.mock_invoice(amount_msat, false).await
     }
     async fn bolt11_receive_jit(
         &self,
         amount_msat: u64,
         _d: InvoiceDescription,
         e: u32,
-        max_lsp_fee_msat: Option<u64>,
     ) -> BackendResult<CreatedInvoice> {
         *self.last_receive_expiry.lock().unwrap() = Some(e);
-        self.mock_invoice(Some(amount_msat), true, max_lsp_fee_msat).await
+        self.mock_invoice(Some(amount_msat), true).await
     }
     async fn bolt11_receive_for_hash(
         &self,
@@ -611,12 +630,7 @@ impl LightningBackend for MockBackend {
         self.state.lock().unwrap().hold_invoices.insert(hash.into(), created.clone());
         Ok(created)
     }
-    async fn bolt11_claim_for_id(
-        &self,
-        payment_id: &str,
-        _amt: u64,
-        preimage: &str,
-    ) -> BackendResult<()> {
+    async fn bolt11_claim_for_id(&self, payment_id: &str, preimage: &str) -> BackendResult<()> {
         let expected = sha256_hex(
             &hex::decode(preimage)
                 .map_err(|_| BackendError::InvalidRequest("bad preimage".into()))?,
@@ -714,17 +728,30 @@ impl LightningBackend for MockBackend {
         amount_msat: Option<u64>,
         _e: Option<u32>,
     ) -> BackendResult<CreatedOffer> {
+        if self.offers_fail.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(BackendError::Lightning("Failed to create offer.".into()));
+        }
         let id = self.next_id();
         let created = CreatedOffer { offer: format!("lno1mock{id}"), offer_id: id.clone() };
-        self.state.lock().unwrap().offers.insert(id, (created.clone(), amount_msat));
+        let intro = self.offer_intro.lock().unwrap().clone();
+        let mut s = self.state.lock().unwrap();
+        if let Some(intro) = intro {
+            s.offer_intros.insert(id.clone(), intro);
+        }
+        s.offers.insert(id, (created.clone(), amount_msat));
         Ok(created)
     }
     async fn decode_offer(&self, offer: &str) -> BackendResult<DecodedOffer> {
         let id = offer
             .strip_prefix("lno1mock")
             .ok_or_else(|| BackendError::InvalidRequest("invalid offer".into()))?;
-        let amount = self.state.lock().unwrap().offers.get(id).and_then(|o| o.1);
+        let (amount, intro) = {
+            let s = self.state.lock().unwrap();
+            (s.offers.get(id).and_then(|o| o.1), s.offer_intros.get(id).cloned())
+        };
         Ok(DecodedOffer {
+            paths: usize::from(intro.is_some()),
+            intro_nodes: intro.into_iter().collect(),
             offer_id: id.into(),
             description: Some("mock offer".into()),
             issuer: None,
@@ -757,6 +784,7 @@ impl LightningBackend for MockBackend {
                 offer_id: id.into(),
                 payer_note,
                 quantity: None,
+                lsp_fee_msat: None,
             },
             amount_msat,
             max_fee,

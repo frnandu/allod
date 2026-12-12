@@ -1,7 +1,7 @@
 # Allod developer commands. Production deploys use deploy/compose.yaml directly (SPEC §2.3).
 
 compose := "docker compose -f deploy/compose.yaml -f deploy/compose.regtest.yaml" + (if env("CI_DOCKER_CACHE", "") == "1" { " -f deploy/compose.ci.yaml" } else { "" }) + " --env-file deploy/regtest.env"
-chains := "bundled bundled-rest electrum esplora"
+chains := "bundled bundled-rest esplora"
 # One-off commands use the tools image directly: `compose run` would rebuild it every time.
 tools := "docker run --rm -i --network allod-regtest_default -v " + justfile_directory() + "/deploy/.dev:/dev-secrets:ro -e BITCOIND_RPC_URL=http://bitcoind:8332 -e BITCOIND_RPC_USER=ldk -e BITCOIND_RPC_PASS=ldk-regtest docker.io/allodme/allod-tools:regtest"
 
@@ -69,7 +69,7 @@ web-dev: web-install
 build:
     {{compose}} --profile tools build
 
-# Start the regtest stack; chain = bundled | bundled-rest | electrum | esplora
+# Start the regtest stack; chain = bundled | bundled-rest | esplora
 up chain="bundled": _dev-dirs
     ALICE_CHAIN={{chain}} {{compose}} up -d --build
     @echo "waiting for bootstrap (funding nodes, opening channels)..."
@@ -219,6 +219,7 @@ test-images:
     images/ldk-server/test-credential-argv.sh
     images/ldk-server/test-restore-fence.sh
     images/ldk-server/test-lsps2.sh
+    images/ldk-server/test-electrum.sh
     images/ldk-server/test-announce.sh
     # Release reuse hashes: fails when a Dockerfile COPYs a file git does not track.
     for i in allod-gossip allod-ldk-server allod-bitcoind allod-tor allod-tunnel; do scripts/image-hash.sh "$i" >/dev/null; done

@@ -38,7 +38,8 @@ const MODE_NAME: Record<string, string> = {
   bundled: "Bitcoin Core in this stack",
   "bundled-rest": "Bitcoin Core in this stack (REST)",
   "external-bitcoind": "Bitcoin Core node from the stack settings",
-  electrum: "Electrum server from the stack settings",
+  // ldk-node has no Electrum client any more: the node moves to Esplora (ldk-electrum.sh).
+  electrum: "Electrum server from the stack settings, moved to Esplora",
   esplora: "Esplora server from the stack settings",
 };
 
@@ -110,8 +111,9 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
   const r = data.requested;
   const saved = initialChoice(data);
   const [choice, setChoice] = useState<Choice>(saved);
-  const [kind, setKind] = useState<"electrum" | "esplora">(() => (r?.kind === "electrum" ? "electrum" : "esplora"));
-  const [url, setUrl] = useState(() => (saved === "custom" ? (r?.url ?? "") : ""));
+  const [url, setUrl] = useState(() => (saved === "custom" && r?.kind === "esplora" ? (r.url ?? "") : ""));
+  // An Electrum server chosen earlier, or in the stack settings: the node moved to Esplora.
+  const fromElectrum = r?.kind === "electrum" || (choice === "default" && data.default_mode === "electrum");
   const [rpcAddress, setRpcAddress] = useState(r?.standby ? "" : (r?.rpc_address ?? ""));
   const [rpcUser, setRpcUser] = useState(r?.standby ? "" : (r?.rpc_user ?? ""));
   const [rpcPassword, setRpcPassword] = useState("");
@@ -130,7 +132,7 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
     picked = rpcAddress.trim() && rpcUser.trim() && (rpcPassword || hasStoredPassword)
       ? { kind: "bitcoind", rpc_address: rpcAddress.trim(), rpc_user: rpcUser.trim(), rpc_password: rpcPassword }
       : null;
-  else if (choice === "custom") picked = url.trim() ? { kind, url: url.trim() } : null;
+  else if (choice === "custom") picked = url.trim() ? { kind: "esplora", url: url.trim() } : null;
   else if (preset) picked = { kind: preset.kind, url: preset.url };
 
   const unchanged = !!picked && sameRequest(picked, r ?? { kind: "default" });
@@ -229,26 +231,18 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
               <span className="font-mono break-all">{host(p.url)}</span>
             </Tile>
           ))}
-          <Tile {...tile("custom")} icon={<Plug />} title="Your own Electrum or Esplora server" privacy="yours">
+          <Tile {...tile("custom")} icon={<Plug />} title="Your own Esplora server" privacy="yours">
             Any server you run or trust
           </Tile>
           {choice === "custom" && (
             <Panel>
-              <Tabs
-                tabs={[
-                  { id: "esplora", label: KIND_NAME.esplora },
-                  { id: "electrum", label: KIND_NAME.electrum },
-                ]}
-                value={kind}
-                onChange={setKind}
-              />
               <div className="space-y-1">
                 <Label htmlFor="chain-url">Server URL</Label>
                 <Input
                   id="chain-url"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
-                  placeholder={kind === "electrum" ? "ssl://electrum.example.com:50002" : "https://esplora.example.com/api"}
+                  placeholder="https://esplora.example.com/api"
                 />
               </div>
             </Panel>
@@ -256,6 +250,13 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
         </TileGroup>
       </div>
 
+      {fromElectrum && (
+        <Alert tone="warn" title="Electrum servers are no longer supported">
+          The Lightning node can no longer read the chain from an Electrum server, so it moved to an Esplora server: the
+          same provider&apos;s when it has one, else the stack&apos;s. If it could not find one it waits: choose an Esplora
+          server or a Bitcoin Core node here.
+        </Alert>
+      )}
       {err && <Alert tone="danger" title="Could not save">{err}</Alert>}
       <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface-2/60 p-4 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-xs text-muted">

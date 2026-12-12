@@ -30,8 +30,8 @@ prepare_bitcoind_rpc_credentials() {
   export BITCOIND_CURL_CONFIG
 }
 
-bitcoind_rpc() { # method [params JSON] -> result JSON
-  curl -fsS --max-time 30 --config /proc/self/fd/3 \
+bitcoind_rpc() { # method [params JSON] -> result JSON (BITCOIND_RPC_MAX_TIME: seconds, 30)
+  curl -fsS --max-time "${BITCOIND_RPC_MAX_TIME:-30}" --config /proc/self/fd/3 \
     -H 'content-type: text/plain' \
     --data "{\"jsonrpc\":\"1.0\",\"id\":\"ldk-entrypoint\",\"method\":\"$1\",\"params\":${2:-[]}}" \
     "http://${LDK_BITCOIND_RPC_ADDRESS}/" 3<"$BITCOIND_CURL_CONFIG" | jq -c '.result'

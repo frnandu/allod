@@ -17,6 +17,7 @@ import {
   type LiquiditySource,
 } from "../../lib/api";
 import { formatAgo } from "../../lib/eta";
+import { msatAmount, unitLabel } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
 import { cn } from "../../lib/utils";
 
@@ -391,6 +392,8 @@ function Body({ data, mutate }: { data: LiquiditySettings; mutate: KeyedMutator<
         </CardContent>
       </Card>
 
+      {saved.enabled && <AutoChannels data={data} saved={saved} mutate={mutate} />}
+
       <ul className="list-disc space-y-1 pl-5 text-xs text-muted">
         <li>The LSP sees the payments that open a channel through it, and sets its own opening fee.</li>
         <li>Channels an LSP already opened stay open when you change or turn off this setting.</li>
@@ -413,5 +416,90 @@ function Body({ data, mutate }: { data: LiquiditySettings; mutate: KeyedMutator<
         </div>
       </Modal>
     </div>
+  );
+}
+
+/** Whether invoices open a channel on their own, and what one may cost. The share of the
+ * payment is Allod's own check; the cap also goes to the Lightning node, which applies it to
+ * every channel (BOLT12 offers too), so changing the cap restarts it. */
+function AutoChannels({ data, saved, mutate }: { data: LiquiditySettings; saved: Draft; mutate: KeyedMutator<LiquiditySettings> }) {
+  const initial = {
+    auto: data.auto ?? true,
+    percent: String((data.auto_max_fee_ppm ?? 50_000) / 10_000),
+    max: String(Math.floor((data.auto_max_fee_msat ?? 10_000_000) / 1000)),
+  };
+  const [form, setForm] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const percent = Number(form.percent);
+  const max = Number(form.max);
+  const valid = form.percent.trim() !== "" && percent >= 0 && percent <= 100 && form.max.trim() !== "" && Number.isInteger(max) && max >= 0;
+  const dirty = form.auto !== initial.auto || form.percent !== initial.percent || form.max !== initial.max;
+  const restarts = form.max !== initial.max;
+  const save = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      // The LSP choice goes back unchanged: only a new cap restarts the Lightning node.
+      const body: LiquidityRequest = {
+        enabled: saved.enabled,
+        lsps: saved.lsps,
+        trust_0conf: saved.trust_0conf,
+        custom: saved.custom.map((c) => ({ name: c.name, lsp: c.lsp })),
+        auto: form.auto,
+        auto_max_fee_ppm: Math.round(percent * 10_000),
+        auto_max_fee_msat: max * 1000,
+      };
+      await mutate(await liquidity.set(body), { revalidate: false });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>When your channels are full</CardTitle>
+        <CardDescription>
+          Invoices (Receive, apps over Nostr Wallet Connect, your Lightning addresses) check whether your channels can take
+          the payment. When they cannot, the invoice can go through an LSP above, which opens a channel as it is paid.
+          Payments to your offers (BOLT12) open one the same way, up to the cap in {unitLabel()}.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <label className="flex items-start gap-3 rounded-lg border border-line p-3">
+          <input type="checkbox" className="mt-1" checked={form.auto} onChange={(e) => setForm({ ...form, auto: e.target.checked })} />
+          <span>
+            <span className="block text-sm font-medium">Open a channel when needed</span>
+            <span className="block text-xs text-muted">
+              Off: invoices only use your channels, and a payment they have no room for fails at the payer.
+            </span>
+          </span>
+        </label>
+        <fieldset className={cn("grid gap-3 sm:grid-cols-2", !form.auto && "opacity-60")} disabled={!form.auto}>
+          <Field label="Fee at most (% of the payment)" hint="A channel that would cost more is not opened: the invoice is refused instead.">
+            <Input inputMode="decimal" value={form.percent} onChange={(e) => setForm({ ...form, percent: e.target.value })} />
+          </Field>
+          <Field
+            label={`And at most (${unitLabel()})`}
+            hint={`Now: ${msatAmount(data.auto_max_fee_msat ?? 10_000_000)}. Also the Lightning node's own cap: changing it restarts the node.`}
+          >
+            <Input inputMode="numeric" value={form.max} onChange={(e) => setForm({ ...form, max: e.target.value })} />
+          </Field>
+        </fieldset>
+        {err && <Alert tone="danger" title="Could not save">{err}</Alert>}
+        <div className="flex justify-end gap-2">
+          {dirty && (
+            <Button variant="ghost" onClick={() => setForm(initial)} disabled={busy}>
+              Discard
+            </Button>
+          )}
+          <Button onClick={() => void save()} disabled={busy || !dirty || !valid}>
+            {busy ? "Saving…" : restarts ? "Save the limit and restart" : "Save the limit"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }

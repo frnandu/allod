@@ -284,6 +284,7 @@ pub(crate) fn convert_payment(p: t::Payment) -> Option<LnPayment> {
             offer_id: b.offer_id,
             payer_note: b.payer_note,
             quantity: b.quantity,
+            lsp_fee_msat: b.counterparty_skimmed_fee_msat,
         },
         K::Bolt12Refund(b) => {
             LnPaymentKind::Bolt12Refund { payment_hash: b.hash, preimage: b.preimage }
@@ -752,7 +753,6 @@ impl LightningBackend for LdkServerBackend {
         amount_msat: u64,
         desc: InvoiceDescription,
         expiry_secs: u32,
-        max_lsp_fee_msat: Option<u64>,
     ) -> BackendResult<CreatedInvoice> {
         let r = call(
             // The LSPS2 exchange (connect, get_info, get_invoice) can take a moment.
@@ -761,7 +761,6 @@ impl LightningBackend for LdkServerBackend {
                 amount_msat,
                 description: Some(description(desc)),
                 expiry_secs,
-                max_total_lsp_fee_limit_msat: max_lsp_fee_msat,
             }),
         )
         .await?;
@@ -807,17 +806,11 @@ impl LightningBackend for LdkServerBackend {
         })
     }
 
-    async fn bolt11_claim_for_id(
-        &self,
-        payment_id: &str,
-        claimable_amount_msat: u64,
-        preimage: &str,
-    ) -> BackendResult<()> {
+    async fn bolt11_claim_for_id(&self, payment_id: &str, preimage: &str) -> BackendResult<()> {
         call(
             UNARY_TIMEOUT,
             self.client.bolt11_claim_for_id(Bolt11ClaimForIdRequest {
                 payment_id: payment_id.into(),
-                claimable_amount_msat: Some(claimable_amount_msat),
                 preimage: preimage.into(),
             }),
         )
@@ -912,6 +905,15 @@ impl LightningBackend for LdkServerBackend {
             absolute_expiry: r.absolute_expiry,
             chains: r.chains,
             is_expired: r.is_expired,
+            paths: r.paths.len(),
+            intro_nodes: r
+                .paths
+                .iter()
+                .filter_map(|p| match &p.introduction_node {
+                    Some(t::blinded_path::IntroductionNode::NodeId(id)) => Some(id.clone()),
+                    _ => None,
+                })
+                .collect(),
         })
     }
 

@@ -523,6 +523,11 @@ if [ "$EXISTING" = 1 ]; then
   chmod 0600 "$ENV"
   say ""
   say "Existing installation in $DIR: kept your .env, updated the stack files to $VERSION."
+  if [ "$(get_env "$ENV" ALLOD_CHAIN)" = electrum ]; then
+    say ""
+    warn "the Lightning node no longer supports Electrum servers: it moves to the same provider's"
+    warn "Esplora server, else LDK_ESPLORA_URL. Choose another in Allod (Settings > Bitcoin) if it waits."
+  fi
   say "Edit $ENV by hand to change settings (compare with $DIR/.env.example)."
 else
   umask 077
@@ -570,7 +575,6 @@ else
     choose CHAIN "Chain source:" "$(cur ALLOD_CHAIN)" \
       bundled "own pruned Bitcoin Core in this stack: 2 vCPU, 4 GB RAM, 50 GB SSD; sync takes hours to days" \
       external-bitcoind "a Bitcoin Core node you already run (RPC access)" \
-      electrum "public or own Electrum server: 1 GB RAM, 20 GB; less private" \
       esplora "public or own Esplora server: 1 GB RAM, 20 GB; less private"
     set_env "$ENV.new" ALLOD_CHAIN "$CHAIN"
 
@@ -599,11 +603,6 @@ else
           set_env "$ENV.new" BITCOIND_RO_RPC_USER "$(cur BITCOIND_RPC_USER)"
           set_env "$ENV.new" BITCOIND_RO_RPC_PASS "$(cur BITCOIND_RPC_PASS)"
         fi ;;
-      electrum)
-        case $NETWORK in bitcoin) d=ssl://electrum.getalbypro.com:50002 ;; *) d= ;; esac
-        ask v "Electrum server URL (ssl://host:port or tcp://host:port)" "$d"
-        [ -n "$v" ] || die "an Electrum URL is required"
-        set_env "$ENV.new" LDK_ELECTRUM_URL "$v" ;;
       esplora)
         case $NETWORK in
           bitcoin) d=https://electrs.getalbypro.com ;;

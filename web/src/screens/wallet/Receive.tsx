@@ -25,6 +25,7 @@ import {
   type Tx,
   type JitQuote,
   type JitQuoteLsp,
+  type ReceivePlan,
 } from "../../lib/api";
 import { parseSats, satAmount, unitLabel, unitWord } from "../../lib/format";
 
@@ -315,18 +316,19 @@ function JitQuoteView({ quote, loading, error }: { quote?: JitQuote; loading: bo
 
 function InvoiceTab({ account }: { account: AccountId }) {
   const f = useAmountDesc();
-  const [jit, setJit] = useState(false);
   const [tx, setTx] = useState<Tx | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Just-in-time receive needs a configured LSPS2 LSP (node capabilities).
   const node = useSWR<NodeInfo>("/api/node", fetcher);
   const jitAvailable = node.data?.capabilities.jit_receive ?? false;
-  // What the channel would cost, asked of the LSPs once the amount settles.
-  const quoteAmount = useDebounced(jit && jitAvailable && f.amount ? f.amount : 0, 500);
-  const quote = useSWR<JitQuote>(quoteAmount ? `/api/invoices/jit-quote?amount_msat=${quoteAmount * 1000}` : null, fetcher, {
+  // How the node would receive this amount (its channels, or a just-in-time channel the
+  // invoice opens on its own), asked once the amount settles.
+  const planAmount = useDebounced(jitAvailable && f.amount ? f.amount : 0, 500);
+  const planned = useSWR<ReceivePlan>(planAmount ? `/api/invoices/receive-plan?amount_msat=${planAmount * 1000}` : null, fetcher, {
     revalidateOnFocus: false,
   });
-  const quoted = quote.data && f.amount && quote.data.amount_msat === f.amount * 1000 ? quote.data : undefined;
+  const plan = planned.data && f.amount && planned.data.amount_msat === f.amount * 1000 ? planned.data : undefined;
+  const planning = jitAvailable && !!f.amount && !plan && !planned.error;
   const live = useSWR<Tx>(tx ? `/api/transactions/${tx.public_id}` : null, fetcher, { refreshInterval: 3000 });
   const current = live.data ?? tx;
   if (current?.state === "SETTLED") {
@@ -360,43 +362,39 @@ function InvoiceTab({ account }: { account: AccountId }) {
   return (
     <>
       {f.fields(true)}
-      {jitAvailable && (
-        <label className="flex items-start gap-3 rounded-lg p-2 hover:bg-surface-2">
-          <input type="checkbox" className="mt-1" checked={jit} onChange={(e) => setJit(e.target.checked)} />
-          <span>
-            <span className="block text-sm">Just-in-time channel</span>
-            <span className="block text-xs text-muted">
-              No inbound liquidity needed: the LSP opens a channel when this invoice is paid and the payment
-              travels over it. The LSP takes its channel fee out of the payment. Needs an amount.
-            </span>
-          </span>
-        </label>
-      )}
-      {jitAvailable && jit && f.amount ? (
-        <JitQuoteView quote={quoted} loading={quote.isLoading || quoteAmount !== f.amount} error={quote.error} />
+      {planning ? (
+        <p className="flex items-center gap-2 text-xs text-muted"><Spinner size={14} className="animate-spin" /> Checking this node&apos;s channels…</p>
       ) : null}
-      {jitAvailable && jit && (
-        <UnverifiedBackupWarning what={`A just-in-time channel puts the received ${unitWord()} in a new channel on this node.`} />
+      {plan?.plan === "jit" && (
+        <>
+          <Alert tone="info" title="A new channel opens for this payment">
+            This node&apos;s channels cannot receive <Amount msat={plan.amount_msat} /> now, so the invoice goes through{" "}
+            {plan.lsp ?? "an LSP"}: it opens a channel when the invoice is paid and takes its fee out of the payment.
+            Change this in Settings → Lightning → Liquidity.
+          </Alert>
+          <JitQuoteView quote={plan.quote} loading={false} />
+          <UnverifiedBackupWarning what={`A just-in-time channel puts the received ${unitWord()} in a new channel on this node.`} />
+        </>
+      )}
+      {plan?.plan === "refused" && (
+        <Alert tone="warn" title="This node cannot receive this amount now">
+          {plan.reason}
+        </Alert>
       )}
       {error && <Alert tone="danger" title="Could not create the invoice">{error}</Alert>}
       <Button
         size="lg"
         className="w-full"
-        disabled={jit && !!quoted && !quoted.cheapest}
+        disabled={plan?.plan === "refused"}
         onClick={async () => {
           setError(null);
-          if (jit && !f.amount) {
-            setError("Just-in-time invoices need an amount.");
-            return;
-          }
           try {
-            // Never more than the fee shown: the quote caps what the LSP may take.
-            const cap = jit && quoted?.cheapest?.fee_msat != null ? quoted.cheapest.fee_msat : undefined;
+            // Never more than the fee shown: the invoice caps what the LSP may take.
+            const cap = plan?.plan === "jit" && plan.fee_msat != null ? plan.fee_msat : undefined;
             setTx(
               await api.post<Tx>("/api/invoices", {
                 amount_msat: f.amount ? f.amount * 1000 : undefined,
                 description: f.description,
-                jit,
                 app_id: appIdOf(account),
                 ...(cap != null ? { max_lsp_fee_msat: cap } : {}),
               }),

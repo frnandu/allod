@@ -604,6 +604,12 @@ export interface LiquiditySettings {
   lsps: string[];
   /** Accept their channels before they confirm. */
   trust_0conf: boolean;
+  /** Invoices open a channel on their own when the node's channels cannot take them
+   * (absent from an older Allod). */
+  auto?: boolean;
+  /** What such a channel may cost at most: parts per million of the payment, and msat. */
+  auto_max_fee_ppm?: number;
+  auto_max_fee_msat?: number;
   sources: LiquiditySource[];
   /** When the Lightning node was last handed a change (unix seconds); it restarts after it. */
   saved_at?: number | null;
@@ -628,6 +634,11 @@ export interface LiquidityRequest {
   trust_0conf: boolean;
   /** Left-out token: keep the saved one. */
   custom: { name: string; lsp: string; token?: string }[];
+  /** Invoices open a channel on their own when the node's channels cannot take them. */
+  auto?: boolean;
+  /** What such a channel may cost at most: parts per million of the payment, and msat. */
+  auto_max_fee_ppm?: number;
+  auto_max_fee_msat?: number;
 }
 
 /** One LSP's answer for a just-in-time channel quote. */
@@ -661,6 +672,22 @@ export interface JitQuote {
    * channel fees leave no room for the payment. */
   min_amount_msat?: number;
 }
+
+/** `GET /api/invoices/receive-plan`: how an invoice for this amount would be received,
+ * decided as creating it decides. */
+export type ReceivePlan =
+  | { plan: "channels"; amount_msat: number; inbound_msat: number }
+  | {
+      plan: "jit";
+      amount_msat: number;
+      inbound_msat: number;
+      fee_msat?: number | null;
+      receive_msat?: number | null;
+      lsp?: string | null;
+      valid_until?: number | null;
+      quote: JitQuote;
+    }
+  | { plan: "refused"; amount_msat: number; reason: string };
 
 export const liquidity = {
   set: (body: LiquidityRequest) => api.put<LiquiditySettings>(LIQUIDITY_SETTINGS, body),

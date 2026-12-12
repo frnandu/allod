@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use allod_core::wallet::Tx;
-use allod_core::wallet::{InvoiceRequest, PayRequest};
+use allod_core::wallet::{InvoiceRequest, JitMode, PayRequest};
 use allod_core::{App, Wallet};
 use allod_ln::LightningBackend;
 use serde_json::{json, Map, Value};
@@ -255,6 +255,9 @@ pub async fn make_invoice(app: &App, wallet: &Wallet, params: &Value) -> Handler
     let expiry = opt_u64(params, "expiry")?
         .map(|e| u32::try_from(e).map_err(|_| bad("expiry is too large")))
         .transpose()?;
+    // Left out: a just-in-time channel when the node's channels cannot take the amount;
+    // `false` opts out, `true` always asks for one.
+    let jit = JitMode::from_flag(opt_bool(params, "jit")?);
     // A Lightning address service's connection for an account: the invoice is the
     // account's (balance, history), and the connection sees it through `via_app_id`.
     let (owner, via) = match app.credit_account() {
@@ -270,6 +273,7 @@ pub async fn make_invoice(app: &App, wallet: &Wallet, params: &Value) -> Handler
             description_hash,
             expiry_secs: expiry,
             metadata: metadata(params)?,
+            jit,
             ..Default::default()
         })
         .await
@@ -685,10 +689,11 @@ pub async fn receive(app: &App, wallet: &Wallet, params: &Value) -> HandlerResul
         return Err(bad("amount must be greater than 0"));
     }
     let description = opt_str(params, "description")?.unwrap_or_default().to_string();
-    let jit = opt_bool(params, "jit")?.unwrap_or(false);
+    // Left out: a just-in-time channel when the node's channels cannot take the amount.
+    let jit = JitMode::from_flag(opt_bool(params, "jit")?);
     let max_lsp_fee_msat = opt_u64(params, "max_lsp_fee_msat")?;
-    if !jit && max_lsp_fee_msat.is_some() {
-        return Err(bad("max_lsp_fee_msat requires jit"));
+    if jit == JitMode::Never && max_lsp_fee_msat.is_some() {
+        return Err(bad("max_lsp_fee_msat cannot be used with jit: false"));
     }
     let (uri, tx) = wallet
         .receive(InvoiceRequest {

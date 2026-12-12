@@ -129,6 +129,9 @@ pub enum LnPaymentKind {
         offer_id: String,
         payer_note: Option<String>,
         quantity: Option<u64>,
+        /// What an LSP withheld from a received payment for opening a just-in-time
+        /// channel; `amount_msat` is what arrived after it.
+        lsp_fee_msat: Option<u64>,
     },
     Bolt12Refund {
         payment_hash: Option<String>,
@@ -209,6 +212,13 @@ pub struct DecodedOffer {
     pub absolute_expiry: Option<u64>,
     pub chains: Vec<String>,
     pub is_expired: bool,
+    /// How many blinded paths lead to the recipient (none: its node id is public).
+    #[serde(default)]
+    pub paths: usize,
+    /// The introduction nodes of the paths that name theirs by node id (a path that names
+    /// it by short channel id is left out).
+    #[serde(default)]
+    pub intro_nodes: Vec<String>,
 }
 
 /// A created BOLT11 invoice.

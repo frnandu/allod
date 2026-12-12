@@ -16,8 +16,10 @@
 #   postgres  PostgreSQL for Allod and ldk-server
 #
 # ALLOD_CHAIN is the default chain source. Allod's Settings -> Bitcoin -> Chain source
-# switches ldk-server to another Bitcoin Core node or an external Electrum/Esplora server
-# (Alby, mempool.space, Blockstream or your own); this stack runs no Electrum server.
+# switches ldk-server to another Bitcoin Core node or an external Esplora server (Alby,
+# mempool.space, Blockstream or your own); this stack runs no Esplora server. ldk-node has no
+# Electrum client any more: an electrum stack moves to Esplora (LDK_ELECTRUM_URL is read only
+# to find the same provider's Esplora server).
 
 name: allod
 

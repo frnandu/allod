@@ -200,11 +200,21 @@ pub async fn set_liquidity(
         .ok_or_else(|| ApiError::conflict("this setting is not available on this installation"))?;
     let (enabled, lsps, trust_0conf, custom) =
         (req.enabled, req.lsps.clone(), req.trust_0conf, req.custom.len());
+    let (auto, auto_max_fee_ppm, auto_max_fee_msat) =
+        (req.auto, req.auto_max_fee_ppm, req.auto_max_fee_msat);
     let mut v = svc.set_lsps2(req).await?;
     audit(
         &state,
         "lightning_lsps2_changed",
-        json!({ "enabled": enabled, "lsps": lsps, "trust_0conf": trust_0conf, "custom": custom }),
+        json!({
+            "enabled": enabled,
+            "lsps": lsps,
+            "trust_0conf": trust_0conf,
+            "custom": custom,
+            "auto": auto,
+            "auto_max_fee_ppm": auto_max_fee_ppm,
+            "auto_max_fee_msat": auto_max_fee_msat,
+        }),
         unix_now(),
     )
     .await;
@@ -226,13 +236,54 @@ pub async fn jit_quote(
     _auth: Auth,
     Query(q): Query<JitQuoteQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let Some(svc) = state.domains.as_ref() else {
-        return Ok(Json(json!({ "amount_msat": q.amount_msat, "cheapest": null, "lsps": [] })));
-    };
     if q.amount_msat == 0 {
         return Err(ApiError::bad_request("amount_msat must be greater than 0"));
     }
-    let mut v = svc.lsps2_quote(q.amount_msat).await?;
+    Ok(Json(named_quote(&state, q.amount_msat).await?))
+}
+
+/// `GET /api/invoices/receive-plan?amount_msat=N`: how an invoice for this amount would be
+/// received, decided as `POST /api/invoices` will decide it (SPEC §7.4). `plan`: `channels`
+/// (the node's own), `jit` (a just-in-time channel; `fee_msat`, `receive_msat`, `lsp` and the
+/// LSPs' `quote`) or `refused` (a channel is needed and cannot be had; `reason`).
+pub async fn receive_plan(
+    State(state): State<AppState>,
+    _auth: Auth,
+    Query(q): Query<JitQuoteQuery>,
+) -> Result<Json<Value>, ApiError> {
+    use allod_core::wallet::{JitMode, ReceivePlan, WalletError};
+    if q.amount_msat == 0 {
+        return Err(ApiError::bad_request("amount_msat must be greater than 0"));
+    }
+    let wallet = crate::routes::wallet::wallet(&state)?;
+    let amount = q.amount_msat;
+    Ok(Json(match wallet.plan_receive(Some(amount), JitMode::Auto, None).await {
+        Ok(ReceivePlan::Channels { inbound_msat }) => {
+            json!({ "plan": "channels", "amount_msat": amount, "inbound_msat": inbound_msat })
+        }
+        Ok(ReceivePlan::Jit { inbound_msat, fee_msat, lsp, valid_until, .. }) => json!({
+            "plan": "jit",
+            "amount_msat": amount,
+            "inbound_msat": inbound_msat,
+            "fee_msat": fee_msat,
+            "receive_msat": fee_msat.map(|f| amount.saturating_sub(f)),
+            "lsp": lsp,
+            "valid_until": valid_until,
+            "quote": named_quote(&state, amount).await?,
+        }),
+        Err(WalletError::InsufficientInbound(reason)) => {
+            json!({ "plan": "refused", "amount_msat": amount, "reason": reason })
+        }
+        Err(e) => return Err(e.into()),
+    }))
+}
+
+/// The LSPs' quote for `amount_msat`, each LSP named as on the Liquidity page.
+async fn named_quote(state: &AppState, amount_msat: u64) -> Result<Value, ApiError> {
+    let Some(svc) = state.domains.as_ref() else {
+        return Ok(json!({ "amount_msat": amount_msat, "cheapest": null, "lsps": [] }));
+    };
+    let mut v = svc.lsps2_quote(amount_msat).await?;
     // The default LSP goes by the alias it announced, as on the Liquidity page.
     if let Ok(backend) = state.ldk.backend().await {
         let ids: Vec<String> = v["lsps"]
@@ -262,7 +313,7 @@ pub async fn jit_quote(
             named(&mut v["cheapest"]);
         }
     }
-    Ok(Json(v))
+    Ok(v)
 }
 
 #[cfg(test)]

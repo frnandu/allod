@@ -53,7 +53,7 @@ docker compose ls --all
 
 Needed:
 
-| | Own Bitcoin node (`bundled`, the default) | Electrum or Esplora server |
+| | Own Bitcoin node (`bundled`, the default) | Esplora server |
 |---|---|---|
 | System | Debian 12+ or Ubuntu 22.04+, amd64 or arm64 | same |
 | Memory | 4 GB RAM | 1 GB RAM |
@@ -82,11 +82,10 @@ in a settings file.
    - `external-bitcoind`: a Bitcoin Core node they already run. Needs
      `BITCOIND_RPC_ADDRESS` (host:port the containers can reach, not `127.0.0.1`),
      `BITCOIND_RPC_USER` and `BITCOIND_RPC_PASS`.
-   - `electrum`: `LDK_ELECTRUM_URL`, e.g. `ssl://electrum.getalbypro.com:50002` on mainnet.
    - `esplora`: `LDK_ESPLORA_URL`, e.g. `https://electrs.getalbypro.com` on mainnet,
      `https://mempool.space/signet/api` on signet.
-   Electrum and Esplora need far less disk and memory, and tell that server which
-   addresses are theirs.
+   Esplora needs far less disk and memory, and tells that server which addresses are
+   theirs. Electrum servers are no longer supported by the Lightning node.
 3. **A domain for HTTPS** (optional). With a domain whose DNS A/AAAA record points at this
    machine, Caddy serves the wallet with a Let's Encrypt certificate. Without one, the
    wallet is reachable only through an SSH tunnel or Tor, never as plain HTTP on the

@@ -52,9 +52,10 @@ lsps2_ignore() {
   log "ignoring $1: $2"
 }
 lsps2_resolve() {
-  local request=$1 lsp token trust enabled n i
+  local request=$1 lsp token trust enabled n i max_fee
   LSPS2_LSPS=() LSPS2_TOKENS=()
   LSPS2_TRUST_0CONF=${LDK_LSPS2_LSP_TRUST_0CONF:-false}
+  LSPS2_MAX_FEE_MSAT=${LDK_LSPS2_MAX_FEE_MSAT:-10000000}
   LSPS2_REQUEST_STATUS=none LSPS2_REQUEST_ERROR=""
   if lsps2_stack && [ "${#STACK_LSPS[@]}" -gt 0 ]; then
     LSPS2_LSPS=("${STACK_LSPS[@]}") LSPS2_TOKENS=("${STACK_TOKENS[@]}")
@@ -81,6 +82,12 @@ lsps2_resolve() {
       ;;
   esac
   trust=$(jq -r '.trust_0conf // false | tostring' "$request" 2>/dev/null || true)
+  # The most an LSP may take for opening a channel (all of them, BOLT11 and BOLT12).
+  max_fee=$(jq -r '.max_fee_msat // empty | tostring' "$request" 2>/dev/null || true)
+  if [ -n "$max_fee" ] && ! [[ "$max_fee" =~ ^[0-9]+$ ]]; then
+    lsps2_ignore "$request" "max_fee_msat must be a whole number of msat"
+    return 0
+  fi
   n=$(jq -r '.lsps | if type == "array" then length else 0 end' "$request" 2>/dev/null || echo 0)
   if ! [[ "$trust" =~ ^(true|false)$ ]] || ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -eq 0 ]; then
     lsps2_ignore "$request" "needs lsps and trust_0conf true or false"
@@ -98,6 +105,7 @@ lsps2_resolve() {
     lsps+=("$lsp") tokens+=("$token")
   done
   LSPS2_LSPS=("${lsps[@]}") LSPS2_TOKENS=("${tokens[@]}") LSPS2_TRUST_0CONF=$trust
+  if [ -n "$max_fee" ]; then LSPS2_MAX_FEE_MSAT=$max_fee; fi
   LSPS2_REQUEST_STATUS=applied
   log "LSPS2 LSPs from Allod settings: ${#LSPS2_LSPS[@]}"
 }

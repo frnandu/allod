@@ -108,9 +108,34 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   `{handoff}/lsps2.json`, ldk-server's entrypoint applies it (`ldk-lsps2.sh`), restarts on
   change (the page asks first) and reports what it runs with in `lsps2.active.json`
   (`{lsps, trust_0conf, started_at, request}`), which also drives the `jit_receive`
-  capability. Receive shows the cheapest LSP's fee before a JIT invoice
-  (`GET /api/invoices/jit-quote`): Allod asks each LSP's `lsps2.get_info` itself over its
-  own BOLT 8 connection (`allod-core/src/lsps0.rs`) and caps the invoice at that fee. JIT
+  capability. There is no JIT switch on Receive: every BOLT11 invoice with an amount
+  (Receive, NWC `make_invoice`/`receive`, LNURL callbacks of own addresses) checks the
+  usable channels' inbound (`Wallet::plan_receive`, `allod-core/src/wallet/jit.rs`) and,
+  when it is short of the amount plus 1% (≥1,000 sats), goes through the cheapest LSP on
+  its own, capped at the quoted fee. Allod asks each LSP's `lsps2.get_info` itself over its
+  own BOLT 8 connection (`allod-core/src/lsps0.rs`; `GET /api/invoices/jit-quote`, and
+  `GET /api/invoices/receive-plan` for what an invoice would do). The same page sets
+  `auto` (default on) and the fee limit, `auto_max_fee_ppm` (5%, Allod's check only) and
+  `auto_max_fee_msat` (10,000 sats), kept in `lightning.lsps2`. The cap in msat is also
+  ldk-node's one global LSP fee limit (`max_fee_msat` in `lsps2.json` →
+  `lsps2_max_total_lsp_fee_limit_msat`), so changing it restarts ldk-server; ldk-node
+  takes no cap per invoice. A needed channel that cannot be had (below the minimum, no LSP
+  offer, fee above the limit or the caller's `max_lsp_fee_msat`, checked against the
+  quote) refuses the invoice (`INSUFFICIENT_INBOUND_LIQUIDITY`, NWC `OTHER`) rather than
+  hand out one that fails at the payer. Callers pass `jit: false` to opt out, `true` to
+  always ask for a channel. BOLT12 offers open a channel on their own (ldk-node decides,
+  under the global cap); the LSP fee of such a payment comes as
+  `counterparty_skimmed_fee_msat` and is booked like a BOLT11 JIT fee. A node without
+  announced channels is reached only through the peer its offers name as introduction
+  node (fixed when the offer is made): the wallet reconnects to the LSPs in use every 30 s
+  (`Wallet::keep_lsps_connected`; ldk-node only reconnects to peers it has a channel
+  with), domain sync retires a BIP-353 name's offer whose introduction nodes are neither
+  LSPs in use nor channel peers (`retire_unreachable_offers`) so the name gets a new one,
+  and `receive` hands out the invoice alone when no offer can be made. The reply to the
+  payer goes straight to the payer's reply-path node, which ldk-node dials with its
+  address from the graph. That needs ldk-node
+  past lightningdevkit/ldk-node#999: the ldk-server pin is the `frnandu/ldk-server` fork
+  (lightningdevkit/ldk-server#337) until it is merged. JIT
   payments need at least 5,000 sats: below that the LSP's reserve (≥1,000 sats), anchors
   and fees leave no room in a channel sized to the payment, and it never arrives.
 - **Accounts**: isolated sub-wallets (Alby Hub style) on one double-entry ledger, each with its
@@ -319,7 +344,7 @@ Settings that matter most in a deployment:
 | Setting | Meaning |
 |---|---|
 | `ALLOD_NETWORK` | `bitcoin` (default), `signet`, `testnet4`, `regtest`; startup fails if ldk-server disagrees |
-| `ALLOD_CHAIN` | how the stack reaches the chain: `bundled`, `bundled-rest`, `external-bitcoind`, `electrum`, `esplora`; switchable at runtime in Settings → Bitcoin |
+| `ALLOD_CHAIN` | how the stack reaches the chain: `bundled`, `bundled-rest`, `external-bitcoind`, `esplora` (`electrum` moves to Esplora: the provider's server, else `LDK_ESPLORA_URL`; `ldk-electrum.sh`); switchable at runtime in Settings → Bitcoin |
 | `COMPOSE_PROFILES` | `bundled` (bitcoind in the stack) plus optional `https`, `tor`, `backup`, `postgres` |
 | `ALLOD_HTTP_BIND` | UI bind address (`127.0.0.1:8029`); keep loopback and front it with HTTPS/Tor |
 | `ALLOD_PUBLIC_URL`, `ALLOD_DOMAIN`, `ACME_EMAIL` | public HTTPS URL used in links and the `https` profile's certificate |

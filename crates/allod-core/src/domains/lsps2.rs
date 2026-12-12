@@ -10,6 +10,13 @@
 //! `lsps2.active.json` (never the tokens). Until the owner saves a choice the stack's own
 //! LSP applies (`ALLOD_LSPS2_LSP`, which mirrors `LDK_LSPS2_LSP`). Tokens live in the
 //! secret store, never in the database.
+//!
+//! The same page sets whether invoices open a channel on their own when the node's channels
+//! cannot take a payment (`auto`, on by default), and what such a channel may cost at most:
+//! a share of the payment and an absolute cap. Allod checks both before it makes an invoice
+//! (`wallet::jit`); the cap also goes to ldk-server (`max_fee_msat` in `lsps2.json`), which
+//! applies it to every just-in-time channel, BOLT12 offers included, so changing it restarts
+//! ldk-server. Turning `auto` off or changing the share does not.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -29,6 +36,22 @@ pub const REQUEST_FILE: &str = "lsps2.json";
 pub const ACTIVE_FILE: &str = "lsps2.active.json";
 
 const MAX_CUSTOM: usize = 10;
+/// Automatic channels may cost at most 5% of the payment…
+pub const DEFAULT_AUTO_MAX_FEE_PPM: u64 = 50_000;
+/// …and at most 10,000 sats.
+pub const DEFAULT_AUTO_MAX_FEE_MSAT: u64 = 10_000_000;
+/// How long the wallet waits for the LSPs' fee menus before refusing an automatic channel.
+const AUTO_QUOTE_TIMEOUT: Duration = Duration::from_secs(12);
+
+fn default_true() -> bool {
+    true
+}
+fn default_auto_ppm() -> u64 {
+    DEFAULT_AUTO_MAX_FEE_PPM
+}
+fn default_auto_msat() -> u64 {
+    DEFAULT_AUTO_MAX_FEE_MSAT
+}
 const MAX_NAME: usize = 64;
 const MAX_TOKEN: usize = 1024;
 
@@ -41,7 +64,7 @@ pub struct CustomLsp {
 }
 
 /// The saved choice.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lsps2Choice {
     pub enabled: bool,
     /// The LSPs asked for offers (`pubkey@host:port`), each one of the sources.
@@ -58,6 +81,15 @@ pub struct Lsps2Choice {
     /// When ldk-server was last handed a change (unix seconds): it restarts after this.
     #[serde(default)]
     pub saved_at: Option<i64>,
+    /// Invoices open a channel on their own when the node's channels cannot take them.
+    #[serde(default = "default_true")]
+    pub auto: bool,
+    /// What such a channel may cost at most: parts per million of the payment…
+    #[serde(default = "default_auto_ppm")]
+    pub auto_max_fee_ppm: u64,
+    /// …and msat.
+    #[serde(default = "default_auto_msat")]
+    pub auto_max_fee_msat: u64,
 }
 
 /// One custom LSP in a save request. `token`: left out keeps the saved one, empty
@@ -71,7 +103,7 @@ pub struct CustomLspRequest {
     pub token: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Lsps2Request {
     pub enabled: bool,
     #[serde(default)]
@@ -80,6 +112,13 @@ pub struct Lsps2Request {
     pub trust_0conf: bool,
     #[serde(default)]
     pub custom: Vec<CustomLspRequest>,
+    /// Left out: keep the saved value.
+    #[serde(default)]
+    pub auto: Option<bool>,
+    #[serde(default)]
+    pub auto_max_fee_ppm: Option<u64>,
+    #[serde(default)]
+    pub auto_max_fee_msat: Option<u64>,
 }
 
 /// What ldk-server reports it started with.
@@ -203,6 +242,9 @@ impl DomainService {
             custom: Vec::new(),
             lsp: None,
             saved_at: None,
+            auto: true,
+            auto_max_fee_ppm: DEFAULT_AUTO_MAX_FEE_PPM,
+            auto_max_fee_msat: DEFAULT_AUTO_MAX_FEE_MSAT,
         })
     }
 
@@ -232,6 +274,9 @@ impl DomainService {
             "enabled": choice.enabled,
             "lsps": choice.lsps,
             "trust_0conf": choice.trust_0conf,
+            "auto": choice.auto,
+            "auto_max_fee_ppm": choice.auto_max_fee_ppm,
+            "auto_max_fee_msat": choice.auto_max_fee_msat,
             // When ldk-server was last handed a change; `active.started_at` after it means
             // it has restarted since.
             "saved_at": choice.saved_at,
@@ -306,6 +351,9 @@ impl DomainService {
         if req.enabled && lsps.is_empty() {
             return Err(bad("pick at least one LSP"));
         }
+        if req.auto_max_fee_ppm.is_some_and(|p| p > 1_000_000) {
+            return Err(bad("the fee limit is at most 100% of the payment"));
+        }
 
         // Tokens first: a choice must never point at a token that is not there yet.
         let previous = self.lsps2_choice().await?;
@@ -327,6 +375,9 @@ impl DomainService {
             custom,
             lsp: None,
             saved_at: previous.saved_at,
+            auto: req.auto.unwrap_or(previous.auto),
+            auto_max_fee_ppm: req.auto_max_fee_ppm.unwrap_or(previous.auto_max_fee_ppm),
+            auto_max_fee_msat: req.auto_max_fee_msat.unwrap_or(previous.auto_max_fee_msat),
         };
 
         let request = if choice.enabled {
@@ -345,7 +396,14 @@ impl DomainService {
                 }
                 entries.push(e);
             }
-            json!({ "enabled": true, "trust_0conf": choice.trust_0conf, "lsps": entries })
+            // ldk-node caps what an LSP may take for any just-in-time channel (BOLT11 and
+            // BOLT12 alike) with one limit; the share of the payment stays Allod's check.
+            json!({
+                "enabled": true,
+                "trust_0conf": choice.trust_0conf,
+                "lsps": entries,
+                "max_fee_msat": choice.auto_max_fee_msat,
+            })
         } else {
             json!({ "enabled": false })
         };
@@ -402,7 +460,8 @@ impl FeeOffer {
     }
 
     /// The opening fee for a payment, as ldk-node computes it (lightning-liquidity
-    /// `compute_opening_fee`); `None` outside the offer's payment sizes.
+    /// `compute_opening_fee`); `None` outside the offer's payment sizes, below Allod's
+    /// smallest JIT payment, or when the fee would take all of it.
     pub fn fee_for(&self, amount_msat: u64) -> Option<u64> {
         if amount_msat < self.min_payment_size_msat || amount_msat > self.max_payment_size_msat {
             return None;
@@ -411,9 +470,27 @@ impl FeeOffer {
             .checked_mul(self.proportional)
             .map(|f| f.div_ceil(1_000_000))
             .map(|f| f.max(self.min_fee_msat))?;
-        // The LSP takes its fee out of the payment, and what is left must be big enough
-        // for a channel that can carry it (the node's reserve, anchors, fees).
-        (amount_msat.saturating_sub(fee) >= crate::wallet::JIT_MIN_RECEIVE_MSAT).then_some(fee)
+        // The payment itself must fill a channel that can carry it (the LSP's reserve,
+        // anchors and commitment fee come out of a channel sized to the payment). The fee
+        // only makes what the LSP forwards smaller, so it does not raise that floor; the
+        // LSP's own `min_payment_size_msat` says what its channels can carry.
+        (amount_msat >= crate::wallet::JIT_MIN_RECEIVE_MSAT && fee < amount_msat).then_some(fee)
+    }
+
+    /// The smallest payment this offer takes (`fee_for` is `Some`), if any: within its
+    /// payment sizes, at least Allod's smallest JIT payment, and more than the fee.
+    pub fn min_amount_msat(&self) -> Option<u64> {
+        if self.proportional >= 1_000_000 {
+            return None;
+        }
+        let start = self
+            .min_payment_size_msat
+            .max(crate::wallet::JIT_MIN_RECEIVE_MSAT)
+            .max(self.min_fee_msat.checked_add(1)?);
+        // Rounding of the proportional fee: a few msat at most.
+        (start..start.saturating_add(1_000))
+            .take_while(|a| *a <= self.max_payment_size_msat)
+            .find(|a| self.fee_for(*a).is_some())
     }
 }
 
@@ -445,7 +522,7 @@ async fn ask_offers(lsp: &str, token: Option<String>) -> Result<Vec<FeeOffer>, S
 impl DomainService {
     /// The LSPs ldk-server asks for a just-in-time channel: what it reports it runs with,
     /// else the saved choice.
-    async fn lsps2_in_use(&self) -> Result<Vec<String>, DomainError> {
+    pub async fn lsps2_in_use(&self) -> Result<Vec<String>, DomainError> {
         if let Some(a) = self.lsps2_active() {
             return Ok(a.lsps);
         }
@@ -536,6 +613,9 @@ impl DomainService {
                         json!(usable.iter().map(|o| o.min_payment_size_msat).min());
                     entry["max_payment_msat"] =
                         json!(usable.iter().map(|o| o.max_payment_size_msat).max());
+                    // The smallest payment it takes.
+                    entry["min_amount_msat"] =
+                        json!(usable.iter().filter_map(|o| o.min_amount_msat()).min());
                     let best = usable
                         .iter()
                         .filter_map(|o| o.fee_for(amount_msat).map(|f| (f, *o)))
@@ -561,6 +641,81 @@ impl DomainService {
             "lsps": out,
             "min_amount_msat": crate::wallet::JIT_MIN_RECEIVE_MSAT,
         }))
+    }
+}
+
+impl DomainService {
+    /// The policy for automatic channels: `None` when they are off or no LSP is in use.
+    pub async fn jit_policy(&self) -> Option<crate::wallet::JitPolicy> {
+        let choice = self.lsps2_choice().await.ok()?;
+        if !choice.auto || self.lsps2_in_use().await.ok()?.is_empty() {
+            return None;
+        }
+        Some(crate::wallet::JitPolicy {
+            max_fee_ppm: choice.auto_max_fee_ppm,
+            max_fee_msat: choice.auto_max_fee_msat,
+        })
+    }
+
+    /// The cheapest LSP offer for a payment of `amount_msat`, or why there is none.
+    pub async fn jit_offer(&self, amount_msat: u64) -> Result<crate::wallet::JitOffer, String> {
+        let quote = tokio::time::timeout(AUTO_QUOTE_TIMEOUT, self.lsps2_quote(amount_msat))
+            .await
+            .map_err(|_| "the LSPs did not answer in time".to_string())?
+            .map_err(|e| e.to_string())?;
+        let c = &quote["cheapest"];
+        if let (Some(fee), Some(until)) = (c["fee_msat"].as_u64(), c["valid_until"].as_i64()) {
+            return Ok(crate::wallet::JitOffer {
+                fee_msat: fee,
+                valid_until: until,
+                lsp: c["name"].as_str().unwrap_or("the LSP").to_string(),
+            });
+        }
+        let reasons: Vec<String> = quote["lsps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| {
+                let name = l["name"].as_str().unwrap_or("LSP");
+                let sats = |k: &str| l[k].as_u64().map(crate::wallet::jit::sats);
+                match (l["error"].as_str(), sats("min_amount_msat"), sats("max_payment_msat")) {
+                    (Some(e), _, _) => format!("{name}: {e}"),
+                    (None, Some(min), _) if l["min_amount_msat"].as_u64() > Some(amount_msat) => {
+                        format!("{name}: from {min}")
+                    }
+                    (None, _, Some(max)) if l["max_payment_msat"].as_u64() < Some(amount_msat) => {
+                        format!("{name}: at most {max}")
+                    }
+                    _ => format!("{name}: no offer for this amount now"),
+                }
+            })
+            .collect();
+        Err(if reasons.is_empty() { "no LSP is in use".into() } else { reasons.join("; ") })
+    }
+}
+
+impl crate::wallet::JitAdvisor for DomainService {
+    fn policy(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Option<crate::wallet::JitPolicy>> + Send + '_>,
+    > {
+        Box::pin(self.jit_policy())
+    }
+
+    fn offer(
+        &self,
+        amount_msat: u64,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<crate::wallet::JitOffer, String>> + Send + '_>,
+    > {
+        Box::pin(self.jit_offer(amount_msat))
+    }
+
+    fn lsps(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + '_>> {
+        Box::pin(async { self.lsps2_in_use().await.unwrap_or_default() })
     }
 }
 
@@ -593,12 +748,29 @@ mod tests {
             "max_payment_size_msat": "100000000000", "promise": "x"}))
         .unwrap();
         assert_eq!((free.fee_for(21_000_000), free.min_lifetime), (Some(0), 100));
-        // What is left must be enough for a channel that carries it: 5,000 sats.
+        // The payment must fill a channel that carries it: 5,000 sats, whatever the fee
+        // (a 1-sat fee does not make 5,000 sats too small).
         assert_eq!(free.fee_for(2_000_000), None);
         assert_eq!(free.fee_for(5_000_000), Some(0));
-        assert_eq!(o.fee_for(7_000_000), None);
-        assert_eq!(o.fee_for(7_500_000), Some(2_500_000));
+        let one_sat = FeeOffer { min_fee_msat: 1_000, proportional: 0, ..free.clone() };
+        assert_eq!(one_sat.fee_for(5_000_000), Some(1_000));
+        assert_eq!(o.fee_for(5_000_000), Some(2_500_000));
+        // A fee that takes everything leaves no payment.
+        let all = FeeOffer { min_fee_msat: 6_000_000, ..free.clone() };
+        assert_eq!(all.fee_for(6_000_000), None);
+        assert_eq!(all.fee_for(6_000_001), Some(6_000_000));
         assert_eq!(free.valid_until, 1_795_733_370);
+        // The smallest payment each takes: 5,000 sats, or the LSP's own minimum, or more
+        // than its fee.
+        assert_eq!(o.min_amount_msat(), Some(5_000_000));
+        assert_eq!(one_sat.min_amount_msat(), Some(5_000_000));
+        assert_eq!(all.min_amount_msat(), Some(6_000_001));
+        let big = FeeOffer { min_payment_size_msat: 20_000_000, ..o.clone() };
+        assert_eq!(big.min_amount_msat(), Some(20_000_000));
+        // Nothing fits: too small a ceiling, or a fee of 100%.
+        let tiny = FeeOffer { max_payment_size_msat: 4_000_000, ..o.clone() };
+        assert_eq!(tiny.min_amount_msat(), None);
+        assert_eq!(FeeOffer { proportional: 1_000_000, ..o }.min_amount_msat(), None);
     }
 
     #[test]

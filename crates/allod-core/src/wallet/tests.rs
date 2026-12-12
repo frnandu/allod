@@ -1418,7 +1418,7 @@ async fn jit_channel_invoice_needs_lsp_and_amount_then_settles() {
     let err = t
         .wallet
         .create_invoice(InvoiceRequest {
-            jit: true,
+            jit: JitMode::Always,
             amount_msat: Some(5_000_000),
             ..Default::default()
         })
@@ -1429,7 +1429,7 @@ async fn jit_channel_invoice_needs_lsp_and_amount_then_settles() {
     t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
     let err = t
         .wallet
-        .create_invoice(InvoiceRequest { jit: true, ..Default::default() })
+        .create_invoice(InvoiceRequest { jit: JitMode::Always, ..Default::default() })
         .await
         .unwrap_err();
     assert!(err.to_string().contains("amount"), "{err}");
@@ -1437,7 +1437,7 @@ async fn jit_channel_invoice_needs_lsp_and_amount_then_settles() {
     let err = t
         .wallet
         .create_invoice(InvoiceRequest {
-            jit: true,
+            jit: JitMode::Always,
             amount_msat: Some(2_000_000),
             ..Default::default()
         })
@@ -1450,18 +1450,15 @@ async fn jit_channel_invoice_needs_lsp_and_amount_then_settles() {
         .create_invoice(InvoiceRequest {
             app_id: None,
             amount_msat: Some(5_000_000),
-            jit: true,
-            max_lsp_fee_msat: Some(2_000),
+            jit: JitMode::Always,
             ..Default::default()
         })
         .await
         .unwrap();
     assert_eq!(tx.state, "PENDING");
     assert_eq!(tx.amount_msat, 5_000_000);
-    // The node was asked for a JIT invoice with the fee cap.
-    let jits = t.node.jit_invoices();
-    assert_eq!(jits.len(), 1);
-    assert_eq!(jits[0], (tx.payment_hash.clone().unwrap(), Some(2_000)));
+    // The node was asked for a JIT invoice.
+    assert_eq!(t.node.jit_invoices(), vec![tx.payment_hash.clone().unwrap()]);
     // The payment arrives over the just-in-time channel like any other.
     t.node.pay_invoice(tx.payment_hash.as_deref().unwrap(), 5_000_000);
     for _ in 0..100 {
@@ -1486,8 +1483,7 @@ async fn jit_opening_fee_credits_receiving_account_only_net_amount() {
         .create_invoice(InvoiceRequest {
             app_id: Some(account),
             amount_msat: Some(5_000_000),
-            jit: true,
-            max_lsp_fee_msat: Some(1_000_000),
+            jit: JitMode::Always,
             ..Default::default()
         })
         .await
@@ -1531,7 +1527,7 @@ async fn jit_invoice_expiry_is_capped_to_the_lsp_offer() {
     let inv = |expiry_secs| InvoiceRequest {
         amount_msat: Some(5_000_000),
         expiry_secs,
-        jit: true,
+        jit: JitMode::Always,
         ..Default::default()
     };
     // The default (24 h) is too long for a JIT invoice.
@@ -1563,7 +1559,7 @@ async fn jit_channel_open_failure_is_recorded_on_the_invoice() {
         .wallet
         .create_invoice(InvoiceRequest {
             amount_msat: Some(5_000_000),
-            jit: true,
+            jit: JitMode::Always,
             ..Default::default()
         })
         .await
@@ -1606,24 +1602,330 @@ async fn jit_channel_open_failure_is_recorded_on_the_invoice() {
     assert_healthy(&t).await;
 }
 
-/// BIP-321 receive with `jit`: the invoice goes through the LSP, the offer stays normal.
+/// BIP-321 receive with `jit` and a fee cap: the cap is checked against the LSPs' offer
+/// (ldk-node takes none per invoice), the invoice goes through the LSP, and the offer
+/// stays next to it (ldk-node opens a channel for an offer payment on its own).
 #[tokio::test]
 async fn receive_bip321_can_ask_for_a_jit_invoice() {
     let t = setup().await;
     t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
-    let (uri, tx) = t
+    let req = |cap| InvoiceRequest {
+        amount_msat: Some(5_000_000),
+        jit: JitMode::Always,
+        max_lsp_fee_msat: Some(cap),
+        ..Default::default()
+    };
+    // Without the LSPs' fees the cap cannot be honoured: refused, not ignored.
+    let err = t.wallet.receive(req(1_000)).await.unwrap_err();
+    assert!(err.to_string().contains("max_lsp_fee_msat"), "{err}");
+
+    t.wallet.set_jit_advisor(advisor(Some(POLICY), Ok(800)));
+    let (uri, tx) = t.wallet.receive(req(1_000)).await.unwrap();
+    assert!(uri.contains("lightning=") && uri.contains("lno="), "{uri}");
+    let tx = tx.expect("with an amount receive returns an invoice");
+    assert!(tx.jit);
+    assert_eq!(t.node.jit_invoices(), vec![tx.payment_hash.clone().unwrap()]);
+    // Below the LSP's fee: refused.
+    let err = t.wallet.create_invoice(req(500)).await.unwrap_err();
+    assert!(
+        matches!(err, WalletError::BadRequest(_)) && err.to_string().contains("above"),
+        "{err}"
+    );
+}
+
+/// A stand-in for the Liquidity settings and the LSPs' offers.
+struct FakeAdvisor {
+    policy: Option<JitPolicy>,
+    offer: Result<JitOffer, String>,
+    asked: std::sync::Mutex<Vec<u64>>,
+}
+
+impl JitAdvisor for FakeAdvisor {
+    fn policy(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<JitPolicy>> + Send + '_>> {
+        let p = self.policy;
+        Box::pin(async move { p })
+    }
+    fn offer(
+        &self,
+        amount_msat: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<JitOffer, String>> + Send + '_>>
+    {
+        self.asked.lock().unwrap().push(amount_msat);
+        let o = self.offer.clone();
+        Box::pin(async move { o })
+    }
+}
+
+/// 5% of the payment, at most 10,000 sats: the defaults.
+const POLICY: JitPolicy = JitPolicy { max_fee_ppm: 50_000, max_fee_msat: 10_000_000 };
+
+fn advisor(policy: Option<JitPolicy>, fee_msat: Result<u64, &str>) -> Arc<FakeAdvisor> {
+    Arc::new(FakeAdvisor {
+        policy,
+        offer: fee_msat
+            .map(|fee_msat| JitOffer {
+                fee_msat,
+                valid_until: now() + 3_600,
+                lsp: "Test LSP".into(),
+            })
+            .map_err(str::to_string),
+        asked: Default::default(),
+    })
+}
+
+/// A usable channel that can receive `inbound_msat`.
+fn inbound_channel(t: &T, inbound_msat: u64) {
+    t.node.add_channel(allod_ln::types::Channel {
+        channel_id: format!("c{inbound_msat}"),
+        user_channel_id: format!("u{inbound_msat}"),
+        counterparty_node_id: format!("02{}", "11".repeat(32)),
+        short_channel_id: Some(1),
+        funding_txid: None,
+        capacity_sat: inbound_msat / 1_000 + 10_000,
+        outbound_capacity_msat: 0,
+        inbound_capacity_msat: inbound_msat,
+        is_outbound: false,
+        is_channel_ready: true,
+        is_usable: true,
+        is_announced: false,
+        confirmations: Some(6),
+        confirmations_required: Some(6),
+        fee_base_msat: None,
+        fee_ppm: None,
+        cltv_expiry_delta: Some(72),
+        force_close_spend_delay: None,
+        reserve_sat: 0,
+        counterparty_reserve_sat: 0,
+        counterparty_supports_splicing: false,
+    });
+}
+
+/// Automatic JIT (SPEC §7.4): an invoice the node's channels cannot take goes through an LSP
+/// on its own, capped at the quoted fee; one they can take stays on the channels.
+#[tokio::test]
+async fn invoices_open_a_channel_only_when_inbound_is_short() {
+    let t = setup().await;
+    t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
+    let a = advisor(Some(POLICY), Ok(2_500_000));
+    t.wallet.set_jit_advisor(a.clone());
+    inbound_channel(&t, 60_000_000);
+
+    // 50,000 sats fit in 60,000 sats of inbound (with the 1,000-sat margin): no LSP asked.
+    let tx = t
         .wallet
-        .receive(InvoiceRequest {
-            amount_msat: Some(5_000_000),
-            jit: true,
-            max_lsp_fee_msat: Some(1_000),
+        .create_invoice(InvoiceRequest { amount_msat: Some(50_000_000), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(!tx.jit);
+    assert!(a.asked.lock().unwrap().is_empty());
+    assert!(t.node.jit_invoices().is_empty());
+    // Within 1% (at least 1,000 sats) of what the channels can take: too tight.
+    let tx = t
+        .wallet
+        .create_invoice(InvoiceRequest {
+            amount_msat: Some(59_500_000),
+            expiry_secs: Some(86_400),
             ..Default::default()
         })
         .await
         .unwrap();
-    assert!(uri.contains("lightning=") && uri.contains("lno="));
-    let tx = tx.expect("with an amount receive returns an invoice");
-    assert_eq!(t.node.jit_invoices(), vec![(tx.payment_hash.clone().unwrap(), Some(1_000))]);
+    assert!(tx.jit);
+    assert_eq!(*a.asked.lock().unwrap(), vec![59_500_000]);
+    assert_eq!(t.node.jit_invoices(), vec![tx.payment_hash.clone().unwrap()]);
+    // A JIT invoice expires before the LSP's offer: an hour at most, minus the margin.
+    let lasts = tx.expires_at.unwrap() - tx.created_at;
+    assert!((3_000..=3_480).contains(&lasts), "{lasts}");
+
+    // BIP-321: the JIT invoice next to the offer (which opens a channel on its own).
+    let (uri, tx) = t
+        .wallet
+        .receive(InvoiceRequest { amount_msat: Some(100_000_000), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(uri.contains("lightning=") && uri.contains("lno="), "{uri}");
+    assert!(tx.unwrap().jit);
+    // Enough inbound: invoice and offer as before.
+    let (uri, _) = t
+        .wallet
+        .receive(InvoiceRequest { amount_msat: Some(10_000_000), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(uri.contains("lightning=") && uri.contains("lno="), "{uri}");
+    // Without an amount nothing sizes a channel: a plain invoice.
+    let tx = t.wallet.create_invoice(InvoiceRequest::default()).await.unwrap();
+    assert!(!tx.jit);
+}
+
+/// A channel that is needed but cannot be had refuses the invoice instead of handing out one
+/// that would fail at the payer.
+#[tokio::test]
+async fn invoices_are_refused_when_a_needed_channel_cannot_be_had() {
+    let t = setup().await;
+    t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
+    let inv = |amount_msat| InvoiceRequest { amount_msat: Some(amount_msat), ..Default::default() };
+
+    // The fee is above the limit: 2,500 sats is 12.5% of 20,000 sats (limit 5%).
+    t.wallet.set_jit_advisor(advisor(Some(POLICY), Ok(2_500_000)));
+    let err = t.wallet.create_invoice(inv(20_000_000)).await.unwrap_err();
+    assert!(matches!(err, WalletError::InsufficientInbound(_)), "{err}");
+    assert!(err.to_string().contains("2,500 sats") && err.to_string().contains("1,000 sats"));
+    // The same fee fits within 5% from 50,000 sats.
+    assert!(err.to_string().contains("from 50,000 sats it fits"), "{err}");
+    assert!(t.node.jit_invoices().is_empty());
+
+    // Below the JIT minimum.
+    let err = t.wallet.create_invoice(inv(3_000_000)).await.unwrap_err();
+    assert!(matches!(err, WalletError::InsufficientInbound(_)), "{err}");
+    assert!(err.to_string().contains("5,000 sats"), "{err}");
+
+    // No LSP offers a channel for it.
+    let t = setup().await;
+    t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
+    t.wallet.set_jit_advisor(advisor(Some(POLICY), Err("Test LSP: connection refused")));
+    let err = t.wallet.create_invoice(inv(100_000_000)).await.unwrap_err();
+    assert!(err.to_string().contains("connection refused"), "{err}");
+
+    // A caller's own cap below the quote refuses as well.
+    let t = setup().await;
+    t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
+    t.wallet.set_jit_advisor(advisor(Some(POLICY), Ok(1_000_000)));
+    let err = t
+        .wallet
+        .create_invoice(InvoiceRequest {
+            amount_msat: Some(100_000_000),
+            max_lsp_fee_msat: Some(500_000),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WalletError::InsufficientInbound(_)), "{err}");
+}
+
+/// Invoices are made as before when automatic channels cannot apply: turned off, no LSP, no
+/// advisor, or the caller opted out with `jit: false`.
+#[tokio::test]
+async fn invoices_stay_on_channels_without_automatic_jit() {
+    let inv = |jit| InvoiceRequest { amount_msat: Some(100_000_000), jit, ..Default::default() };
+    // No advisor (a node Allod does not manage) and no LSP.
+    let t = setup().await;
+    assert!(!t.wallet.create_invoice(inv(JitMode::Auto)).await.unwrap().jit);
+    // Automatic channels off in the settings.
+    t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
+    t.wallet.set_jit_advisor(advisor(None, Ok(1_000_000)));
+    assert!(!t.wallet.create_invoice(inv(JitMode::Auto)).await.unwrap().jit);
+    // The LSP is not configured on the node, whatever the settings say.
+    let t = setup().await;
+    let a = advisor(Some(POLICY), Ok(1_000_000));
+    t.wallet.set_jit_advisor(a.clone());
+    assert!(!t.wallet.create_invoice(inv(JitMode::Auto)).await.unwrap().jit);
+    // Opted out.
+    t.node.jit_receive.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(!t.wallet.create_invoice(inv(JitMode::Never)).await.unwrap().jit);
+    assert!(a.asked.lock().unwrap().is_empty());
+    assert!(t.node.jit_invoices().is_empty());
+    // The same request without opting out goes through the LSP.
+    assert!(t.wallet.create_invoice(inv(JitMode::Auto)).await.unwrap().jit);
+}
+
+/// A node that cannot make an offer (no channels, no connected peer to name as its
+/// introduction node) still receives: the BIP-321 URI carries the invoice alone.
+#[tokio::test]
+async fn receive_without_an_offer_hands_out_the_invoice_alone() {
+    let t = setup().await;
+    t.node.offers_fail.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (uri, tx) = t
+        .wallet
+        .receive(InvoiceRequest { amount_msat: Some(10_000_000), ..Default::default() })
+        .await
+        .unwrap();
+    assert!(uri.starts_with("bitcoin:?lightning=") && !uri.contains("lno="), "{uri}");
+    assert!(tx.is_some());
+    // Without an amount there is nothing else to hand out.
+    assert!(t.wallet.receive(InvoiceRequest::default()).await.is_err());
+}
+
+/// The node stays connected to the LSPs in use: a channel-less node is reached through
+/// them. Peers already connected are left alone; without LSPs nothing happens.
+#[tokio::test]
+async fn keeps_the_lsps_connected() {
+    struct Lsps(Vec<String>);
+    impl JitAdvisor for Lsps {
+        fn policy(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<JitPolicy>> + Send + '_>>
+        {
+            Box::pin(async { None })
+        }
+        fn offer(
+            &self,
+            _: u64,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<JitOffer, String>> + Send + '_>,
+        > {
+            Box::pin(async { Err("none".into()) })
+        }
+        fn lsps(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + '_>> {
+            let l = self.0.clone();
+            Box::pin(async move { l })
+        }
+    }
+    let t = setup().await;
+    assert_eq!(t.wallet.keep_lsps_connected().await.unwrap(), 0);
+    let a = format!("02{}", "aa".repeat(32));
+    let b = format!("03{}", "bb".repeat(32));
+    t.wallet.set_jit_advisor(Arc::new(Lsps(vec![
+        format!("{a}@203.0.113.9:9735"),
+        format!("{b}@lsp.example:9735"),
+    ])));
+    t.node.connect_peer(&a, "203.0.113.9:9735", false).await.unwrap();
+    assert_eq!(t.wallet.keep_lsps_connected().await.unwrap(), 1);
+    let peers = t.node.list_peers().await.unwrap();
+    let lsp = peers.iter().find(|p| p.node_id == b).expect("connected to the second LSP");
+    assert_eq!((lsp.address.as_str(), lsp.is_persisted), ("lsp.example:9735", false));
+    assert_eq!(t.wallet.keep_lsps_connected().await.unwrap(), 0);
+}
+
+/// An offer paid through a just-in-time channel: the receiving account gets what arrived,
+/// the LSP's fee is recorded on the payment and booked as a fee, not taken from Main.
+#[tokio::test]
+async fn bolt12_jit_receipt_books_the_lsp_fee_to_the_receiver() {
+    let t = setup().await;
+    t.wallet.start();
+    let account = add_account(&t, "jit-offer").await;
+    let offer = t
+        .wallet
+        .create_offer(OfferRequest { app_id: Some(account), ..Default::default() })
+        .await
+        .unwrap();
+    let id = offer.offer.strip_prefix("lno1mock").unwrap().to_string();
+    // The payer sent 50,000 sats; the LSP kept 1,500 for the channel.
+    t.node.pay_offer_jit(&id, 48_500_000, None, Some(1_500_000));
+    *t.node.lightning_sat.lock().unwrap() += 48_500;
+    let mut tx = None;
+    for _ in 0..100 {
+        let (list, _) = t
+            .wallet
+            .transactions(&TxFilter { app_id: Some(Some(account)), ..Default::default() })
+            .await
+            .unwrap();
+        if let Some(x) = list.into_iter().find(|x| x.payment_type == "bolt12") {
+            tx = Some(x);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let tx = tx.expect("the offer payment is recorded");
+    assert_eq!((tx.amount_msat, tx.fee_msat), (48_500_000, 1_500_000));
+    assert!(tx.jit);
+    assert_eq!(t.wallet.balance(Some(account)).await.unwrap(), 48_500_000);
+    // Main funds nothing for the fee.
+    t.wallet.reconcile().await.unwrap();
+    assert_eq!(t.wallet.allocation().await.unwrap().main_msat, 1_000_000_000);
+    assert_healthy(&t).await;
 }
 
 async fn accepted_hold(t: &T, seed: u8) -> Tx {
@@ -1746,7 +2048,7 @@ async fn cancel_unknown_outcome_keeps_hold_nonterminal_and_credits_late_success(
     assert_eq!(cancel.state, "CANCELING");
     assert_eq!(t.wallet.balance(Some(owner)).await.unwrap(), 0);
 
-    t.node.bolt11_claim_for_id(&hash, 9_000, &preimage).await.unwrap();
+    t.node.bolt11_claim_for_id(&hash, &preimage).await.unwrap();
     *t.node.lightning_sat.lock().unwrap() += 9;
     t.wallet.reconcile().await.unwrap();
     assert_eq!(t.wallet.transaction(&tx.public_id).await.unwrap().state, "SETTLED");

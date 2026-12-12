@@ -157,7 +157,15 @@ impl DomainService {
             .await
             .map_err(|e| {
                 tracing::warn!(address = %t.address(), error = %e, "LNURL: no invoice");
-                LnurlFailure::new(500, "could not create an invoice")
+                match e {
+                    // The payer learns the amount cannot be received, not the node's
+                    // liquidity or the LSP's price.
+                    crate::wallet::WalletError::InsufficientInbound(_) => LnurlFailure::new(
+                        400,
+                        "this address cannot receive that amount right now; try a smaller one",
+                    ),
+                    _ => LnurlFailure::new(500, "could not create an invoice"),
+                }
             })?;
         let pr = tx.payment_request.unwrap_or_default();
         let hash = tx.payment_hash.unwrap_or_default();

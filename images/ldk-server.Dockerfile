@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.10
-# ldk-server built from a pinned upstream revision.
+# ldk-server built from a pinned revision: the frnandu fork, upstream main plus
+# lightningdevkit/ldk-server#337 (BOLT12 JIT), until that PR is merged.
 # The pin is the LDK_SERVER_REV default below. Every build reads it from here —
 # Compose, the release workflow, and a plain `docker build` — so nothing else needs
 # to repeat it (Cargo.toml carries the same commit for ldk-server-client).
@@ -9,8 +10,8 @@ ARG RUST_IMAGE=rust:1.95.0-bookworm
 ARG DEBIAN_IMAGE=debian:bookworm-20261020-slim
 # Where to fetch the pinned revision from. Git accepts a local path as well as a URL, so
 # LDK_SERVER_REPO=/path/to/ldk-server builds from a checkout when offline.
-ARG LDK_SERVER_REPO=https://github.com/lightningdevkit/ldk-server.git
-ARG LDK_SERVER_REV=d7e7a2e708664af922c53c786ad6a5df622f5dd8
+ARG LDK_SERVER_REPO=https://github.com/frnandu/ldk-server.git
+ARG LDK_SERVER_REV=b59aecc213801a5ee28a2ecfd862487eade7450d
 # Where the ldk-server binaries come from: the `build` stage below (default), or an
 # earlier image of the same pin. CI passes `allod-ldk-server:ldk-<rev>` when it exists, so
 # only the runtime stage (packages, entrypoint scripts) is rebuilt and the scripts are
@@ -79,7 +80,8 @@ COPY --from=binaries /usr/local/bin/ldk-server /usr/local/bin/ldk-server-cli /us
 COPY --from=versions /versions.json /usr/local/share/allod/ldk-versions.json
 COPY images/ldk-server/ldk-entrypoint.sh images/ldk-server/ldk-healthcheck.sh \
      images/ldk-server/ldk-restore-fence.sh /usr/local/bin/
-COPY images/ldk-server/ldk-rpc.sh images/ldk-server/ldk-lsps2.sh images/ldk-server/ldk-announce.sh /usr/local/lib/allod/
+COPY images/ldk-server/ldk-rpc.sh images/ldk-server/ldk-lsps2.sh images/ldk-server/ldk-announce.sh \
+     images/ldk-server/ldk-electrum.sh /usr/local/lib/allod/
 USER 1000:1000
 VOLUME ["/data"]
 EXPOSE 9735 3536
