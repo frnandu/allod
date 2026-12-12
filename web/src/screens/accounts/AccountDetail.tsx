@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import useSWR, { mutate } from "swr";
 import { Amount } from "../../components/Amount";
-import { AccountAvatar } from "../../components/AccountAvatar";
+import { AccountAvatar, useAccountNostr } from "../../components/AccountAvatar";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/ca
 import { Empty, Field, Modal } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { api, closeAccount, fetcher, type Account, type Balances, type Statement } from "../../lib/api";
+import { PictureDialog } from "../../components/PictureDialog";
 import { ago, dateTime, msatAmount, parseSats, sats, unitLabel } from "../../lib/format";
 import { restoreSigner } from "../../lib/signer";
 import { cn } from "../../lib/utils";
@@ -34,6 +35,9 @@ export function AccountDetail() {
   const { data: a, error, mutate: reload } = useSWR<Account>(`/api/accounts/${id}`, fetcher, { refreshInterval: 15000 });
   const [move, setMove] = useState<"topup" | "withdraw" | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const [picturing, setPicturing] = useState(false);
+  const nostr = useAccountNostr(id ? Number(id) : null);
+  const nip05 = nostr.name ? `${nostr.name.username}@${nostr.name.domain}` : null;
   const [regenerating, setRegenerating] = useState(false);
   const [closing, setClosing] = useState(false);
   const [uri, setUri] = useState<string | null>(null);
@@ -47,7 +51,7 @@ export function AccountDetail() {
       <Link to="/accounts" className="inline-flex items-center gap-1 text-sm text-muted"><ArrowLeft size={14} /> Accounts</Link>
       <section className="v-hero rounded-[var(--radius-card)] border border-line p-6 sm:p-8">
         <div className="flex flex-wrap items-center gap-3">
-          <AccountAvatar accountId={a.id} seed={a.app_pubkey} size={36} />
+          <AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={36} />
           <h1 className="text-2xl font-semibold">{a.name}</h1>
           {closed && <Badge tone="warn">closed {dateTime(a.closed_at)}</Badge>}
           <AccountIdentities account={a} />
@@ -116,6 +120,9 @@ export function AccountDetail() {
               <Button variant="secondary" onClick={() => setRenaming(true)}>
                 Rename
               </Button>
+              <Button variant="secondary" onClick={() => setPicturing(true)}>
+                Picture
+              </Button>
               <Button variant="danger" onClick={() => setClosing(true)}>
                 Close account
               </Button>
@@ -128,6 +135,19 @@ export function AccountDetail() {
 
       {move && <MoveFunds account={a} kind={move} onClose={() => setMove(null)} />}
       {renaming && <Rename account={a} onClose={() => setRenaming(false)} onDone={() => void reload()} />}
+      {picturing && (
+        <PictureDialog
+          app={a}
+          title="Account picture"
+          preview={<AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={56} />}
+          fallback={nostr.picture && nip05 ? { label: `The Nostr profile picture of ${nip05}`, note: `Shown in Allod instead of the Nostr profile picture of ${nip05}. That profile does not change.`, restore: `Use the Nostr profile picture of ${nip05}` } : null}
+          onClose={() => setPicturing(false)}
+          onDone={() => {
+            void reload();
+            refreshBalances();
+          }}
+        />
+      )}
       {regenerating && (
         <TypedConfirm
           title="Replace the connection link?"

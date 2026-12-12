@@ -109,6 +109,7 @@ async fn create_connection_carries_the_clients_state() {
     let (wallet_app, _) = h.connect(&["superuser"], None, false).await;
     let keys = Keys::generate();
     let state = "4b7e01".repeat(6);
+    let pictures = image_server().await;
     let r = wallet_app
         .call(
             "create_connection",
@@ -119,11 +120,21 @@ async fn create_connection_carries_the_clients_state() {
                 "notification_types": ["payment_received"],
                 "state": state,
                 "relays": [h.relay_url],
+                "metadata": {"icon": format!("{pictures}/icon.png")},
             }),
         )
         .await;
     let wallet_pubkey = r["result"]["wallet_pubkey"].as_str().expect("created").to_string();
     assert!(r["result"]["relays"].as_array().is_some_and(|a| !a.is_empty()), "{r}");
+    // The icon passed in `metadata` is fetched once and kept: the browser never loads it
+    // from the app's site.
+    let created = h.apps.list().await.unwrap();
+    let created = created.iter().find(|a| a.app_pubkey == keys.public_key().to_hex()).unwrap();
+    let icon = created.icon.as_deref().expect("icon kept");
+    assert!(icon.starts_with("/api/avatars/") && icon.ends_with(".png"), "{icon}");
+    assert_eq!(created.icon_from, Some(format!("{pictures}/icon.png")));
+    let (_, bytes) = h.apps.avatar(icon).await.unwrap();
+    assert_eq!(bytes, ICON_PNG);
 
     let client = Client::builder().build();
     client.add_relay(h.relay_url.as_str()).await.unwrap();

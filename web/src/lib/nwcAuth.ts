@@ -121,7 +121,13 @@ export function walletAuthPath(text: string): string | null {
   return `/connections/new?${q.toString()}`;
 }
 
-/** An icon is only ever loaded over HTTPS. */
+/** A picture Allod keeps (`/api/avatars/<sha256>.<ext>`); null for anything else, so a
+ * connection's or account's picture never loads from another site. */
+export function keptIcon(url: string | null | undefined): string | null {
+  return url && /^\/api\/avatars\/[0-9a-f]{64}\.(png|jpg|webp|gif)$/.test(url) ? url : null;
+}
+
+/** An icon URL a request names, which Allod may fetch: https only. */
 export function safeIcon(url: string | null): string | null {
   try {
     return url && new URL(url).protocol === "https:" ? url : null;

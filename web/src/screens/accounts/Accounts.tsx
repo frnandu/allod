@@ -67,7 +67,7 @@ export function Accounts() {
         </div>
         {data?.items.map((a) => (
           <Link key={a.id} to={`/accounts/${a.id}`} className="flex items-center gap-3 p-4 hover:bg-surface-2">
-            <AccountAvatar accountId={a.id} seed={a.app_pubkey} size={36} />
+            <AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={36} />
             <div className="min-w-0 flex-1">
               <p className="flex items-center gap-2 font-medium">
                 <span className="truncate">{a.name}</span>

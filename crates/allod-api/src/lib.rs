@@ -125,7 +125,11 @@ pub fn router(state: AppState) -> Router {
             get(routes::apps::get).patch(routes::apps::update).delete(routes::apps::delete),
         )
         .route("/api/apps/authorize", post(routes::apps::authorize))
+        .route("/api/apps/icon-preview", post(routes::apps::icon_preview))
         .route("/api/apps/{id}/regenerate", post(routes::apps::regenerate))
+        .route("/api/apps/{id}/avatar", axum::routing::put(routes::apps::upload_avatar))
+        // Public: an `<img>` sends no session, and the name is the picture's own hash.
+        .route("/api/avatars/{name}", get(routes::apps::avatar))
         // accounts (M6)
         .route("/api/accounts", get(routes::accounts::list).post(routes::accounts::create))
         .route("/api/accounts/summary", get(routes::accounts::summary))

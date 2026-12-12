@@ -171,6 +171,59 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /api/apps/icon-preview` `{url}` → `{data_url}`: the icon an app named in its
+/// request, fetched by Allod (public https hosts only, at most 512 KiB, a PNG, JPEG, WebP
+/// or GIF image), so the confirmation page does not load it from the app's site.
+pub async fn icon_preview(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    use base64::Engine;
+    auth.require_full()?;
+    let url = req.get("url").and_then(Value::as_str).unwrap_or_default();
+    let (content_type, bytes) = apps(&state)?.preview_icon(url).await?;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(Json(json!({"data_url": format!("data:{content_type};base64,{data}")})))
+}
+
+/// `PUT /api/apps/{id}/avatar`: the body is a PNG, JPEG, WebP or GIF picture (at most
+/// 512 KiB), kept in `{data_dir}/avatars` and made the connection's or account's icon.
+pub async fn upload_avatar(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    let now = unix_now();
+    let app = apps(&state)?.set_avatar(id, &body, now).await?;
+    audit(&state, "app_avatar_set", json!({"app_id": id, "icon": app.icon}), now).await;
+    Ok(Json(serde_json::to_value(view(&state, app).await?).unwrap_or_default()))
+}
+
+/// `GET /api/avatars/{sha256}.{ext}`: a picture the owner uploaded. Never changes under
+/// its name, and is only ever shown as an image.
+pub async fn avatar(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    let not_found = || ApiError::not_found("no such picture");
+    let (content_type, bytes) = apps(&state)?.avatar(&name).await.ok_or_else(not_found)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 /// `POST /api/apps/{id}/regenerate` → new pairing URI; the old client stops working.
 pub async fn regenerate(
     State(state): State<AppState>,

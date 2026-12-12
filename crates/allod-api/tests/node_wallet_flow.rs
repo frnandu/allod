@@ -262,12 +262,13 @@ async fn event_tickets_are_single_use() {
 #[tokio::test]
 async fn nwc08_authorize_creates_a_connection_for_the_apps_key() {
     let h = harness().await;
+    let pictures = image_server().await;
     let request = |methods: &[&str]| {
         json!({
             "pubkey": "ef".repeat(32), "state": "9f".repeat(16), "name": "Example App",
             "request_methods": methods, "optional_request_methods": ["list_transactions"],
             "granted_optional_methods": [], "max_amount": 1_000_000, "renewal_period": "monthly",
-            "relays": ["wss://app.relay.example"],
+            "relays": ["wss://app.relay.example"], "icon": format!("{pictures}/moved"),
         })
     };
     // A required method that cannot be granted declines the request: nothing is created.
@@ -286,9 +287,35 @@ async fn nwc08_authorize_creates_a_connection_for_the_apps_key() {
     assert_eq!(v["app"]["methods"], json!(["pay_invoice", "get_balance"]));
     assert_eq!(v["app"]["budget"]["total_budget"], 1_000_000);
     assert_eq!(v["app"]["budget"]["renewal_period"], "monthly");
+    // The app's icon is fetched once (here through a redirect) and kept; the list shows
+    // Allod's copy and where it came from.
+    let icon = v["app"]["icon"].as_str().unwrap();
+    assert!(icon.starts_with("/api/avatars/"), "{v}");
+    assert_eq!(v["app"]["icon_from"], format!("{pictures}/moved"));
     // The same key cannot be connected twice.
     let (s, _) = h.req("POST", "/api/apps/authorize", Some(request(&["get_balance"]))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+/// The confirmation page shows the app's icon through Allod, never from the app's site,
+/// and only pictures within the limits.
+#[tokio::test]
+async fn icon_preview_fetches_pictures_only() {
+    let h = harness().await;
+    let pictures = image_server().await;
+    let preview = |url: String| h.req("POST", "/api/apps/icon-preview", Some(json!({"url": url})));
+    let (s, v) = preview(format!("{pictures}/icon.png")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let data = v["data_url"].as_str().unwrap();
+    assert!(data.starts_with("data:image/png;base64,"), "{data}");
+    for bad in ["/page.svg", "/big.png", "/missing.png"] {
+        let (s, v) = preview(format!("{pictures}{bad}")).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    for bad in ["javascript:alert(1)", "data:image/png;base64,AAAA", "ftp://example.com/a.png"] {
+        let (s, _) = preview(bad.into()).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
 }
 
 #[tokio::test]

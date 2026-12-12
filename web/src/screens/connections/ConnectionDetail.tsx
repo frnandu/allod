@@ -12,6 +12,8 @@ import { api, fetcher, type AppConn } from "../../lib/api";
 import { ago, dateTime, parseSats } from "../../lib/format";
 import { useNow } from "../../lib/useNow";
 import { shorten } from "../../lib/utils";
+import { PictureDialog, pictureSource } from "../../components/PictureDialog";
+import { AppIcon } from "./AppIcon";
 import { BudgetBar } from "./BudgetBar";
 import { PushDevices } from "./PushDevices";
 import { ScopeForm, type ScopeFormValue } from "./ScopeForm";
@@ -25,6 +27,7 @@ export function ConnectionDetail() {
   const { data: a, mutate, error } = useSWR<AppConn>(`/api/apps/${id}`, fetcher, { refreshInterval: 15000 });
   const [editing, setEditing] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const [picturing, setPicturing] = useState(false);
   const [uri, setUri] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const now = useNow();
@@ -37,10 +40,37 @@ export function ConnectionDetail() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center gap-3">
+        {!revoked ? (
+          <button
+            type="button"
+            onClick={() => setPicturing(true)}
+            aria-label="Change picture"
+            title={pictureSource(a) ?? "Add a picture"}
+            className="rounded-full focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <AppIcon icon={a.icon} className="size-10" size={20} />
+          </button>
+        ) : (
+          <AppIcon icon={a.icon} className="size-10" size={20} />
+        )}
         <h1 className="text-3xl font-semibold">{a.name}</h1>
         {a.isolated && <Badge tone="accent">isolated</Badge>}
         {revoked ? <Badge tone="danger">revoked {dateTime(a.closed_at)}</Badge> : expired && <Badge tone="danger">expired</Badge>}
       </div>
+      {a.icon_from && (
+        <p className="-mt-4 text-xs text-muted">
+          Picture {pictureSource(a)?.replace(/^Chosen/, "chosen")} Click it to change or remove it.
+        </p>
+      )}
+      {picturing && (
+        <PictureDialog
+          app={a}
+          title="Connection picture"
+          preview={<AppIcon icon={a.icon} className="size-14" size={28} />}
+          onClose={() => setPicturing(false)}
+          onDone={() => void mutate()}
+        />
+      )}
       {revoked && (
         <Alert tone="info" title="This connection was revoked">
           It answers nothing anymore. Its payments stay in your wallet's history.

@@ -2925,11 +2925,16 @@ describe("connections", () => {
   it("confirms an app's own connection request and tells the app (NWC-08)", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let sent = "";
+    let previewed = "";
     mockApi({
       "/api/info": () => info(true),
       "/api/apps/authorize": (init) => {
         sent = String(init?.body);
         return { app: { id: 12, name: "Example App", scopes: [] }, wallet_pubkey: "cc".repeat(32), relay_url: "wss://relay.example", state: "9f".repeat(16) };
+      },
+      "/api/apps/icon-preview": (init) => {
+        previewed = String(init?.body);
+        return { data_url: "data:image/png;base64,iVBORw0KGgo=" };
       },
     });
     // The app's own link, pasted on the New connection page.
@@ -2938,7 +2943,7 @@ describe("connections", () => {
     const link =
       `nostr+walletauth://${"ab".repeat(32)}?relay=wss%3A%2F%2Fapp.relay.example&state=${"9f".repeat(16)}` +
       "&name=Example%20App&request_methods=pay_invoice%20get_balance&optional_request_methods=make_invoice%20list_transactions" +
-      "&max_amount=1000000&renewal_period=monthly&notification_types=payment_received";
+      "&max_amount=1000000&renewal_period=monthly&notification_types=payment_received&icon=https%3A%2F%2Fapp.example%2Ficon.png";
     fireEvent.change(await screen.findByPlaceholderText("nostr+walletauth://…"), { target: { value: link } });
     fireEvent.click(screen.getByRole("button", { name: "Review request" }));
 
@@ -2947,6 +2952,10 @@ describe("connections", () => {
     expect(screen.getByText("Pay invoices")).toBeTruthy();
     expect(screen.getByText("1,000 sats, renewed monthly")).toBeTruthy();
     expect(screen.getByText("wss://app.relay.example")).toBeTruthy();
+    // The icon comes through Allod: the app's site is never asked by this page.
+    await waitFor(() => expect(JSON.parse(previewed)).toEqual({ url: "https://app.example/icon.png" }));
+    await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo="));
+    expect(document.querySelector('img[src^="https:"]')).toBeNull();
     // An optional method can be left out.
     fireEvent.click(screen.getByRole("checkbox", { name: "Read history" }));
     const told: unknown[] = [];
@@ -2965,8 +2974,61 @@ describe("connections", () => {
       granted_optional_methods: ["make_invoice"],
       notification_types: ["payment_received"],
       relays: ["wss://app.relay.example"],
+      icon: "https://app.example/icon.png",
     });
     expect(told).toEqual([{ relayUrl: "wss://relay.example", walletPubkey: "cc".repeat(32), state: "9f".repeat(16) }]);
+  });
+
+  it("shows the icon Allod kept for an app in the connection list", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const kept = `/api/avatars/${"d1".repeat(32)}.png`;
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/apps": () => [
+        { id: 1, name: "Example App", icon: kept, icon_from: "https://app.example/icon.png", last_used_at: null, expires_at: null, budget: null, balance_msat: null },
+        // Only pictures Allod keeps are shown: never one from another site.
+        { id: 2, name: "Plain App", icon: "https://app.example/icon.png", last_used_at: null, expires_at: null, budget: null, balance_msat: null },
+      ],
+    });
+    renderAt("/connections");
+    const row = (await screen.findByText("Example App")).closest("a")!;
+    const img = row.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe(kept);
+    expect(screen.getByText("Plain App").closest("a")!.querySelector("img")).toBeNull();
+    // A broken image falls back to the symbol.
+    fireEvent.error(img);
+    await waitFor(() => expect(row.querySelector("img")).toBeNull());
+  });
+
+  it("says an app chose a connection's picture and lets the owner remove it", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const kept = `/api/avatars/${"d1".repeat(32)}.png`;
+    let app = {
+      id: 7, name: "Example App", description: "", kind: "connection", app_pubkey: "aa".repeat(32),
+      wallet_pubkey: "bb".repeat(32), isolated: false, max_amount_msat: 0, budget_renewal: "monthly",
+      expires_at: null, metadata: {}, relay_urls: null, created_at: 1, last_used_at: null,
+      scopes: ["get_balance"], budget: null, balance_msat: null, requests: [],
+      icon: kept as string | null, icon_from: "https://app.example/icon.png" as string | null,
+    };
+    let patched = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/apps/7": (init) => {
+        if (init?.method === "PATCH") {
+          patched = String(init?.body);
+          app = { ...app, icon: null, icon_from: null };
+        }
+        return app;
+      },
+    });
+    renderAt("/connections/7");
+    expect(await screen.findByText(/chosen by the app, fetched once from app\.example/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Change picture" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connection picture" });
+    expect(within(dialog).getByText("Chosen by the app, fetched once from app.example.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove the picture" }));
+    await waitFor(() => expect(JSON.parse(patched)).toEqual({ icon: null }));
+    await waitFor(() => expect(screen.queryByText(/chosen by the app/)).toBeNull());
   });
 
   it("refuses a connection request it cannot honour (NWC-08)", async () => {
@@ -4201,6 +4263,56 @@ describe("accounts", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove or unlink" }));
     fireEvent.click(screen.getByRole("button", { name: "Keep address, move payments to Main" }));
     await waitFor(() => expect(JSON.parse(addressPatch).target).toBe("main"));
+  });
+
+  it("gives an account its own picture over its NIP-05 profile picture, and back", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const local = `/api/avatars/${"c4".repeat(32)}.webp`;
+    let current: typeof account & { icon?: string | null } = { ...account, icon: null };
+    let uploaded: { method?: string; body?: unknown } | null = null;
+    let patched = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/accounts": () => ({ items: [current], total: 1 }),
+      "/api/accounts/5": () => current,
+      "/api/accounts/5/statement": () => ({ items: [], total: 0, balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+      "/api/nip05": () => ({ names: [{ id: 4, account_id: 5, domain_id: 2, domain: "example.org", username: "kid", pubkey: "ab".repeat(32), npub: nip19.npubEncode("ab".repeat(32)) }] }),
+      "/api/profiles": () => [{ pubkey: "ab".repeat(32), picture: "https://nostr.example/kid.png" }],
+      "/api/apps/5/avatar": (init) => {
+        uploaded = { method: init?.method, body: init?.body };
+        current = { ...current, icon: local };
+        return current;
+      },
+      "/api/apps/5": (init) => {
+        patched = String(init?.body);
+        current = { ...current, icon: null };
+        return current;
+      },
+    });
+    renderAt("/accounts/5");
+    const header = async () => (await screen.findByRole("heading", { name: "Kids" })).parentElement!;
+    // No picture of its own: the Nostr profile picture of its NIP-05 name.
+    await waitFor(async () => expect((await header()).querySelector("img")?.getAttribute("src")).toBe("https://nostr.example/kid.png"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Picture" }));
+    const dialog = await screen.findByRole("dialog", { name: "Account picture" });
+    expect(within(dialog).getByText("The Nostr profile picture of kid@example.org.")).toBeTruthy();
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "me.png", { type: "image/png" });
+    fireEvent.change(within(dialog).getByLabelText("Upload a picture"), { target: { files: [file] } });
+    await waitFor(() => expect(uploaded).not.toBeNull());
+    expect(uploaded!.method).toBe("PUT");
+    expect(uploaded!.body).toBeInstanceOf(Blob);
+    // The uploaded one wins over the Nostr one.
+    await waitFor(async () => expect((await header()).querySelector("img")?.getAttribute("src")).toBe(local));
+
+    fireEvent.click(screen.getByRole("button", { name: "Picture" }));
+    const again = await screen.findByRole("dialog", { name: "Account picture" });
+    expect(within(again).getByText("Chosen by you.")).toBeTruthy();
+    expect(within(again).getByText(/instead of the Nostr profile picture of kid@example.org/)).toBeTruthy();
+    fireEvent.click(within(again).getByRole("button", { name: "Use the Nostr profile picture of kid@example.org" }));
+    await waitFor(() => expect(JSON.parse(patched)).toEqual({ icon: null }));
+    await waitFor(async () => expect((await header()).querySelector("img")?.getAttribute("src")).toBe("https://nostr.example/kid.png"));
   });
 
   it("closes a funded account only after typing its name and signing the sweep", async () => {

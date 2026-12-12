@@ -240,3 +240,88 @@ async fn closing_an_account() {
     let audit = h.db.audit_entries(Some("app_deleted"), 5).await.unwrap();
     assert_eq!(audit.len(), 2);
 }
+
+/// An account's picture: uploaded (kept in `{data_dir}/avatars`, served by its hash),
+/// replaced by a URL, or removed so the UI falls back to the NIP-05 profile picture.
+#[tokio::test]
+async fn account_picture_is_uploaded_served_and_replaced() {
+    let h = harness().await;
+    let (_, r) = create(&h, json!({"name": "Kid"})).await;
+    let id = r["account"]["id"].as_i64().unwrap();
+    assert!(r["account"]["icon"].is_null());
+
+    let put = |body: Vec<u8>| {
+        let req = Request::builder()
+            .method("PUT")
+            .uri(format!("/api/apps/{id}/avatar"))
+            .header(header::AUTHORIZATION, format!("Bearer {}", h.token))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(body))
+            .unwrap();
+        let app = h.app.clone();
+        async move {
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    // Only pictures: SVG or anything else is refused, and so is a large file.
+    let (s, _) = put(b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+    big.resize(600 * 1024, 0);
+    let (s, _) = put(big).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), b"rest of a picture"].concat();
+    let (s, v) = put(png.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let icon = v["icon"].as_str().unwrap().to_string();
+    assert!(icon.starts_with("/api/avatars/") && icon.ends_with(".png"), "{icon}");
+    let file = h.dir.path().join("avatars").join(icon.trim_start_matches("/api/avatars/"));
+    assert_eq!(std::fs::read(&file).unwrap(), png);
+    let (_, a) = h.req("GET", &format!("/api/accounts/{id}"), None).await;
+    assert_eq!(a["icon"], icon);
+
+    // Served without a session, as an image only.
+    let resp = h
+        .app
+        .clone()
+        .oneshot(Request::builder().uri(&icon).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(body.as_ref(), png.as_slice());
+    let (s, _) = h.req("GET", "/api/avatars/..%2Fsecrets%2Fphrase", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Saving the account with its icon unchanged keeps it.
+    let (s, v) = h.req("PATCH", &format!("/api/apps/{id}"), Some(json!({"icon": icon}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(file.exists());
+    // Only web links otherwise, and another kept picture cannot be named.
+    for bad in ["javascript:alert(1)", "/api/avatars/../../secrets/phrase"] {
+        let (s, _) = h.req("PATCH", &format!("/api/apps/{id}"), Some(json!({"icon": bad}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // A link is fetched once and kept; it replaces the upload, whose file goes.
+    let pictures = image_server().await;
+    let link = json!({"icon": format!("{pictures}/icon.png")});
+    let (s, v) = h.req("PATCH", &format!("/api/apps/{id}"), Some(link)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let linked = v["icon"].as_str().unwrap();
+    assert!(linked.starts_with("/api/avatars/") && linked != icon, "{v}");
+    assert!(v["icon_from"].is_null(), "the owner chose it");
+    assert!(!file.exists());
+    // A link that gives no picture is refused, and the picture stays.
+    let svg = json!({"icon": format!("{pictures}/page.svg")});
+    let (s, _) = h.req("PATCH", &format!("/api/apps/{id}"), Some(svg)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Removed: back to the Nostr profile picture of its NIP-05 name, or the symbol.
+    let (_, v) = h.req("PATCH", &format!("/api/apps/{id}"), Some(json!({"icon": null}))).await;
+    assert!(v["icon"].is_null(), "{v}");
+}

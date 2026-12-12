@@ -98,6 +98,8 @@ async fn harness_with(owner: &str, chain_mode: Option<allod_types::ChainMode>, s
         vec!["wss://relay.example".into()],
         vec![],
     );
+    apps.set_avatar_dir(dir.path().join("avatars"));
+    apps.allow_local_icons(true);
     let apps_cell = Arc::new(tokio::sync::OnceCell::new());
     let _ = apps_cell.set(apps);
     let pool_for_push = pool.clone();
@@ -227,3 +229,43 @@ pub async fn connect_gateway(h: &H, id: i64) {
         .await
         .unwrap();
 }
+
+/// A local web server with pictures for app icons: `/icon.png` (a PNG), `/page.svg`
+/// (an SVG, refused), `/big.png` (over 512 KiB) and `/moved` (redirect to the PNG).
+#[allow(dead_code)]
+pub async fn image_server() -> String {
+    use axum::http::header;
+    use axum::response::{IntoResponse, Redirect};
+    use axum::routing::get;
+    let app = axum::Router::new()
+        .route(
+            "/icon.png",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], ICON_PNG.to_vec()) }),
+        )
+        .route(
+            "/page.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                )
+            }),
+        )
+        .route(
+            "/big.png",
+            get(|| async {
+                let mut b = ICON_PNG.to_vec();
+                b.resize(600 * 1024, 0);
+                ([(header::CONTENT_TYPE, "image/png")], b).into_response()
+            }),
+        )
+        .route("/moved", get(|| async { Redirect::temporary("/icon.png") }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// The bytes `image_server` serves at `/icon.png`.
+#[allow(dead_code)]
+pub const ICON_PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really a picture";
