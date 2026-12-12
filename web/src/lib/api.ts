@@ -1107,8 +1107,14 @@ export interface AppConn {
   description: string;
   kind: string;
   app_pubkey: string;
+  /** Null for an account without a key of its own (it only holds connections). */
   wallet_pubkey: string | null;
-  isolated: boolean;
+  /** The account whose balance the connection uses; null: Main. An account's is its own id. */
+  account_id: number | null;
+  /** That account's name; null on Main. */
+  account_name?: string | null;
+  /** For an account an app made (`create_connection`): that app's connection name. */
+  created_by_name?: string | null;
   max_amount_msat: number;
   budget_renewal: string;
   expires_at: number | null;
@@ -1198,12 +1204,18 @@ export interface BlockFiltersInfo {
 
 // ---------------------------------------------------------------- accounts (M6)
 
-/** An account (SPEC §10): an isolated app with its own balance and NWC connection. */
+/**
+ * An account (SPEC §10): a balance of its own, used by any number of NWC connections. One
+ * made before accounts held several connections still has its own key, listed as its first
+ * connection (`wallet_pubkey` set).
+ */
 export interface Account extends AppConn {
   lud16_username: string | null;
   /** Set once closed; closed accounts are listed only while they still hold funds. */
   closed_at: number | null;
   balance_msat: number;
+  /** `GET /api/accounts/{id}` only: its live connections, newest first. */
+  connections?: AppConn[];
 }
 
 export interface CreatedAccount {

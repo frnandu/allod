@@ -352,12 +352,14 @@ async fn connections_crud() {
         .await;
     assert_eq!(s, StatusCode::CREATED);
     assert!(v3["pairing_uri"].is_null());
-    // sign_message is not grantable to isolated connections.
+    // sign_message is not grantable to a connection inside an account.
     let (s, _) = h
         .req(
             "POST",
             "/api/apps",
-            Some(json!({"name": "Iso", "isolated": true, "scopes": ["sign_message"]})),
+            Some(
+                json!({"name": "Iso", "new_account": {"name": "Iso"}, "scopes": ["sign_message"]}),
+            ),
         )
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);

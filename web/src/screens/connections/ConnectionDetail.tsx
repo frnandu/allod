@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import useSWR from "swr";
 import { Amount } from "../../components/Amount";
 import { Alert } from "../../components/ui/alert";
@@ -54,7 +54,13 @@ export function ConnectionDetail() {
           <AppIcon icon={a.icon} className="size-10" size={20} />
         )}
         <h1 className="text-3xl font-semibold">{a.name}</h1>
-        {a.isolated && <Badge tone="accent">isolated</Badge>}
+        {a.account_id != null ? (
+          <Link to={`/accounts/${a.account_id}`}>
+            <Badge tone="accent">{a.account_name ?? "account"}</Badge>
+          </Link>
+        ) : (
+          <Badge tone="neutral">Main</Badge>
+        )}
         {revoked ? <Badge tone="danger">revoked {dateTime(a.closed_at)}</Badge> : expired && <Badge tone="danger">expired</Badge>}
       </div>
       {a.icon_from && (
@@ -108,7 +114,7 @@ export function ConnectionDetail() {
             <BudgetBar budget={a.budget} />
             {a.balance_msat != null && (
               <p>
-                Balance <Amount msat={a.balance_msat} />
+                Balance of {a.account_name ?? "its account"} <Amount msat={a.balance_msat} />
               </p>
             )}
             <p className="text-muted">
@@ -187,7 +193,10 @@ export function ConnectionDetail() {
       {editing && <EditConnection app={a} onClose={() => setEditing(false)} onDone={() => void mutate()} />}
       <Modal open={revoking} onClose={() => setRevoking(false)} title="Revoke this connection?">
         <div className="space-y-4">
-          <p className="text-sm text-muted">The app loses access immediately. Its payment history stays in your wallet.</p>
+          <p className="text-sm text-muted">
+            The app loses access immediately. Its payment history stays in your wallet.
+            {a.account_id != null && ` The account ${a.account_name ?? ""} keeps its balance and its other connections.`}
+          </p>
           {a.scopes.includes(SUPERUSER_SCOPE) && (
             <p className="text-sm text-muted">Connections this app created are revoked with it.</p>
           )}
@@ -198,7 +207,7 @@ export function ConnectionDetail() {
             onClick={async () => {
               try {
                 await api.del(`/api/apps/${a.id}`);
-                nav("/connections");
+                nav(a.account_id != null ? `/accounts/${a.account_id}` : "/connections");
               } catch (e) {
                 setErr(e instanceof Error ? e.message : String(e));
               }
@@ -219,7 +228,6 @@ function EditConnection({ app, onClose, onDone }: { app: AppConn; onClose: () =>
     scopes: app.scopes.filter((s) => s !== SUPERUSER_SCOPE),
     budgetSats: app.max_amount_msat ? String(app.max_amount_msat / 1000) : "",
     renewal: app.budget_renewal,
-    isolated: app.isolated,
   });
   const [error, setError] = useState<string | null>(null);
   return (
@@ -228,7 +236,7 @@ function EditConnection({ app, onClose, onDone }: { app: AppConn; onClose: () =>
         <Field label="Name">
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <ScopeForm value={form} onChange={setForm} lockIsolated />
+        <ScopeForm value={form} onChange={setForm} inAccount={app.account_id != null} />
         <details className="text-sm">
           <summary className="cursor-pointer text-muted">Advanced</summary>
           <div className="pt-3">

@@ -1,6 +1,6 @@
 import { ArrowDown, ClipboardText, Lightning, LinkSimple, SlidersHorizontal, Warning, type Icon } from "@phosphor-icons/react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { Alert } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
@@ -14,16 +14,22 @@ import { ScopeForm, type ScopeFormValue } from "./ScopeForm";
 import { SUPERUSER_SCOPE, SuperuserToggle, SuperuserWarning } from "./Superuser";
 import { EXPIRIES, PRESETS, renewalPhrase, type Preset } from "./scopes";
 import { linkLud16 } from "../../lib/pairing";
+import { BalancePicker, balanceFields, balanceLabel, inAccount, useAccounts, type Balance } from "./BalancePicker";
 
 const PRESET_ICONS: Record<Preset, Icon> = { receive: ArrowDown, full: Lightning, custom: SlidersHorizontal };
 
 type Way = "create" | "request";
 
+/** `?account=<id>` (from an account's page): the connection uses that account, fixed. */
 export function NewConnection() {
+  const [params] = useSearchParams();
+  const fixedAccount = Number(params.get("account")) || null;
+  const accounts = useAccounts();
+  const [balance, setBalance] = useState<Balance>(fixedAccount ? { kind: "account", id: fixedAccount } : { kind: "main" });
   const [way, setWay] = useState<Way>("create");
   const [name, setName] = useState("");
   const [preset, setPreset] = useState<Preset>("full");
-  const [form, setForm] = useState<ScopeFormValue>({ scopes: PRESETS.find((p) => p.id === "full")?.scopes ?? [], budgetSats: "10000", renewal: "monthly", isolated: false });
+  const [form, setForm] = useState<ScopeFormValue>({ scopes: PRESETS.find((p) => p.id === "full")?.scopes ?? [], budgetSats: "10000", renewal: "monthly" });
   const [expiry, setExpiry] = useState<number | null>(null);
   const [relays, setRelays] = useState("");
   const [superuser, setSuperuser] = useState(false);
@@ -54,8 +60,8 @@ export function NewConnection() {
                 )}
           </CardContent>
         </Card>
-        <Link to={`/connections/${created.app.id}`} className="text-sm text-accent">
-          Done, go to the connection
+        <Link to={fixedAccount ? `/accounts/${fixedAccount}` : `/connections/${created.app.id}`} className="text-sm text-accent">
+          {fixedAccount ? "Done, back to the account" : "Done, go to the connection"}
         </Link>
       </div>
     );
@@ -63,6 +69,8 @@ export function NewConnection() {
 
   const budget = parseSats(form.budgetSats);
   const pays = form.scopes.includes("pay_invoice");
+  const shared = inAccount(balance);
+  const needsName = balance.kind === "new" && !balance.name.trim();
   const expiryLabel = EXPIRIES.find((e) => e.days === expiry)?.label ?? "Never";
   const create = async () => {
     setBusy(true);
@@ -71,10 +79,11 @@ export function NewConnection() {
       const relayList = relays.split(/\s+/).filter(Boolean);
       const r = await api.post<{ app: AppConn; pairing_uri: string }>("/api/apps", {
         name: name.trim(),
-        scopes: superuser ? [...form.scopes, SUPERUSER_SCOPE] : form.scopes,
+        // The node key is not an account's: no signing inside one.
+        scopes: [...form.scopes.filter((s) => !(shared && s === "sign_message")), ...(superuser ? [SUPERUSER_SCOPE] : [])],
         max_amount_msat: pays && budget ? budget * 1000 : 0,
         budget_renewal: form.renewal,
-        isolated: form.isolated,
+        ...balanceFields(balance),
         expires_at: expiry ? Math.floor(Date.now() / 1000) + expiry * 86400 : undefined,
         relay_urls: relayList.length ? relayList : undefined,
       });
@@ -90,8 +99,13 @@ export function NewConnection() {
     <div className="mx-auto max-w-2xl space-y-6">
       <div className="space-y-1">
         <h1 className="text-3xl font-semibold">New connection</h1>
-        <p className="text-sm text-muted">Let an app use this wallet over Nostr Wallet Connect.</p>
+        <p className="text-sm text-muted">
+          {fixedAccount
+            ? `Let an app use the account ${balanceLabel(balance, accounts)} over Nostr Wallet Connect.`
+            : "Let an app use this wallet over Nostr Wallet Connect."}
+        </p>
       </div>
+      {!fixedAccount && (
       <Tabs<Way>
         tabs={[
           { id: "create", label: "Create a link" },
@@ -100,7 +114,8 @@ export function NewConnection() {
         value={way}
         onChange={setWay}
       />
-      {way === "request" ? (
+      )}
+      {way === "request" && !fixedAccount ? (
         <AppRequest />
       ) : (
         <Card>
@@ -122,7 +137,9 @@ export function NewConnection() {
                 onChange={choose}
               />
             </Group>
+            {!fixedAccount && <BalancePicker value={balance} onChange={setBalance} />}
             <ScopeForm
+              inAccount={shared}
               value={form}
               onChange={(v) => {
                 setForm(v);
@@ -163,7 +180,7 @@ export function NewConnection() {
               </div>
               <div>
                 <dt className="text-xs text-muted">Balance</dt>
-                <dd className="font-medium">{form.isolated ? "Its own" : "This wallet's"}</dd>
+                <dd className="font-medium">{balanceLabel(balance, accounts)}</dd>
               </div>
               <div>
                 <dt className="text-xs text-muted">Expires</dt>
@@ -175,7 +192,7 @@ export function NewConnection() {
                 {error}
               </Alert>
             )}
-            <Button size="lg" className="w-full" disabled={busy || !name.trim()} onClick={() => void create()}>
+            <Button size="lg" className="w-full" disabled={busy || !name.trim() || needsName} onClick={() => void create()}>
               <LinkSimple size={18} /> {busy ? "Creating…" : "Create connection"}
             </Button>
           </CardContent>

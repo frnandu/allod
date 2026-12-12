@@ -2880,11 +2880,17 @@ describe("connections", () => {
     fireEvent.click(screen.getByRole("button", { name: "No limit" }));
     expect(await screen.findByText("No budget")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "1,000" }));
-    fireEvent.click(screen.getByRole("switch", { name: "Isolated balance" }));
-    fireEvent.click(screen.getByRole("button", { name: /Create connection/ }));
+    // A balance of its own: a new account, named inline, on the same screen.
+    fireEvent.change(screen.getByRole("combobox", { name: "Balance" }), { target: { value: "new" } });
+    const create = screen.getByRole("button", { name: /Create connection/ });
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "New account name" }), { target: { value: "Till" } });
+    expect(screen.getByRole("checkbox", { name: /Sign messages/ })).toHaveProperty("disabled", true);
+    fireEvent.click(create);
     await waitFor(() => expect(created).not.toBe(""));
     const body = JSON.parse(created);
-    expect(body).toMatchObject({ name: "Shop", max_amount_msat: 1_000_000, budget_renewal: "weekly", isolated: true });
+    expect(body).toMatchObject({ name: "Shop", max_amount_msat: 1_000_000, budget_renewal: "weekly", new_account: { name: "Till" } });
+    expect(body.scopes).not.toContain("sign_message");
     expect(body.expires_at - Math.floor(Date.now() / 1000)).toBeGreaterThan(29 * 86400);
   });
 
@@ -3055,7 +3061,7 @@ describe("connections", () => {
       kind: "connection",
       app_pubkey: "aa".repeat(32),
       wallet_pubkey: "bb".repeat(32),
-      isolated: false,
+      account_id: null,
       max_amount_msat: 0,
       budget_renewal: "monthly",
       expires_at: null,
@@ -3093,7 +3099,7 @@ describe("connections", () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const app = {
       id: 7, name: "Allod for Android", description: "", kind: "connection", app_pubkey: "aa".repeat(32),
-      wallet_pubkey: "bb".repeat(32), isolated: false, max_amount_msat: 0, budget_renewal: "monthly",
+      wallet_pubkey: "bb".repeat(32), account_id: null, max_amount_msat: 0, budget_renewal: "monthly",
       expires_at: null, metadata: {}, relay_urls: null, created_at: 1, last_used_at: null,
       closed_at: null as number | null, scopes: ["superuser", "get_balance"], budget: null, balance_msat: null,
       requests: [],
@@ -3130,7 +3136,7 @@ describe("connection push devices", () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const app = {
       id: 7, name: "Allod PoC", description: "", kind: "connection", app_pubkey: "aa".repeat(32),
-      wallet_pubkey: "bb".repeat(32), isolated: false, max_amount_msat: 0, budget_renewal: "monthly",
+      wallet_pubkey: "bb".repeat(32), account_id: null, max_amount_msat: 0, budget_renewal: "monthly",
       expires_at: null, metadata: {}, relay_urls: null, created_at: 1, last_used_at: null,
       scopes: ["notifications", "get_balance"], budget: null, balance_msat: null, requests: [],
     };
@@ -3342,7 +3348,7 @@ describe("accounts", () => {
     kind: "account",
     app_pubkey: "cc".repeat(32),
     wallet_pubkey: "dd".repeat(32),
-    isolated: true,
+    account_id: 5,
     max_amount_msat: 0,
     budget_renewal: "never",
     expires_at: null,
@@ -3407,6 +3413,54 @@ describe("accounts", () => {
     expect(identity.textContent).toContain("⚡");
     expect(document.querySelector('img[src="/nostr.png"]')).not.toBeNull();
     await waitFor(() => expect(document.querySelector('img[src="https://example.org/kid.png"]')).not.toBeNull());
+  });
+
+  it("lists accounts an app made under that app, after the owner's", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const made = { ...account, id: 8, name: "Alby Go wallet", created_by_app_id: 3, created_by_name: "Alby Go", balance_msat: 0 };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/accounts": () => ({ items: [made, account], total: 2 }),
+      "/api/accounts/summary": () => ({ count: 2, total_balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+    });
+    renderAt("/accounts");
+    const heading = await screen.findByRole("heading", { name: "Created by Alby Go" });
+    const kids = screen.getByText("Kids");
+    // The owner's account comes first, the app's after its heading.
+    expect(kids.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(heading.compareDocumentPosition(screen.getByText("Alby Go wallet")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("lists an account's connections and adds one with the balance fixed to it", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let created = "";
+    const till = { ...account, id: 9, kind: "connection", name: "Till", account_name: "Kids", budget: null };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/accounts": () => ({ items: [account], total: 1 }),
+      "/api/accounts/5": () => ({ ...account, connections: [till, account] }),
+      "/api/accounts/5/statement": () => ({ items: [], total: 0, balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+      "/api/apps": (init) => {
+        created = String(init?.body);
+        return { app: { ...till, id: 10, name: "Phone" }, pairing_uri: "nostr+walletconnect://aa?relay=wss%3A%2F%2Fr.example&secret=ff" };
+      },
+    });
+    renderAt("/accounts/5");
+    expect(await screen.findByText("Till")).toBeTruthy();
+    expect(screen.getByText("Kids (made with the account)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: /Add/ }));
+    expect(await screen.findByText(/use the account Kids/)).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Balance" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Paste an app's link" })).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/e.g. Damus/), { target: { value: "Phone" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create connection/ }));
+    await waitFor(() => expect(created).not.toBe(""));
+    expect(JSON.parse(created)).toMatchObject({ name: "Phone", account_id: 5 });
+    expect(await screen.findByRole("link", { name: "Done, back to the account" })).toBeTruthy();
   });
 
   it("shows every Main Lightning address without a count suffix", async () => {

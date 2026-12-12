@@ -1,5 +1,5 @@
-//! Accounts (SPEC §10, §11.3, M6): isolated balances on the node, each with its own NWC
-//! connection, funded from and returned to Main by internal transfers.
+//! Accounts (SPEC §10, §11.3, M6): separate balances on the node, each used by any number
+//! of NWC connections, funded from and returned to Main by internal transfers.
 
 use allod_core::apps::{AppView, NewApp};
 use allod_core::wallet::accounts::StatementQuery;
@@ -54,16 +54,23 @@ pub async fn summary(State(state): State<AppState>, _auth: Auth) -> Result<Json<
     Ok(Json(json!({"count": count, "total_balance_msat": total})))
 }
 
-/// `GET /api/accounts/{id}`
+/// `GET /api/accounts/{id}`: the account, its live connections (its own key among them
+/// when it has one) and the latest requests of its own key.
 pub async fn get(
     State(state): State<AppState>,
     _auth: Auth,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     let app = account(&state, id).await?;
-    let requests = apps(&state)?.requests(id, 20).await?;
+    let svc = apps(&state)?;
+    let requests = svc.requests(id, 20).await?;
+    let mut connections = Vec::new();
+    for c in svc.account_connections(id).await? {
+        connections.push(view(&state, c).await?);
+    }
     let mut v = serde_json::to_value(view(&state, app).await?).unwrap_or_default();
     v["requests"] = serde_json::to_value(requests).unwrap_or_default();
+    v["connections"] = serde_json::to_value(connections).unwrap_or_default();
     Ok(Json(v))
 }
 
@@ -223,8 +230,8 @@ pub struct CloseParams {
     sweep: bool,
 }
 
-/// `DELETE /api/accounts/{id}?sweep=true`: closes the account. Without `sweep` it must
-/// be empty. Sweeping a balance to Main needs a fresh NIP-98 signature over this exact
+/// `DELETE /api/accounts/{id}?sweep=true`: closes the account and revokes its
+/// connections. Without `sweep` it must be empty. Sweeping a balance to Main needs a fresh NIP-98 signature over this exact
 /// request (SPEC §11.1).
 pub async fn close(
     State(state): State<AppState>,

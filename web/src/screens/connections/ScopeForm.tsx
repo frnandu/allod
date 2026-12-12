@@ -1,5 +1,4 @@
 import { Check } from "@phosphor-icons/react";
-import { Switch } from "../../components/ui/extras";
 import { parseSats, unitLabel } from "../../lib/format";
 import { cn } from "../../lib/utils";
 import { Group, Segmented } from "./controls";
@@ -9,17 +8,17 @@ export interface ScopeFormValue {
   scopes: string[];
   budgetSats: string;
   renewal: string;
-  isolated: boolean;
 }
 
+/** `inAccount`: the connection spends from an account, so it cannot sign with the node key. */
 export function ScopeForm({
   value,
   onChange,
-  lockIsolated,
+  inAccount,
 }: {
   value: ScopeFormValue;
   onChange: (v: ScopeFormValue) => void;
-  lockIsolated?: boolean;
+  inAccount?: boolean;
 }) {
   const toggle = (id: string) =>
     onChange({ ...value, scopes: value.scopes.includes(id) ? value.scopes.filter((s) => s !== id) : [...value.scopes, id] });
@@ -30,7 +29,7 @@ export function ScopeForm({
       <Group id="scope-permissions" title="Permissions" hint={`${value.scopes.length} of ${SCOPES.length} allowed`}>
         <div className="grid gap-2 sm:grid-cols-2">
           {SCOPES.map((s) => {
-            const disabled = s.id === "sign_message" && value.isolated;
+            const disabled = s.id === "sign_message" && !!inAccount;
             const on = value.scopes.includes(s.id) && !disabled;
             return (
               <label
@@ -118,19 +117,6 @@ export function ScopeForm({
         </Group>
       )}
 
-      {!lockIsolated && (
-        <div className="flex items-start justify-between gap-4 rounded-xl border border-line p-4">
-          <div>
-            <p className="text-sm font-medium">Isolated balance</p>
-            <p className="text-xs text-muted">The connection gets its own balance and sees only its own payments.</p>
-          </div>
-          <Switch
-            label="Isolated balance"
-            checked={value.isolated}
-            onChange={(on) => onChange({ ...value, isolated: on, scopes: on ? value.scopes.filter((s) => s !== "sign_message") : value.scopes })}
-          />
-        </div>
-      )}
     </div>
   );
 }

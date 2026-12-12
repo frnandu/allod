@@ -38,14 +38,13 @@ pub(crate) fn apps(state: &AppState) -> Result<Arc<AppService>, ApiError> {
     })
 }
 
-/// The ledger a connection uses decides its address: an isolated one (an account) its own,
-/// any other Main's.
+/// The wallet a connection uses decides its address: its account's, else Main's.
 pub(crate) async fn link_with_lud16(
     state: &AppState,
     app: &allod_core::App,
     uri: String,
 ) -> String {
-    let target = app.isolated.then_some(app.id);
+    let target = app.account_id;
     let lud16 = match &state.domains {
         Some(d) => d.lud16_of(target).await,
         None => None,
@@ -80,7 +79,8 @@ pub async fn get(
     Ok(Json(v))
 }
 
-/// `POST /api/apps` → `{app, pairing_uri?}`
+/// `POST /api/apps` → `{app, pairing_uri?}`. `account_id` puts the connection in an open
+/// account, `new_account: {name}` in a new, empty one; neither: Main.
 pub async fn create(
     State(state): State<AppState>,
     auth: Auth,
@@ -164,7 +164,7 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     auth.require_full()?;
     let now = unix_now();
-    let revoked = apps(&state)?.revoke(id, &*wallet(&state)?, now).await?;
+    let revoked = apps(&state)?.revoke(id, now).await?;
     if !revoked.is_empty() {
         audit(&state, "app_revoked", json!({"app_id": id, "revoked": revoked}), now).await;
     }

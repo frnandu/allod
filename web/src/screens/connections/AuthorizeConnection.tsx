@@ -16,6 +16,7 @@ import {
   safeIcon,
   type AuthRequest,
 } from "../../lib/nwcAuth";
+import { BalancePicker, type Balance } from "./BalancePicker";
 import { NewConnection } from "./NewConnection";
 
 interface Authorized {
@@ -64,8 +65,11 @@ function Confirm({ request }: { request: AuthRequest }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Authorized | null>(null);
   const [declined, setDeclined] = useState(false);
-
   const name = request.name ?? "An app";
+  // An app that asks for a balance of its own gets a new account, named after it unless
+  // the owner picks another wallet.
+  const [balance, setBalance] = useState<Balance>(request.isolated ? { kind: "new", name } : { kind: "main" });
+
   const icon = safeIcon(request.icon);
   // Fetched by Allod, so the app's site does not learn who looks at the request, or when.
   const { data: iconPreview } = useSWR(
@@ -93,7 +97,9 @@ function Confirm({ request }: { request: AuthRequest }) {
         optional_request_methods: request.optionalRequestMethods,
         granted_optional_methods: optional,
         notification_types: types,
-        isolated: request.isolated,
+        isolated: balance.kind === "new",
+        account_id: balance.kind === "account" ? balance.id : undefined,
+        account_name: balance.kind === "new" ? balance.name.trim() : undefined,
         metadata: request.metadata,
         relays: request.relays,
       });
@@ -215,8 +221,6 @@ function Confirm({ request }: { request: AuthRequest }) {
             </dd>
             <dt className="text-muted">Expires</dt>
             <dd>{request.expiresAt ? dateTime(request.expiresAt) : "Never"}</dd>
-            <dt className="text-muted">Balance</dt>
-            <dd>{request.isolated ? "Its own, separate from yours" : "Your main balance"}</dd>
             {request.relays.length > 0 && (
               <>
                 <dt className="text-muted">Answer goes to</dt>
@@ -224,6 +228,8 @@ function Confirm({ request }: { request: AuthRequest }) {
               </>
             )}
           </dl>
+
+          <BalancePicker value={balance} onChange={setBalance} />
 
           {unknown.length > 0 && (
             <Alert tone="danger" title="Allod cannot give what this app needs">
@@ -244,7 +250,7 @@ function Confirm({ request }: { request: AuthRequest }) {
             <Button variant="secondary" className="flex-1" disabled={busy} onClick={decline}>
               Decline
             </Button>
-            <Button className="flex-1" disabled={busy || unknown.length > 0} onClick={() => void approve()}>
+            <Button className="flex-1" disabled={busy || unknown.length > 0 || (balance.kind === "new" && !balance.name.trim())} onClick={() => void approve()}>
               {busy ? "Connecting…" : "Approve"}
             </Button>
           </div>

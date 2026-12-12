@@ -36,15 +36,21 @@ async fn setup() -> T {
 }
 
 async fn add_account(t: &T, name: &str) -> i64 {
-    sqlx::query_scalar(
-        "INSERT INTO apps (name, kind, app_pubkey, isolated, created_at, updated_at) \
-         VALUES ($1, 'account', $2, TRUE, 0, 0) RETURNING id",
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO apps (name, kind, app_pubkey, created_at, updated_at) \
+         VALUES ($1, 'account', $2, 0, 0) RETURNING id",
     )
     .bind(name)
     .bind(format!("pk-{name}"))
     .fetch_one(&t.pool)
     .await
-    .unwrap()
+    .unwrap();
+    sqlx::query("UPDATE apps SET account_id = id WHERE id = $1")
+        .bind(id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    id
 }
 
 #[tokio::test]
@@ -2941,7 +2947,11 @@ async fn delegated_invoice_lookup_rejects_duplicate_payment_hash() {
     .unwrap();
     drop(c);
 
-    let error = t.wallet.lookup_for_app(owner, true, Some(&hash), None).await.unwrap_err();
+    let error = t
+        .wallet
+        .lookup_for_app(owner, crate::apps::Visibility::Account(owner), Some(&hash), None)
+        .await
+        .unwrap_err();
 
     assert!(error.to_string().contains("several payments match"), "{error}");
 }

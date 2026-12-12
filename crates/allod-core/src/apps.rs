@@ -1,6 +1,10 @@
 //! NWC connections ("apps"): scopes, budgets, visibility and wallet keys (SPEC §6.2,
-//! §8.6, §9). Accounts (`kind = 'account'`, SPEC §10) share the table: they are isolated
-//! apps with fixed scopes that the owner creates, funds and closes from the UI.
+//! §8.6, §9). Accounts (`kind = 'account'`, SPEC §10) share the table: an account row is
+//! a wallet (balance, names, addresses, statement) that the owner funds and closes from
+//! the UI. Every connection belongs to one wallet: `account_id` names its account,
+//! `NULL` is Main. An account's `account_id` is its own id; an account made before
+//! connections could share one keeps its own key as its first connection, one made
+//! since has none (`wallet_pubkey IS NULL`) and only holds connections.
 
 use std::sync::Arc;
 
@@ -93,7 +97,7 @@ pub fn extensions(methods: &[String], notifications: bool) -> Vec<&'static str> 
     out
 }
 
-/// Scopes of every account (SPEC §10).
+/// Scopes of the connection made with an account on the Accounts page (SPEC §10).
 pub const ACCOUNT_SCOPES: &[&str] = &[
     "pay_invoice",
     "get_balance",
@@ -261,8 +265,12 @@ pub struct App {
     pub description: String,
     pub kind: String,
     pub app_pubkey: String,
+    /// `None`: no key of its own (an account that only holds connections, or whose own
+    /// key was revoked).
     pub wallet_pubkey: Option<String>,
-    pub isolated: bool,
+    /// The account whose balance this connection uses; `None`: Main. An account's is
+    /// its own id.
+    pub account_id: Option<i64>,
     pub max_amount_msat: i64,
     pub budget_renewal: String,
     pub expires_at: Option<i64>,
@@ -301,19 +309,37 @@ impl App {
         self.kind == "account"
     }
 
-    /// Whether NWC shows this app only the transactions it made itself: isolated
-    /// connections, and the receive-only connections Allod makes for Lightning address
-    /// services (Alby, ZEUS Pay), which credit Main but must not read its history.
-    pub fn own_rows_only(&self) -> bool {
-        self.isolated
-            || matches!(
-                self.metadata.get("allod_kind").and_then(Value::as_str),
-                Some("alby" | "zeus_pay")
-            )
+    /// Whether this connection spends from an account rather than Main.
+    pub fn in_account(&self) -> bool {
+        self.account_id.is_some()
+    }
+
+    /// Whether NWC requests can reach this row: it has a wallet key. An account made
+    /// since accounts hold connections has none; nor has one whose own key was revoked.
+    pub fn has_key(&self) -> bool {
+        self.wallet_pubkey.is_some()
+    }
+
+    /// The transactions NWC shows this connection (SPEC §9.3): a connection inside an
+    /// account sees the account's; the receive-only connections Allod makes for
+    /// Lightning address services (Alby, ZEUS Pay) credit Main but see only their own
+    /// invoices; any other connection sees Main's owner-made rows and its own.
+    pub fn visibility(&self) -> Visibility {
+        if let Some(account) = self.account_id {
+            return Visibility::Account(account);
+        }
+        if matches!(
+            self.metadata.get("allod_kind").and_then(Value::as_str),
+            Some("alby" | "zeus_pay")
+        ) {
+            Visibility::Own
+        } else {
+            Visibility::Main
+        }
     }
 
     /// The account a Lightning address service's connection makes invoices for (SPEC
-    /// §12.6); `None`: its own (Main for non-isolated connections).
+    /// §12.6); `None`: its own wallet.
     pub fn credit_account(&self) -> Option<i64> {
         if self.created_by_app_id.is_some() {
             return None;
@@ -364,7 +390,7 @@ fn split_list(s: Option<String>) -> Option<Vec<String>> {
 }
 
 const APP_COLUMNS: &str = "id, name, description, kind, app_pubkey, wallet_pubkey, \
-    CAST(isolated AS INTEGER) AS isolated, max_amount_msat, budget_renewal, expires_at, \
+    account_id, max_amount_msat, budget_renewal, expires_at, \
     created_by_app_id, lud16_username, metadata, relay_urls, created_at, updated_at, \
     last_used_at, closed_at, auth_state, auth_relays, methods, notification_types, icon, icon_from";
 
@@ -378,7 +404,7 @@ fn app_from_row(r: &AnyRow) -> Result<App, sqlx::Error> {
         kind: r.try_get("kind")?,
         app_pubkey: r.try_get("app_pubkey")?,
         wallet_pubkey: r.try_get("wallet_pubkey")?,
-        isolated: r.try_get::<i64, _>("isolated")? != 0,
+        account_id: r.try_get("account_id")?,
         max_amount_msat: r.try_get("max_amount_msat")?,
         budget_renewal: r.try_get("budget_renewal")?,
         expires_at: r.try_get("expires_at")?,
@@ -400,11 +426,18 @@ fn app_from_row(r: &AnyRow) -> Result<App, sqlx::Error> {
     })
 }
 
+/// A new, empty account made together with the connection that uses it.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NewAccountRef {
+    pub name: String,
+}
+
 /// Request to create a connection.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct NewApp {
     pub name: String,
-    /// `connection` (default) or `account` (SPEC §10: isolated, fixed scopes).
+    /// `connection` (default) or `account`: an account whose own key is its first
+    /// connection (the Accounts page, SPEC §10; owner only).
     pub kind: Option<String>,
     #[serde(default)]
     pub description: String,
@@ -417,8 +450,10 @@ pub struct NewApp {
     pub max_amount_msat: Option<i64>,
     pub budget_renewal: Option<String>,
     pub expires_at: Option<i64>,
-    #[serde(default)]
-    pub isolated: bool,
+    /// The open account the connection spends from and is credited to; `None`: Main.
+    pub account_id: Option<i64>,
+    /// Instead of `account_id`: a new, empty account for the connection.
+    pub new_account: Option<NewAccountRef>,
     pub metadata: Option<Value>,
     pub relay_urls: Option<Vec<String>>,
     /// Lightning address username (SPEC §12).
@@ -572,8 +607,15 @@ pub struct AuthorizeRequest {
     pub granted_optional_methods: Option<Vec<String>>,
     #[serde(default)]
     pub notification_types: Vec<String>,
+    /// The client asks for a balance of its own: the connection gets a new, empty
+    /// account. Ignored when `account_id` is set.
     #[serde(default)]
     pub isolated: bool,
+    /// The owner's choice: the account the connection uses (`None`: Main, unless
+    /// `isolated`).
+    pub account_id: Option<i64>,
+    /// Name of the new account when `isolated` (default: the connection's name).
+    pub account_name: Option<String>,
     pub metadata: Option<Value>,
     /// The app's icon (`icon` of the request), shown next to the connection.
     pub icon: Option<String>,
@@ -582,13 +624,14 @@ pub struct AuthorizeRequest {
     pub relays: Vec<String>,
 }
 
-/// Whether a connection made on a client's request can get this method.
-pub fn grantable_method(method: &str, isolated: bool, bolt12: bool) -> bool {
+/// Whether a connection made on a client's request can get this method. One inside an
+/// account cannot sign with the node key, which is not the account's.
+pub fn grantable_method(method: &str, in_account: bool, bolt12: bool) -> bool {
     IMPLEMENTED_METHODS.contains(&method)
         // Delegating access is the owner's own decision, made in Allod.
         && method != "create_connection"
         && (bolt12 || method != "make_offer")
-        && !(isolated && method == "sign_message")
+        && !(in_account && method == "sign_message")
 }
 
 /// NWC-08: the client's `state` (at least 128 bits, lowercase hex) and the relays its
@@ -622,9 +665,10 @@ pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, App
     let pubkey = validate_hex_pubkey(&req.pubkey)?;
     let state = req.state.as_str();
     validate_auth_request(state, &req.relays)?;
+    let in_account = req.isolated || req.account_id.is_some();
     let mut methods: Vec<String> = Vec::new();
     for m in &req.request_methods {
-        if !grantable_method(m, req.isolated, bolt12) {
+        if !grantable_method(m, in_account, bolt12) {
             return Err(bad(format!("{m} cannot be granted, so this request cannot be approved")));
         }
         if !methods.contains(m) {
@@ -638,7 +682,7 @@ pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, App
     }
     let optional = req.granted_optional_methods.as_ref().unwrap_or(&req.optional_request_methods);
     for m in optional {
-        if grantable_method(m, req.isolated, bolt12) && !methods.contains(m) {
+        if grantable_method(m, in_account, bolt12) && !methods.contains(m) {
             methods.push(m.clone());
         }
     }
@@ -673,14 +717,25 @@ pub fn authorization(req: &AuthorizeRequest, bolt12: bool) -> Result<NewApp, App
     }
     let name: String =
         req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("App").into();
+    let name: String = name.chars().take(100).collect();
+    let new_account = (req.account_id.is_none() && req.isolated).then(|| NewAccountRef {
+        name: req
+            .account_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&name)
+            .into(),
+    });
     Ok(NewApp {
-        name: name.chars().take(100).collect(),
+        name,
         pubkey: Some(pubkey),
         scopes,
         max_amount_msat: req.max_amount,
         budget_renewal: Some(renewal.into()),
         expires_at: req.expires_at,
-        isolated: req.isolated,
+        account_id: req.account_id,
+        new_account,
         metadata: req.metadata.clone().filter(|m| !m.is_null()),
         auth_state: Some(state.into()),
         auth_relays: Some(req.relays.clone()).filter(|r| !r.is_empty()),
@@ -722,13 +777,19 @@ mod double_option {
     }
 }
 
-/// A connection with its budget usage and (for isolated ones) balance.
+/// A connection with its budget usage and, inside an account, the account's name and
+/// balance.
 #[derive(Debug, Clone, Serialize)]
 pub struct AppView {
     #[serde(flatten)]
     pub app: App,
     pub budget: Option<Budget>,
     pub balance_msat: Option<i64>,
+    /// The name of the account the connection uses; `None`: Main.
+    pub account_name: Option<String>,
+    /// For an account made by a connection (`create_connection`): that connection's
+    /// name, so the Accounts page can group what each app made.
+    pub created_by_name: Option<String>,
 }
 
 /// One logged NWC request (method and outcome only, SPEC §6.2).
@@ -749,15 +810,15 @@ fn validate_hex_pubkey(pk: &str) -> Result<String, AppError> {
     }
 }
 
-fn validate_scopes(scopes: &[String], isolated: bool) -> Result<Vec<String>, AppError> {
+fn validate_scopes(scopes: &[String], in_account: bool) -> Result<Vec<String>, AppError> {
     let mut out: Vec<String> = Vec::new();
     for s in scopes {
         if !SCOPES.contains(&s.as_str()) {
             return Err(AppError::BadRequest(format!("unknown scope: {s}")));
         }
-        if isolated && s == "sign_message" {
+        if in_account && s == "sign_message" {
             return Err(AppError::BadRequest(
-                "sign_message cannot be granted to an isolated connection".into(),
+                "sign_message cannot be granted to a connection inside an account: the node key is not the account's".into(),
             ));
         }
         if !out.contains(s) {
@@ -1044,8 +1105,8 @@ impl AppService {
         uri
     }
 
-    /// The addresses a connection's wallet can be paid at (`get_info` metadata): an isolated
-    /// connection's (an account) own, any other's Main's. `None` for a connection that may
+    /// The addresses a connection's wallet can be paid at (`get_info` metadata): its
+    /// account's own, else Main's. `None` for a connection that may
     /// not receive, so a pay-only app does not learn the owner's names; an empty list says
     /// there are none (the app then forgets the ones it knew).
     pub async fn lightning_addresses(
@@ -1057,7 +1118,7 @@ impl AppService {
         if !methods.iter().any(|m| m == "make_invoice" || m == "make_offer") {
             return None;
         }
-        Some(crate::domains::live_addresses(&self.pool, app.isolated.then_some(app.id)).await)
+        Some(crate::domains::live_addresses(&self.pool, app.account_id).await)
     }
 
     /// Adds the wallet's Lightning address to a pairing URI (`lud16`, NIP-47), so the
@@ -1107,14 +1168,33 @@ impl AppService {
         Ok(Some(app))
     }
 
-    /// Connections (not accounts) that are not revoked, newest first.
+    /// Every connection that is not revoked, newest first: on Main or in an account,
+    /// including an account's own key.
     pub async fn list(&self) -> Result<Vec<App>, AppError> {
-        self.query_list("kind = 'connection' AND closed_at IS NULL").await
+        self.query_list("closed_at IS NULL AND wallet_pubkey IS NOT NULL").await
     }
 
-    /// Every app that answers NWC requests: connections and open accounts.
+    /// The live connections of an account, newest first (its own key included).
+    pub async fn account_connections(&self, account_id: i64) -> Result<Vec<App>, AppError> {
+        let rows = sqlx::query(&format!(
+            "SELECT {APP_COLUMNS} FROM apps WHERE account_id = $1 AND closed_at IS NULL \
+             AND wallet_pubkey IS NOT NULL ORDER BY id DESC"
+        ))
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let mut app = app_from_row(r)?;
+            self.load_scopes(&mut app).await?;
+            out.push(app);
+        }
+        Ok(out)
+    }
+
+    /// Every app that answers NWC requests: open connections with a key.
     pub async fn list_nwc(&self) -> Result<Vec<App>, AppError> {
-        self.query_list("closed_at IS NULL").await
+        self.query_list("closed_at IS NULL AND wallet_pubkey IS NOT NULL").await
     }
 
     /// Accounts, oldest first. Closed accounts are included only while they still hold
@@ -1151,8 +1231,40 @@ impl AppService {
     pub async fn view(&self, app: App, wallet: &crate::Wallet) -> Result<AppView, AppError> {
         let budget = wallet.budget(app.id).await?;
         let balance_msat =
-            if app.isolated { Some(wallet.app_balance(Some(app.id)).await?) } else { None };
-        Ok(AppView { app, budget, balance_msat })
+            if app.in_account() { Some(wallet.app_balance(Some(app.id)).await?) } else { None };
+        let account_name = match app.account_id {
+            Some(id) if id == app.id => Some(app.name.clone()),
+            Some(id) => self.name_of(id).await?,
+            None => None,
+        };
+        let created_by_name = match app.created_by_app_id {
+            Some(id) if app.is_account() => self.name_of(id).await?,
+            _ => None,
+        };
+        Ok(AppView { app, budget, balance_msat, account_name, created_by_name })
+    }
+
+    async fn name_of(&self, id: i64) -> Result<Option<String>, AppError> {
+        Ok(sqlx::query_scalar("SELECT name FROM apps WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// The open account `id`, or a bad request naming what it is instead.
+    async fn open_account(conn: &mut sqlx::AnyConnection, id: i64) -> Result<(), AppError> {
+        let row: Option<(String, Option<i64>)> =
+            sqlx::query_as("SELECT kind, closed_at FROM apps WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        match row {
+            Some((kind, None)) if kind == "account" => Ok(()),
+            Some((kind, Some(_))) if kind == "account" => {
+                Err(AppError::BadRequest("this account is closed".into()))
+            }
+            _ => Err(AppError::BadRequest("account_id is not an account".into())),
+        }
     }
 
     /// Creates a connection. Returns it and, when Allod generated the client key, the
@@ -1180,9 +1292,16 @@ impl AppService {
                         "accounts can only be created by the owner".into(),
                     ));
                 }
-                // SPEC §10: isolated, fixed scopes, no budget by default.
-                req.isolated = true;
-                req.scopes = ACCOUNT_SCOPES.iter().map(|s| s.to_string()).collect();
+                if req.account_id.is_some() || req.new_account.is_some() {
+                    return Err(AppError::BadRequest(
+                        "an account cannot belong to another account".into(),
+                    ));
+                }
+                // SPEC §10: its own balance; its key gets the account scopes unless the
+                // caller chose others, and no budget by default.
+                if req.scopes.is_empty() {
+                    req.scopes = ACCOUNT_SCOPES.iter().map(|s| s.to_string()).collect();
+                }
                 let mut m = req.metadata.take().unwrap_or(Value::Object(Default::default()));
                 if let Some(o) = m.as_object_mut() {
                     o.insert("allod_kind".into(), "account".into());
@@ -1192,13 +1311,23 @@ impl AppService {
             }
             _ => return Err(AppError::BadRequest("kind must be connection or account".into())),
         }
+        if req.account_id.is_some() && req.new_account.is_some() {
+            return Err(AppError::BadRequest("give account_id or new_account, not both".into()));
+        }
+        let account_name = req.new_account.as_ref().map(|a| a.name.trim().to_string());
+        if account_name.as_ref().is_some_and(|n| n.is_empty() || n.len() > 100) {
+            return Err(AppError::BadRequest(
+                "the account name must be 1 to 100 characters".into(),
+            ));
+        }
+        let in_account = kind == "account" || req.account_id.is_some() || account_name.is_some();
         let username = req.lud16_username.as_deref().map(validate_username).transpose()?;
         if let Some(u) = &username {
             if let Some(owner) = self.username_owner(u, None).await? {
                 return Err(AppError::BadRequest(taken_message(u, &owner)));
             }
         }
-        let scopes = validate_scopes(&req.scopes, req.isolated)?;
+        let scopes = validate_scopes(&req.scopes, in_account)?;
         let renewal = req.budget_renewal.as_deref().unwrap_or("monthly");
         if Renewal::parse(renewal).is_none() {
             return Err(AppError::BadRequest(
@@ -1237,8 +1366,12 @@ impl AppService {
             .execute(&mut *tx)
             .await?;
         }
+        let account_id = match &account_name {
+            Some(n) => Some(Self::insert_account(&mut tx, n, created_by, now).await?),
+            None => req.account_id,
+        };
         let id: i64 = sqlx::query(
-            "INSERT INTO apps (name, description, kind, app_pubkey, isolated, max_amount_msat, \
+            "INSERT INTO apps (name, description, kind, app_pubkey, account_id, max_amount_msat, \
              budget_renewal, expires_at, created_by_app_id, metadata, relay_urls, created_at, updated_at, \
              lud16_username, auth_state, auth_relays, methods, notification_types) \
              VALUES ($1, $2, $12, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $13, $14, $15, $16, $17) \
@@ -1247,7 +1380,7 @@ impl AppService {
         .bind(&name)
         .bind(req.description.trim())
         .bind(&app_pubkey)
-        .bind(req.isolated)
+        .bind(account_id)
         .bind(max)
         .bind(renewal)
         .bind(req.expires_at)
@@ -1270,9 +1403,17 @@ impl AppService {
             e => e.into(),
         })?
         .get(0);
+        // Checked after the first write: a transaction that reads first and then writes
+        // can fail at once with SQLITE_BUSY instead of waiting for another writer.
+        if let Some(account) = req.account_id {
+            Self::open_account(&mut tx, account).await?;
+        }
         let wallet_pubkey = self.wallet_key(id)?.public_hex;
-        sqlx::query("UPDATE apps SET wallet_pubkey = $1 WHERE id = $2")
+        // An account is its own wallet.
+        let own_account = (kind == "account").then_some(id).or(account_id);
+        sqlx::query("UPDATE apps SET wallet_pubkey = $1, account_id = $2 WHERE id = $3")
             .bind(&wallet_pubkey)
+            .bind(own_account)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -1303,6 +1444,34 @@ impl AppService {
         Ok((app, uri))
     }
 
+    /// Inserts an empty account that holds no key of its own (its connections are other
+    /// rows) and returns its id.
+    async fn insert_account(
+        conn: &mut sqlx::AnyConnection,
+        name: &str,
+        created_by: Option<i64>,
+        now: i64,
+    ) -> Result<i64, AppError> {
+        // `app_pubkey` is unique and required: a random key nobody holds.
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO apps (name, kind, app_pubkey, budget_renewal, created_by_app_id, \
+             metadata, created_at, updated_at) VALUES ($1, 'account', $2, 'never', $3, $4, $5, $5) \
+             RETURNING id",
+        )
+        .bind(name)
+        .bind(KeyPair::random().public_hex)
+        .bind(created_by)
+        .bind(r#"{"allod_kind":"account"}"#)
+        .bind(now)
+        .fetch_one(&mut *conn)
+        .await?;
+        sqlx::query("UPDATE apps SET account_id = $1 WHERE id = $1")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        Ok(id)
+    }
+
     pub async fn update(&self, id: i64, patch: AppPatch, now: i64) -> Result<App, AppError> {
         let app = self.get(id).await?;
         if app.closed_at.is_some() {
@@ -1312,8 +1481,15 @@ impl AppService {
                 "this connection was revoked".into()
             }));
         }
-        if app.is_account() && patch.scopes.is_some() {
-            return Err(AppError::BadRequest("the permissions of an account are fixed".into()));
+        let connection_fields = patch.scopes.is_some()
+            || patch.max_amount_msat.is_some()
+            || patch.budget_renewal.is_some()
+            || patch.expires_at.is_some()
+            || patch.relay_urls.is_some();
+        if !app.has_key() && connection_fields {
+            return Err(AppError::BadRequest(
+                "this account has no key of its own: change its connections instead".into(),
+            ));
         }
         let name = patch.name.map(|n| n.trim().to_string()).unwrap_or(app.name.clone());
         if name.is_empty() || name.len() > 100 {
@@ -1370,7 +1546,7 @@ impl AppService {
         .execute(&mut *tx)
         .await?;
         if let Some(scopes) = patch.scopes {
-            let scopes = validate_scopes(&scopes, app.isolated)?;
+            let scopes = validate_scopes(&scopes, app.in_account())?;
             // The owner now decides the permissions: the client's own list no longer
             // narrows them.
             sqlx::query("UPDATE apps SET methods = NULL, notification_types = NULL WHERE id = $1")
@@ -1403,70 +1579,79 @@ impl AppService {
     /// Revokes a connection and every connection it created (`create_connection`), which
     /// answer nothing from then on. The rows are closed, not deleted: their payments keep
     /// their connection, so apps sharing Main never see them, the ledger keeps its
-    /// history, and they still count against the budget of the connection above. An
-    /// isolated connection must be empty first. Returns the ids revoked (`id` first: a
-    /// connection is always older than those it created);
-    /// revoking a revoked connection does nothing.
-    pub async fn revoke(
-        &self,
-        id: i64,
-        wallet: &crate::Wallet,
-        now: i64,
-    ) -> Result<Vec<i64>, AppError> {
+    /// history, and they still count against the budget of the connection above. A
+    /// connection holds no funds (its wallet does), so nothing has to be emptied first.
+    /// An account's own key (an account made before accounts held several connections)
+    /// is taken away instead of closing the row: the account, its balance and its other
+    /// connections stay. So do accounts a revoked connection made, with their funds, for
+    /// the owner to withdraw or close. Returns the ids revoked (`id` first: a connection
+    /// is always older than those it created); revoking a revoked connection does nothing.
+    pub async fn revoke(&self, id: i64, now: i64) -> Result<Vec<i64>, AppError> {
         let app = self.get(id).await?;
-        if app.is_account() {
+        if app.is_account() && !app.has_key() && app.closed_at.is_none() {
             return Err(AppError::BadRequest(
                 "accounts are closed with DELETE /api/accounts/:id".into(),
             ));
         }
-        if app.closed_at.is_some() {
+        if app.closed_at.is_some() || !app.has_key() {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
             "WITH RECURSIVE tree(id) AS ( \
              SELECT id FROM apps WHERE id = $1 \
              UNION ALL SELECT a.id FROM apps a JOIN tree t ON a.created_by_app_id = t.id \
-             ) SELECT a.id, a.name, CAST(a.isolated AS INTEGER) FROM apps a \
-             WHERE a.id IN (SELECT id FROM tree) AND a.closed_at IS NULL ORDER BY a.id",
+             ) SELECT a.id, a.kind FROM apps a WHERE a.id IN (SELECT id FROM tree) \
+             AND a.closed_at IS NULL AND a.wallet_pubkey IS NOT NULL ORDER BY a.id",
         )
         .bind(id)
         .fetch_all(&self.pool)
         .await?;
+        let mut tx = self.pool.begin().await?;
         let mut ids = Vec::with_capacity(rows.len());
         for r in &rows {
-            let (app_id, name, isolated): (i64, String, i64) = (r.get(0), r.get(1), r.get(2));
-            if isolated != 0 && wallet.app_balance(Some(app_id)).await? > 0 {
-                return Err(AppError::BadRequest(if app_id == id {
-                    "this connection still holds funds; move them to Main first".into()
-                } else {
-                    format!("{name}, a connection it created, still holds funds; move them to Main first")
-                }));
+            let (app_id, kind): (i64, String) = (r.get(0), r.get(1));
+            if kind == "account" {
+                sqlx::query(
+                    "UPDATE apps SET wallet_pubkey = NULL, app_pubkey = $1, updated_at = $2 \
+                     WHERE id = $3",
+                )
+                .bind(KeyPair::random().public_hex)
+                .bind(now)
+                .bind(app_id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    "UPDATE apps SET closed_at = $1, updated_at = $1, lud16_username = NULL \
+                     WHERE id = $2 AND closed_at IS NULL",
+                )
+                .bind(now)
+                .bind(app_id)
+                .execute(&mut *tx)
+                .await?;
             }
+            Self::forget_devices(&mut tx, app_id).await?;
             ids.push(app_id);
-        }
-        let mut tx = self.pool.begin().await?;
-        for &app_id in &ids {
-            sqlx::query(
-                "UPDATE apps SET closed_at = $1, updated_at = $1, lud16_username = NULL \
-                 WHERE id = $2 AND closed_at IS NULL",
-            )
-            .bind(now)
-            .bind(app_id)
-            .execute(&mut *tx)
-            .await?;
-            // Nothing more reaches its devices or relays.
-            sqlx::query("DELETE FROM push_subscriptions WHERE app_id = $1")
-                .bind(app_id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM notifications_outbox WHERE app_id = $1 AND state = 'pending'")
-                .bind(app_id)
-                .execute(&mut *tx)
-                .await?;
         }
         tx.commit().await?;
         self.bump();
         Ok(ids)
+    }
+
+    /// Nothing more reaches a revoked connection's devices or relays.
+    pub(crate) async fn forget_devices(
+        conn: &mut sqlx::AnyConnection,
+        app_id: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM push_subscriptions WHERE app_id = $1")
+            .bind(app_id)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM notifications_outbox WHERE app_id = $1 AND state = 'pending'")
+            .bind(app_id)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
     }
 
     /// The name of the app (other than `except`) that has `username`, closed or not.
@@ -1521,7 +1706,8 @@ impl AppService {
     pub async fn regenerate(&self, id: i64, now: i64) -> Result<(App, String), AppError> {
         let kp = KeyPair::random();
         let n = sqlx::query(
-            "UPDATE apps SET app_pubkey = $1, updated_at = $2 WHERE id = $3 AND closed_at IS NULL",
+            "UPDATE apps SET app_pubkey = $1, updated_at = $2 WHERE id = $3 AND closed_at IS NULL \
+             AND wallet_pubkey IS NOT NULL",
         )
         .bind(&kp.public_hex)
         .bind(now)
@@ -1818,16 +2004,31 @@ impl AppService {
     }
 }
 
+/// Which transactions NWC shows a connection (SPEC §9.3), see [`App::visibility`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    /// Main's owner-made rows and its own.
+    Main,
+    /// Only its own rows (and the invoices it asked for on behalf of an account).
+    Own,
+    /// Everything of this account: the rows of every one of its connections, and of the
+    /// account itself (top-ups, address payments).
+    Account(i64),
+}
+
 /// SQL condition for the transactions an app may see (SPEC §9.3), with the app id
 /// bound as `$n`.
-pub fn visibility_clause(isolated: bool, n: usize) -> String {
-    if isolated {
+pub fn visibility_clause(v: Visibility, n: usize) -> String {
+    match v {
+        // The account id is a number from the database, never user text.
+        Visibility::Account(account) => format!(
+            "(app_id IN (SELECT id FROM apps WHERE account_id = {account}) OR via_app_id = ${n})"
+        ),
         // Its own rows, and the invoices it asked for on behalf of an account.
-        format!("(app_id = ${n} OR via_app_id = ${n})")
-    } else {
+        Visibility::Own => format!("(app_id = ${n} OR via_app_id = ${n})"),
         // Main is a shared wallet, but rows made by another delegated app are not
         // public to every other app holding the same wallet.
-        format!("(app_id IS NULL OR app_id = ${n} OR via_app_id = ${n})")
+        Visibility::Main => format!("(app_id IS NULL OR app_id = ${n} OR via_app_id = ${n})"),
     }
 }
 
@@ -1941,6 +2142,13 @@ mod tests {
             },
             true
         ));
+        assert!(refused(
+            |r| {
+                r.account_id = Some(3);
+                r.request_methods.push("sign_message".into())
+            },
+            true
+        ));
         // The same methods as optional ones are simply left out.
         let mut r = request();
         r.optional_request_methods = vec!["pay_keysend".into(), "create_connection".into()];
@@ -2032,7 +2240,7 @@ mod tests {
 
     #[test]
     fn scope_validation() {
-        assert!(validate_scopes(&["sign_message".into()], true).is_err());
+        assert!(validate_scopes(&["sign_message".into()], true).is_err(), "not in an account");
         assert!(validate_scopes(&["sign_message".into()], false).is_ok());
         assert!(validate_scopes(&["nope".into()], false).is_err());
         assert_eq!(

@@ -39,7 +39,7 @@ export function Connections() {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{a.name}</span>
-                    {a.isolated && <Badge tone="accent">isolated</Badge>}
+                    <Badge tone={a.account_id != null ? "accent" : "neutral"}>{a.account_name ?? "Main"}</Badge>
                     {a.expires_at != null && a.expires_at <= now && <Badge tone="danger">expired</Badge>}
                   </div>
                   <p className="text-xs text-muted">
@@ -48,7 +48,7 @@ export function Connections() {
                   </p>
                   {a.balance_msat != null && (
                     <p className="text-xs text-muted">
-                      Balance <Amount msat={a.balance_msat} />
+                      Balance of {a.account_name ?? "its account"} <Amount msat={a.balance_msat} />
                     </p>
                   )}
                 </div>

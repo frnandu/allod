@@ -64,7 +64,7 @@ async fn get_info_permissions_and_metadata() {
         .create(
             NewApp {
                 name: "sub".into(),
-                isolated: true,
+                new_account: Some(allod_core::apps::NewAccountRef { name: "sub".into() }),
                 metadata: Some(json!({"b": "x"})),
                 ..Default::default()
             },
@@ -468,7 +468,9 @@ async fn isolated_connections_need_no_backend_support() {
         .await;
     assert!(r["result"]["wallet_pubkey"].is_string(), "{r}");
     let child = h.apps.by_app_pubkey(&pk).await.unwrap().unwrap();
-    assert!(child.isolated);
+    let account = h.apps.get(child.account_id.expect("in an account")).await.unwrap();
+    assert!(account.is_account() && account.id != child.id);
+    assert_eq!(account.created_by_app_id, child.created_by_app_id, "made by the caller");
     assert_eq!(h.wallet.app_balance(Some(child.id)).await.unwrap(), 0);
 }
 

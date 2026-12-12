@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use allod_core::apps::{
-    extensions, method_scope, validate_auth_request, NewApp, RequestAdmission, IMPLEMENTED_METHODS,
+    extensions, method_scope, validate_auth_request, NewAccountRef, NewApp, RequestAdmission,
+    IMPLEMENTED_METHODS,
 };
 use allod_core::push::{nwc_payload, NewSubscription};
 use allod_core::wallet::{budget::Renewal, outbox};
@@ -840,9 +841,9 @@ impl NwcService {
             "lookup_invoice" => handlers::lookup_invoice(app, w, params).await,
             "lookup_payment" => handlers::lookup_payment(app, w, params).await,
             "list_transactions" => handlers::list_transactions(app, w, params).await,
-            "sign_message" if app.isolated => Err(NwcError::new(
+            "sign_message" if app.in_account() => Err(NwcError::new(
                 Code::Restricted,
-                "sign_message is not available to isolated connections",
+                "sign_message is not available to connections inside an account",
             )),
             "sign_message" => handlers::sign_message(node, params).await,
             "create_connection" => self.create_connection(app, params).await,
@@ -961,13 +962,16 @@ impl NwcService {
         if !types.is_empty() {
             scopes.push("notifications".into());
         }
+        // `isolated`: the new connection gets a new, empty account of its own (made by
+        // the caller, so the Accounts page groups it under the caller). Otherwise it
+        // shares the caller's wallet: a connection inside an account only ever hands out
+        // that account, never Main.
         let isolated = params.get("isolated").and_then(Value::as_bool).unwrap_or(false);
-        if caller.isolated && !isolated {
-            return Err(NwcError::new(
-                Code::Restricted,
-                "an isolated connection can only create isolated connections",
-            ));
-        }
+        let (account_id, new_account) = if isolated {
+            (None, Some(NewAccountRef { name: name.into() }))
+        } else {
+            (caller.account_id, None)
+        };
         let max_amount = params.get("max_amount").and_then(Value::as_i64);
         if max_amount.is_some_and(|m| m < 0) {
             return Err(bad("max_amount must not be negative"));
@@ -1054,7 +1058,8 @@ impl NwcService {
                     max_amount_msat: max_amount,
                     budget_renewal: Some(renewal.as_str().into()),
                     expires_at,
-                    isolated,
+                    account_id,
+                    new_account,
                     metadata: params.get("metadata").cloned().filter(|m| !m.is_null()),
                     auth_relays: Some(auth_relays).filter(|r| exact && !r.is_empty()),
                     auth_state,
@@ -1114,8 +1119,9 @@ impl NwcService {
 
     async fn publish_notification(&self, d: &outbox::Due) -> bool {
         let Ok(app) = self.apps.get(d.app_id).await else { return false };
-        // A closed account has no client any more; drop its notifications.
-        if app.closed_at.is_some() {
+        // A revoked connection or closed account has no client any more; drop its
+        // notifications.
+        if app.closed_at.is_some() || !app.has_key() {
             return true;
         }
         let Ok(tx) = self.wallet.transaction_by_id(d.transaction_id).await else { return false };
