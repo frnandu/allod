@@ -50,6 +50,14 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   `GET /api/onchain/watch-only` (owner only, audited; `allod-keys/src/watch.rs`). The
   network comes from `ALLOD_NETWORK`, else ldk-server: never guessed, since the coin type
   depends on it. Only on-chain coins; channel funds need the node.
+- **Android app link**: the header's phone icon (and one on Connections) opens a dialog
+  that shows the app (the website's drawn phones, `web/src/components/AppPhones.tsx`) with
+  its Zapstore page and the APK of the newest `me.allod` release; QR codes for both sit
+  behind a fold. The icon can be taken out of the top bar from the dialog
+  (`allod.mobile-app.hidden` in localStorage). The node reads the release from Nostr only
+  when the dialog opens (`GET /api/mobile-app`, `crates/allod-api/src/routes/mobile.rs`):
+  events signed by the release key on the relays `publish-app.sh` writes to, kept 6 h (a
+  failure 5 min); with no answer the dialog points at allod.me's install steps.
 - **Prisms**: an own Lightning address can forward a share of every payment it receives to
   other Lightning targets (LNURL, a Lightning address, a BIP-353 name or a BOLT12 offer).
   Percentages need not add up to 100%: the rest stays in the address's wallet. Each payout's

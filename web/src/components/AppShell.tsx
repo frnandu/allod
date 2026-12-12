@@ -24,6 +24,7 @@ import { AlertsBanner } from "./AlertsBanner";
 import { BackupBanner } from "./BackupBanner";
 import { StandbyBitcoindBanner } from "./StandbyBitcoindBanner";
 import { Brand } from "./Brand";
+import { MobileAppButton } from "./MobileApp";
 import { Avatar, useProfile } from "./Person";
 
 const nav: { to: string; label: string; icon: Icon }[] = [
@@ -94,6 +95,7 @@ export function AppShell({ session }: { session: Session }) {
             ))}
           </nav>
           <div className="ml-auto flex items-center gap-1">
+            <MobileAppButton />
             <div
               className="flex items-center gap-2 px-2 py-1 text-sm text-muted"
               title={`Signed in as ${owner?.name ? `${owner.name} (${npub(session.pubkey)})` : npub(session.pubkey)}`}

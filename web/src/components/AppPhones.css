@@ -1,0 +1,51 @@
+/* Two phones drawn in the Android app's own colors, as on the website (landing/index.html,
+   "Android"): the home screen in light, the transactions in dark. Sized in em, so the
+   container's font-size scales the whole drawing. */
+.ap-phones { position: relative; width: 25em; height: 34em; font-size: 10px; }
+.ap-phone {
+  position: absolute; width: 15.5em; height: 32em; border-radius: 2.4em; padding: .55em;
+  background: #1b2126; box-shadow: 0 0 0 1px #39434c, 0 40px 80px -24px rgb(0 0 0 / .7);
+}
+.ap-phone.front { left: 0; top: 2em; z-index: 2; }
+.ap-phone.back { right: 0; top: 0; transform: rotate(4deg); }
+.ap-screen {
+  position: relative; height: 100%; border-radius: 1.9em; overflow: hidden; display: flex; flex-direction: column;
+  font-family: var(--font-sans); background: #f6f7f8; color: #12161a; text-align: left;
+}
+.ap-phone.back .ap-screen { background: #0e1214; color: #e3e7ea; }
+.ap-screen::before { content: ""; position: absolute; top: .55em; left: 50%; width: .7em; height: .7em; margin-left: -.35em; border-radius: 50%; background: #0b0e11; }
+.ap-sbar { display: flex; justify-content: space-between; padding: .5em 1.15em 0; font-size: .68em; font-weight: 600; }
+.ap-sbar i { display: inline-block; width: 1.3em; height: .75em; border-radius: 2px; border: 1.5px solid currentColor; opacity: .8; }
+.ap-appbar { display: flex; align-items: center; gap: .5em; padding: .85em .9em .5em; }
+.ap-appbar svg { flex: none; }
+.ap-appbar .wm { font-family: "Allod Geometric", var(--font-sans); font-size: 1.15em; line-height: 1; color: #00403d; }
+.ap-appbar .sp { flex: 1; }
+.ap-appbar .ic { width: 1.15em; height: 1.15em; color: #5c6670; }
+.ap-phone.back .ap-appbar .ic { color: #a3adb6; }
+.ap-appbar h5 { margin: 0; font-size: 1em; font-weight: 500; }
+.ap-bal { flex: 1; display: grid; place-content: center; text-align: center; position: relative; }
+.ap-glow { position: relative; display: block; }
+.ap-glow::before {
+  content: ""; position: absolute; z-index: 1; left: 50%; top: 50%; width: 13em; height: 13em; margin: -6.5em 0 0 -6.5em; border-radius: 50%;
+  background: radial-gradient(closest-side, rgb(255 156 10 / .34), rgb(255 156 10 / .19) 35%, rgb(255 156 10 / .05) 70%, transparent);
+  animation: ap-breath 4s ease-in-out infinite alternate;
+}
+.ap-ghost { position: absolute; z-index: 0; left: 50%; top: 50%; width: 10em; height: auto; margin-left: -5em; margin-top: 1.7em; filter: blur(5px); }
+.ap-ghost path { fill: rgb(0 123 118 / .11); }
+@keyframes ap-breath { from { transform: scale(.9); opacity: .75; } to { transform: scale(1.05); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .ap-glow::before { animation: none; } }
+.ap-bal b { position: relative; z-index: 2; display: block; font-size: 2.35em; font-weight: 800; line-height: 1; letter-spacing: -.03em; }
+.ap-bal small { position: relative; z-index: 2; display: block; margin-top: .35em; font-size: .85em; color: #5c6670; }
+.ap-bal em { position: relative; z-index: 2; display: block; margin-top: 1.1em; font-style: normal; font-size: .72em; color: #5c6670; }
+.ap-btns { display: grid; grid-template-columns: 1fr 1fr; gap: .5em; padding: 0 .85em 1.3em; }
+.ap-btns span { display: flex; align-items: center; justify-content: center; gap: .35em; height: 2.8em; border-radius: .9em; font-size: .85em; font-weight: 500; }
+.ap-btns .rx { background: #d5eeec; color: #00403d; }
+.ap-btns .tx { background: linear-gradient(120deg, #0fa39a, #0b6e8a); color: #fff; }
+.ap-txs { list-style: none; margin: .3em 0 0; padding: 0; }
+.ap-txs li { display: grid; grid-template-columns: 1.9em 1fr auto; gap: .65em; align-items: center; padding: .55em .85em; }
+.ap-txs .dot { width: 1.9em; height: 1.9em; border-radius: 50%; display: grid; place-items: center; background: #20262b; color: #e3e7ea; font-size: .85em; }
+.ap-txs .in .dot { background: #14301f; color: #4ade80; }
+.ap-txs p { margin: 0; font-size: .78em; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-txs p small { display: block; font-size: .87em; color: #a3adb6; }
+.ap-txs .amt { font-size: .78em; font-weight: 600; text-align: right; }
+.ap-txs .in .amt { color: #4ade80; }

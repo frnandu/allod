@@ -73,6 +73,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/fees", get(routes::node::fees))
         .route("/api/node/bitcoind", get(routes::node::bitcoind))
         .route("/api/allod/status", get(routes::allod::status))
+        // the Android app: Zapstore page and newest APK (from Nostr)
+        .route("/api/mobile-app", get(routes::mobile::get))
         .route("/api/balances", get(routes::node::balances))
         .route("/api/channels", get(routes::node::channels).post(routes::node::open))
         .route("/api/channels/{id}", patch(routes::node::update).delete(routes::node::close))

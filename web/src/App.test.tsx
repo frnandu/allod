@@ -2397,7 +2397,121 @@ describe("setup wizard", () => {
   });
 });
 
+describe("android app", () => {
+  const SHA = "b2".repeat(32);
+  const apkUrl = `https://blossom.example/${SHA}.apk`;
+
+  it("offers Zapstore and the newest APK, looked up only once opened", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let lookups = 0;
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/apps": () => [],
+      "/api/mobile-app": () => {
+        lookups += 1;
+        return {
+          zapstore_url: "https://zapstore.dev/apps/me.allod",
+          website_url: "https://allod.me/#android",
+          apk: { version: "0.5.1", filename: "allod-android-0.5.1.apk", url: apkUrl, sha256: SHA, size: 25820525 },
+          error: null,
+        };
+      },
+    });
+    renderAt("/connections");
+    expect(await screen.findByText("No connections yet. Create one and paste its link into a Nostr Wallet Connect app.")).toBeTruthy();
+    expect(lookups).toBe(0);
+    // The header's button, on every screen.
+    fireEvent.click(screen.getByRole("button", { name: "Allod for Android" }));
+    const dialog = await screen.findByRole("dialog", { name: "Allod for Android" });
+    expect(within(dialog).getByRole("link", { name: /Open in Zapstore/ }).getAttribute("href")).toBe(
+      "https://zapstore.dev/apps/me.allod",
+    );
+    const apk = await within(dialog).findByRole("link", { name: /Download APK/ });
+    expect(apk.getAttribute("href")).toBe(apkUrl);
+    expect(within(dialog).getByText(/25\.8 MB/)).toBeTruthy();
+    expect(within(dialog).getByText(`SHA-256 ${SHA}`)).toBeTruthy();
+    // Scannable from another screen, behind a fold: one code for each way.
+    expect(within(dialog).getByRole("img", { name: "QR code: Zapstore" })).toBeTruthy();
+    expect(within(dialog).getByRole("img", { name: "QR code: APK 0.5.1" })).toBeTruthy();
+    expect(lookups).toBe(1);
+
+    // Out of the top bar, remembered by this browser; the Connections page keeps its button.
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Show in the top bar" }));
+    expect(localStorage.getItem("allod.mobile-app.hidden")).toBe("1");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Allod for Android" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Get the Android app" })).toBeTruthy();
+  });
+
+  it("keeps the phone icon out of the top bar once hidden", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    localStorage.setItem("allod.mobile-app.hidden", "1");
+    mockApi({ "/api/info": () => info(true), "/api/apps": () => [] });
+    renderAt("/connections");
+    fireEvent.click(await screen.findByRole("button", { name: "Get the Android app" }));
+    expect(screen.queryByRole("button", { name: "Allod for Android" })).toBeNull();
+    const dialog = await screen.findByRole("dialog", { name: "Allod for Android" });
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Show in the top bar" }));
+    expect(localStorage.getItem("allod.mobile-app.hidden")).toBeNull();
+    expect(screen.getByRole("button", { name: "Allod for Android" })).toBeTruthy();
+  });
+
+  it("points at the website when the relays give no release", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/apps": () => [],
+      "/api/mobile-app": () => ({
+        zapstore_url: "https://zapstore.dev/apps/me.allod",
+        website_url: "https://allod.me/#android",
+        apk: null,
+        error: "no signed release",
+      }),
+    });
+    renderAt("/connections");
+    fireEvent.click(await screen.findByRole("button", { name: "Get the Android app" }));
+    const dialog = await screen.findByRole("dialog", { name: "Allod for Android" });
+    expect((await within(dialog).findByRole("link", { name: "allod.me" })).getAttribute("href")).toBe(
+      "https://allod.me/#android",
+    );
+    expect(within(dialog).getByRole("link", { name: /Open in Zapstore/ })).toBeTruthy();
+  });
+});
+
 describe("connections", () => {
+  it("creates a link with a quick budget, its renewal and an expiry", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let created = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/apps": (init) => {
+        created = String(init?.body);
+        return { app: { id: 3, name: "Shop", scopes: [] }, pairing_uri: "nostr+walletconnect://aa?relay=wss%3A%2F%2Fr.example&secret=ff" };
+      },
+    });
+    renderAt("/connections/new");
+    // Making a link comes first; an app's own link is the other tab.
+    expect((await screen.findByRole("tab", { name: "Create a link" })).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByPlaceholderText("nostr+walletauth://…")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/e.g. Damus/), { target: { value: "Shop" } });
+    expect(screen.getByRole("radio", { name: /Full access/ }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "100,000" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Weekly" }));
+    fireEvent.click(screen.getByRole("radio", { name: "1 month" }));
+    expect(screen.getByText("100,000 sats a week")).toBeTruthy();
+    expect(screen.getByText("In 1 month")).toBeTruthy();
+    // No limit warns before anything is created.
+    fireEvent.click(screen.getByRole("button", { name: "No limit" }));
+    expect(await screen.findByText("No budget")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "1,000" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Isolated balance" }));
+    fireEvent.click(screen.getByRole("button", { name: /Create connection/ }));
+    await waitFor(() => expect(created).not.toBe(""));
+    const body = JSON.parse(created);
+    expect(body).toMatchObject({ name: "Shop", max_amount_msat: 1_000_000, budget_renewal: "weekly", isolated: true });
+    expect(body.expires_at - Math.floor(Date.now() / 1000)).toBeGreaterThan(29 * 86400);
+  });
+
   it("grants the advanced superuser permission with its risk warning", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let created = "";
@@ -2426,6 +2540,7 @@ describe("connections", () => {
       "make_invoice",
       "lookup_invoice",
       "list_transactions",
+      "get_info",
       "notifications",
       "superuser",
     ]);
@@ -2443,6 +2558,7 @@ describe("connections", () => {
     });
     // The app's own link, pasted on the New connection page.
     renderAt("/connections/new");
+    fireEvent.click(await screen.findByRole("tab", { name: "Paste an app's link" }));
     const link =
       `nostr+walletauth://${"ab".repeat(32)}?relay=wss%3A%2F%2Fapp.relay.example&state=${"9f".repeat(16)}` +
       "&name=Example%20App&request_methods=pay_invoice%20get_balance&optional_request_methods=make_invoice%20list_transactions" +

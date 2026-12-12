@@ -1,24 +1,29 @@
-import { Warning } from "@phosphor-icons/react";
+import { ArrowDown, ClipboardText, Lightning, LinkSimple, SlidersHorizontal, Warning, type Icon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Alert } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
-import { Field, QrBlock } from "../../components/ui/extras";
-import { Input } from "../../components/ui/input";
+import { Disclosure, Field, QrBlock, Tabs } from "../../components/ui/extras";
+import { Input, Textarea } from "../../components/ui/input";
 import { api, type AppConn } from "../../lib/api";
-import { parseSats } from "../../lib/format";
+import { parseSats, satAmount } from "../../lib/format";
 import { walletAuthPath } from "../../lib/nwcAuth";
-import { cn } from "../../lib/utils";
+import { ChoiceCards, Group, Segmented } from "./controls";
 import { ScopeForm, type ScopeFormValue } from "./ScopeForm";
 import { SUPERUSER_SCOPE, SuperuserToggle, SuperuserWarning } from "./Superuser";
-import { EXPIRIES, PRESETS, type Preset } from "./scopes";
+import { EXPIRIES, PRESETS, renewalPhrase, type Preset } from "./scopes";
 import { linkLud16 } from "../../lib/pairing";
 
+const PRESET_ICONS: Record<Preset, Icon> = { receive: ArrowDown, full: Lightning, custom: SlidersHorizontal };
+
+type Way = "create" | "request";
+
 export function NewConnection() {
+  const [way, setWay] = useState<Way>("create");
   const [name, setName] = useState("");
-  const [preset, setPreset] = useState<Preset>("budget");
-  const [form, setForm] = useState<ScopeFormValue>({ scopes: PRESETS.find((p) => p.id === "budget")?.scopes ?? [], budgetSats: "10000", renewal: "monthly", isolated: false });
+  const [preset, setPreset] = useState<Preset>("full");
+  const [form, setForm] = useState<ScopeFormValue>({ scopes: PRESETS.find((p) => p.id === "full")?.scopes ?? [], budgetSats: "10000", renewal: "monthly", isolated: false });
   const [expiry, setExpiry] = useState<number | null>(null);
   const [relays, setRelays] = useState("");
   const [superuser, setSuperuser] = useState(false);
@@ -29,7 +34,8 @@ export function NewConnection() {
   const choose = (p: Preset) => {
     setPreset(p);
     const def = PRESETS.find((x) => x.id === p)!;
-    if (p !== "custom") setForm({ ...form, scopes: def.scopes, budgetSats: def.budgetSats ? String(def.budgetSats) : "" });
+    // The budget is its own choice below, kept across access levels.
+    if (p !== "custom") setForm({ ...form, scopes: def.scopes });
   };
 
   if (created) {
@@ -55,102 +61,126 @@ export function NewConnection() {
     );
   }
 
+  const budget = parseSats(form.budgetSats);
+  const pays = form.scopes.includes("pay_invoice");
+  const expiryLabel = EXPIRIES.find((e) => e.days === expiry)?.label ?? "Never";
+  const create = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const relayList = relays.split(/\s+/).filter(Boolean);
+      const r = await api.post<{ app: AppConn; pairing_uri: string }>("/api/apps", {
+        name: name.trim(),
+        scopes: superuser ? [...form.scopes, SUPERUSER_SCOPE] : form.scopes,
+        max_amount_msat: pays && budget ? budget * 1000 : 0,
+        budget_renewal: form.renewal,
+        isolated: form.isolated,
+        expires_at: expiry ? Math.floor(Date.now() / 1000) + expiry * 86400 : undefined,
+        relay_urls: relayList.length ? relayList : undefined,
+      });
+      setCreated(r);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <h1 className="text-3xl font-semibold">New connection</h1>
-      <AppRequest />
-      <Card>
-        <CardHeader>
-          <CardTitle>App</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-5">
-          <Field label="Name">
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Damus, Primal, my shop" maxLength={100} />
-          </Field>
-          <div className="flex flex-wrap gap-2">
-            {PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => choose(p.id)}
-                className={cn("rounded-full border px-4 py-1.5 text-sm", preset === p.id ? "border-accent bg-accent-soft text-accent" : "border-line text-muted hover:text-fg")}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-          <ScopeForm
-            value={form}
-            onChange={(v) => {
-              setForm(v);
-              setPreset("custom");
-            }}
-          />
-          <Field label="Expires">
-            <div className="flex flex-wrap gap-2">
-              {EXPIRIES.map((e) => (
-                <button
-                  key={e.label}
-                  type="button"
-                  onClick={() => setExpiry(e.days)}
-                  className={cn("rounded-full border px-3 py-1 text-sm", expiry === e.days ? "border-accent text-accent" : "border-line text-muted")}
-                >
-                  {e.label}
-                </button>
-              ))}
-            </div>
-          </Field>
-          <details className="text-sm">
-            <summary className="cursor-pointer text-muted">Advanced</summary>
-            <div className="space-y-4 pt-3">
-              <Field label="Relays" hint="One per line. Empty: the node's default relays.">
-                <textarea
-                  className="min-h-20 w-full rounded-lg border border-line bg-surface p-2 font-mono text-xs"
-                  value={relays}
-                  onChange={(e) => setRelays(e.target.value)}
-                  placeholder="wss://relay.example"
-                />
-              </Field>
-              <SuperuserToggle checked={superuser} onChange={setSuperuser} />
-            </div>
-          </details>
-          {superuser && <SuperuserWarning />}
-          {form.scopes.includes("pay_invoice") && !parseSats(form.budgetSats) && (
-            <Alert tone="warn" title="No budget">
-              <Warning size={14} className="inline" /> This app can spend everything the connection can reach.
-            </Alert>
-          )}
-          {error && <Alert tone="danger" title="Could not create the connection">{error}</Alert>}
-          <Button
-            className="w-full"
-            disabled={busy || !name.trim()}
-            onClick={async () => {
-              setBusy(true);
-              setError(null);
-              try {
-                const budget = parseSats(form.budgetSats);
-                const relayList = relays.split(/\s+/).filter(Boolean);
-                const r = await api.post<{ app: AppConn; pairing_uri: string }>("/api/apps", {
-                  name: name.trim(),
-                  scopes: superuser ? [...form.scopes, SUPERUSER_SCOPE] : form.scopes,
-                  max_amount_msat: form.scopes.includes("pay_invoice") && budget ? budget * 1000 : 0,
-                  budget_renewal: form.renewal,
-                  isolated: form.isolated,
-                  expires_at: expiry ? Math.floor(Date.now() / 1000) + expiry * 86400 : undefined,
-                  relay_urls: relayList.length ? relayList : undefined,
-                });
-                setCreated(r);
-              } catch (e) {
-                setError(e instanceof Error ? e.message : String(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            Create connection
-          </Button>
-        </CardContent>
-      </Card>
+      <div className="space-y-1">
+        <h1 className="text-3xl font-semibold">New connection</h1>
+        <p className="text-sm text-muted">Let an app use this wallet over Nostr Wallet Connect.</p>
+      </div>
+      <Tabs<Way>
+        tabs={[
+          { id: "create", label: "Create a link" },
+          { id: "request", label: "Paste an app's link" },
+        ]}
+        value={way}
+        onChange={setWay}
+      />
+      {way === "request" ? (
+        <AppRequest />
+      ) : (
+        <Card>
+          <CardContent className="space-y-7 pt-5">
+            <Field label="App name">
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Damus, Primal, my shop"
+                maxLength={100}
+                className="h-11 text-base"
+              />
+            </Field>
+            <Group id="new-access" title="Access">
+              <ChoiceCards
+                labelledBy="new-access"
+                options={PRESETS.map((p) => ({ value: p.id, label: p.label, hint: p.hint, icon: PRESET_ICONS[p.id] }))}
+                value={preset}
+                onChange={choose}
+              />
+            </Group>
+            <ScopeForm
+              value={form}
+              onChange={(v) => {
+                setForm(v);
+                setPreset("custom");
+              }}
+            />
+            <Group id="new-expires" title="Expires" hint="After this the app can no longer use the connection.">
+              <Segmented
+                labelledBy="new-expires"
+                options={EXPIRIES.map((e) => ({ value: e.days, label: e.label }))}
+                value={expiry}
+                onChange={setExpiry}
+              />
+            </Group>
+            <Disclosure label="Advanced">
+              <div className="space-y-4">
+                <Field label="Relays" hint="One per line. Empty: the node's default relays.">
+                  <Textarea
+                    className="min-h-20 font-mono text-xs"
+                    value={relays}
+                    onChange={(e) => setRelays(e.target.value)}
+                    placeholder="wss://relay.example"
+                  />
+                </Field>
+                <SuperuserToggle checked={superuser} onChange={setSuperuser} />
+              </div>
+            </Disclosure>
+            {superuser && <SuperuserWarning />}
+            {pays && !budget && (
+              <Alert tone="warn" title="No budget">
+                <Warning size={14} className="inline" /> This app can spend everything the connection can reach.
+              </Alert>
+            )}
+            <dl className="grid grid-cols-3 gap-3 rounded-xl bg-surface-2/70 p-4 text-sm">
+              <div>
+                <dt className="text-xs text-muted">Spending</dt>
+                <dd className="font-medium">{!pays ? "None" : budget ? `${satAmount(budget)} ${renewalPhrase(form.renewal)}` : "No limit"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Balance</dt>
+                <dd className="font-medium">{form.isolated ? "Its own" : "This wallet's"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted">Expires</dt>
+                <dd className="font-medium">{expiry ? `In ${expiryLabel}` : "Never"}</dd>
+              </div>
+            </dl>
+            {error && (
+              <Alert tone="danger" title="Could not create the connection">
+                {error}
+              </Alert>
+            )}
+            <Button size="lg" className="w-full" disabled={busy || !name.trim()} onClick={() => void create()}>
+              <LinkSimple size={18} /> {busy ? "Creating…" : "Create connection"}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
@@ -161,19 +191,39 @@ function AppRequest() {
   const navigate = useNavigate();
   const [link, setLink] = useState("");
   const path = walletAuthPath(link);
+  const canPaste = typeof navigator !== "undefined" && !!navigator.clipboard?.readText;
   return (
     <Card>
       <CardHeader>
-        <CardTitle>The app gave you a link</CardTitle>
+        <CardTitle>Connect with the app's own link</CardTitle>
+        <p className="text-sm text-muted">
+          Some apps make their own key and show a link that starts with nostr+walletauth://. Paste it here: you see what the
+          app asks for before anything is created, and its secret never leaves the app.
+        </p>
       </CardHeader>
       <CardContent className="space-y-3">
-        <Field label="Connection request" hint="Starts with nostr+walletauth://. You review it before anything is created.">
-          <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder="nostr+walletauth://…" />
+        <Field label="Connection request">
+          <div className="flex gap-2">
+            <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder="nostr+walletauth://…" className="font-mono text-xs" />
+            {canPaste && (
+              <Button
+                variant="secondary"
+                className="shrink-0"
+                onClick={async () => {
+                  try {
+                    setLink((await navigator.clipboard.readText()).trim());
+                  } catch {
+                    // Permission refused: the field still takes a normal paste.
+                  }
+                }}
+              >
+                <ClipboardText size={16} /> Paste
+              </Button>
+            )}
+          </div>
         </Field>
-        {link.trim() && !path && (
-          <p className="text-xs text-danger">This is not a connection request link with a relay.</p>
-        )}
-        <Button variant="secondary" disabled={!path} onClick={() => path && void navigate(path)}>
+        {link.trim() && !path && <p className="text-xs text-danger">This is not a connection request link with a relay.</p>}
+        <Button disabled={!path} onClick={() => path && void navigate(path)}>
           Review request
         </Button>
       </CardContent>
