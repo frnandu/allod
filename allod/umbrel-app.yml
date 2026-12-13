@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: bitcoin
 name: Allod
-version: "0.7.0"
+version: "0.7.1"
 tagline: Lightning wallet service with Nostr Wallet Connect and sub-wallets
 icon: https://raw.githubusercontent.com/frnandu/allod/master/web/public/favicon.svg
 description: >-
@@ -24,37 +24,8 @@ description: >-
   creates your node and its 12-word recovery phrase. Write the phrase down: it restores
   on-chain funds only. Lightning channel state is not in the phrase.
 releaseNotes: >-
-  - Receiving no longer fails for lack of inbound: an invoice your channels cannot take goes
-  through the cheapest just-in-time LSP on its own, within the fee limit set in Settings →
-  Lightning → Liquidity; BOLT12 offers open such channels too
-
-  - Buy inbound liquidity at Amboss Magma (mainnet) from Settings → Lightning → Liquidity,
-  Node → Channels or Receive
-
-  - Node → Channels redrawn: one balance bar per channel with reserves shown, and routing fees
-  in its details
-
-  - An account can hold several connections, each with its own budget; isolated connections
-  become accounts, with no money moved
-
-  - Pictures for connections (the app's icon) and accounts (uploaded or from a link), kept on
-  the node
-
-  - Link an account to the Nostr profile of the person it is for: their picture, their name in
-  Activity, and a free top-up instead of a payment when Send pays them
-
-  - Activity shows each payment's account and connection; Connections can be filtered by
-  account
-
-  - New connection form redone, with a QR code phones scan more easily; a phone icon in the
-  top bar links to the Android app
-
-  - Electrum is no longer a chain source: a node set to Electrum moves to Esplora
-
-  - The Lightning node starts while bitcoind is busy (background validation after a fast
-  sync), through a chain proxy in the ldk-server image
-
-  - The gossip sidecar uses about half the memory
+  - umbrelOS: after the owner replaces Umbrel's Bitcoin app with the other one on the same
+  network, Allod uses the new app's node instead of losing its connection to Bitcoin
 
 developer: Allod
 website: https://allod.me
