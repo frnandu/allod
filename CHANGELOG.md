@@ -7,6 +7,11 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.7.1
+
+- umbrelOS: after the owner replaces Umbrel's Bitcoin app with the other one on the same
+  network, Allod uses the new app's node instead of losing its connection to Bitcoin
+
 ## 0.7.0
 
 - Receiving no longer fails for lack of inbound: an invoice your channels cannot take goes
