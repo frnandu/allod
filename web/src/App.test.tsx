@@ -2870,7 +2870,8 @@ describe("connections", () => {
     });
     renderAt("/connections");
     // Folded away until the filter button opens it.
-    const toggle = await screen.findByRole("button", { name: "Filters" });
+    const toolbar = await screen.findByRole("toolbar", { name: "List tools" });
+    const toggle = within(toolbar).getByRole("button", { name: "Filters" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("group", { name: "Filter by account:" })).toBeNull();
     fireEvent.click(toggle);
@@ -4323,6 +4324,68 @@ describe("accounts", () => {
     expect(JSON.parse(addressBody).target).toBe("5");
     expect(await screen.findByText("Nostr name (NIP-05):")).toBeTruthy();
     expect(screen.getByText("Lightning address:")).toBeTruthy();
+  });
+
+  it("creates an account for a Nostr profile and gives that person the new NIP-05 name", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const person = "ab".repeat(32);
+    let nipBody = "";
+    let linked = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/domains": () => ({ domains: [{ id: 2, name: "example.org", served: true, addresses: [] }] }),
+      "/api/nip05": (init) => {
+        if (init?.method === "POST") nipBody = String(init.body);
+        return { names: [] };
+      },
+      "/api/nostr/identity": () => ({ pubkey: person, npub: nip19.npubEncode(person), profile: { pubkey: person, name: "Kid", nip05: "kid@primal.example", lud16: "kid@wallet.example" } }),
+      "/api/accounts": () => ({ account: { ...account, id: 5, name: "Kids" }, pairing_uri: "nostr+walletconnect://test", bip353: null }),
+      "/api/accounts/5/nostr": (init) => {
+        linked = String(init?.body);
+        return { ...account, nostr_pubkey: person };
+      },
+    });
+    renderAt("/accounts/new");
+    fireEvent.change(await screen.findByPlaceholderText("e.g. Kids, Phone, Shop"), { target: { value: "Kids" } });
+    fireEvent.change(screen.getByLabelText("Nostr profile"), { target: { value: "kid@primal.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Look up" }));
+    expect(await screen.findByText(/Their profile: kid@primal.example · ⚡ kid@wallet.example/)).toBeTruthy();
+    // A new NIP-05 name is for that person unless another key is typed.
+    fireEvent.change(screen.getByLabelText("Nostr name (NIP-05) choice"), { target: { value: "new" } });
+    expect((screen.getByPlaceholderText("npub1…") as HTMLInputElement).value).toBe(nip19.npubEncode(person));
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() => expect(JSON.parse(linked)).toEqual({ nostr: person }));
+    await waitFor(() => expect(JSON.parse(nipBody).npub).toBe(nip19.npubEncode(person)));
+  });
+
+  it("shows the names a linked profile uses and offers Allod's instead", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const kid = "ee".repeat(32);
+    const linkedAccount = { ...account, nostr_pubkey: kid, nostr_icon: null };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/accounts": () => ({ items: [linkedAccount], total: 1 }),
+      "/api/accounts/5": () => linkedAccount,
+      "/api/accounts/5/statement": () => ({ items: [], total: 0, balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+      "/api/nip05": () => ({ names: [] }),
+      "/api/domains": () => ({ domains: [{ id: 2, name: "example.org", served: true, addresses: [{ id: 8, domain_id: 2, username: "pay", address: "pay@example.org", target: "5", lnurl_enabled: true, bip353: true }] }] }),
+      "/api/profiles": () => [{ pubkey: kid, name: "Kid", nip05: "Kiddo@primal.example", lud16: "kid@wallet.example" }],
+    });
+    renderAt("/accounts/5");
+    fireEvent.click(await screen.findByRole("button", { name: "Nostr profile Kid" }));
+    const dialog = await screen.findByRole("dialog", { name: "Nostr profile" });
+    const names = within(dialog).getByRole("group", { name: "Names in their profile" });
+    expect(within(names).getByText("Kiddo@primal.example")).toBeTruthy();
+    expect(within(names).getByText("kid@wallet.example")).toBeTruthy();
+    // The account has a Lightning address from Allod: the person is asked to use it.
+    expect(within(names).getByText("pay@example.org")).toBeTruthy();
+    // No NIP-05 name from Allod yet: one is offered, for that person, named as they are elsewhere.
+    fireEvent.click(within(names).getByRole("button", { name: "Use a Nostr name from Allod" }));
+    const add = await screen.findByRole("dialog", { name: "Add a Nostr name (NIP-05)" });
+    expect((within(add).getByPlaceholderText("alice") as HTMLInputElement).value).toBe("kiddo");
+    expect(within(add).getByDisplayValue(nip19.npubEncode(kid))).toBeTruthy();
   });
 
   it("shows identity pills on account header and can unlink them", async () => {

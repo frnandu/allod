@@ -99,8 +99,10 @@ export function Nip05Settings() {
   );
 }
 
-export function NameDialog({ entry, names, domains, accounts, fixedAccountId, onClose, onDone }: {
+export function NameDialog({ entry, names, domains, accounts, fixedAccountId, preferredUsername, onClose, onDone }: {
   entry?: Nip05Name;
+  /** The username to suggest first (e.g. the one the person uses elsewhere). */
+  preferredUsername?: string;
   names: Nip05Name[];
   domains: Domains["domains"];
   accounts: Account[];
@@ -121,7 +123,7 @@ export function NameDialog({ entry, names, domains, accounts, fixedAccountId, on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const chosenAccount = accounts.find((a) => a.id === (fixedAccountId ?? Number(accountId)));
-  const suggestedBase = chosenAccount?.name ?? (suggestOwner ? profileUsername(ownerProfile?.username || ownerProfile?.name) : "");
+  const suggestedBase = preferredUsername || chosenAccount?.name || (suggestOwner ? profileUsername(ownerProfile?.username || ownerProfile?.name) : "");
   const usernameValue = usernameEdited ? username : suggestedBase
     ? suggestIdentityUsername(suggestedBase, names.filter((n) => n.domain_id === domainId && n.id !== entry?.id).map((n) => n.username))
     : "";

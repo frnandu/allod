@@ -4,7 +4,8 @@ import { Avatar, npub, useProfile } from "../../components/Person";
 import { NostrIcon } from "../../components/NostrIcon";
 import { Alert } from "../../components/ui/alert";
 import { Button } from "../../components/ui/button";
-import { Field, Modal } from "../../components/ui/extras";
+import { Badge } from "../../components/ui/badge";
+import { CopyButton, Field, Modal } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { accountNostr, api, type Account, type NostrIdentity, type Profile } from "../../lib/api";
 import { keptIcon } from "../../lib/nwcAuth";
@@ -23,8 +24,20 @@ function KeptAvatar({ pubkey, picture, size }: { pubkey: string; picture?: strin
   return <Avatar pubkey={pubkey} size={size} />;
 }
 
+/** What the account has from Allod, and how to get more, for the profile's own names. */
+export interface AllodIdentities {
+  /** The account's NIP-05 name on one of the owner's domains. */
+  allodName?: string | null;
+  /** The account's Lightning addresses (own domains and providers). */
+  allodAddresses?: string[];
+  /** Opens the dialog for a NIP-05 name from Allod; undefined without a served domain. */
+  onGetName?: (preferredUsername?: string) => void;
+  /** Opens the dialog for a Lightning address from Allod; undefined without a domain. */
+  onGetAddress?: (preferredUsername?: string) => void;
+}
+
 /** The account's linked Nostr profile, as a chip next to its names; opens the dialog. */
-export function AccountNostrChip({ account }: { account: Account }) {
+export function AccountNostrChip({ account, ...allod }: { account: Account } & AllodIdentities) {
   const [open, setOpen] = useState(false);
   const pubkey = account.nostr_pubkey;
   const profile = useProfile(pubkey ?? undefined);
@@ -52,7 +65,7 @@ export function AccountNostrChip({ account }: { account: Account }) {
           Nostr profile
         </button>
       )}
-      {open && <NostrLinkDialog account={account} onClose={() => setOpen(false)} />}
+      {open && <NostrLinkDialog account={account} {...allod} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -62,7 +75,7 @@ export function AccountNostrChip({ account }: { account: Account }) {
  * NIP-05 address on any domain, or one of the owner's follows. Allod keeps the key and
  * the profile picture; apps that use the account never see either.
  */
-export function NostrLinkDialog({ account, onClose }: { account: Account; onClose: () => void }) {
+export function NostrLinkDialog({ account, onClose, ...allod }: { account: Account; onClose: () => void } & AllodIdentities) {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<NostrIdentity | null>(null);
   const [busy, setBusy] = useState(false);
@@ -124,7 +137,7 @@ export function NostrLinkDialog({ account, onClose }: { account: Account; onClos
               <p className="truncate font-medium">{linkedProfile?.name ?? "Linked"}</p>
               <p className="truncate font-mono text-xs text-muted">{npub(linked)}</p>
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="flex shrink-0 flex-col gap-1 whitespace-nowrap">
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => void link(linked)} title="Ask the relays for the profile again and keep its picture">
                 Refresh picture
               </Button>
@@ -133,6 +146,14 @@ export function NostrLinkDialog({ account, onClose }: { account: Account; onClos
               </Button>
             </div>
           </div>
+        )}
+        {linked && !found && (
+          <ProfileNames
+            profile={linkedProfile}
+            {...allod}
+            onGetName={allod.onGetName && ((u) => { onClose(); allod.onGetName!(u); })}
+            onGetAddress={allod.onGetAddress && ((u) => { onClose(); allod.onGetAddress!(u); })}
+          />
         )}
         {warning && <Alert tone="warn">{warning}</Alert>}
         <Field label={linked ? "Link another profile" : "npub, nprofile or NIP-05 address"} hint="Or type a name to pick one of the people you follow.">
@@ -153,7 +174,7 @@ export function NostrLinkDialog({ account, onClose }: { account: Account; onClos
               }}
               disabled={busy}
             />
-            <Button type="submit" variant="secondary" disabled={busy || !query.trim()}>
+            <Button type="submit" variant="secondary" className="shrink-0 whitespace-nowrap" disabled={busy || !query.trim()}>
               Look up
             </Button>
           </form>
@@ -189,7 +210,7 @@ export function NostrLinkDialog({ account, onClose }: { account: Account; onClos
               <p className="truncate font-medium">{found.profile?.name ?? "No profile found on the relays"}</p>
               <p className="truncate font-mono text-xs text-muted">{found.npub ?? found.pubkey}</p>
             </div>
-            <Button disabled={busy || found.pubkey === linked} onClick={() => void link(found.pubkey)}>
+            <Button className="shrink-0 whitespace-nowrap" disabled={busy || found.pubkey === linked} onClick={() => void link(found.pubkey)}>
               {found.pubkey === linked ? "Linked" : "Link"}
             </Button>
           </div>
@@ -197,5 +218,77 @@ export function NostrLinkDialog({ account, onClose }: { account: Account; onClos
         {error && <Alert tone="danger" title="Not linked">{error}</Alert>}
       </div>
     </Modal>
+  );
+}
+
+/** The part before `@` of a NIP-05 name or Lightning address, unless it is the domain's
+ * own name (`_`). */
+function localPart(address?: string | null): string | undefined {
+  const local = address?.split("@")[0]?.trim().toLowerCase();
+  return local && local !== "_" ? local : undefined;
+}
+
+const same = (a?: string | null, b?: string | null) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * The NIP-05 name and Lightning address the linked profile states, next to the account's
+ * own from Allod: whether the profile already uses them, or a way to get one from Allod to
+ * use instead. Allod cannot change the profile (only its owner signs it): the person puts
+ * the new name or address in it.
+ */
+function ProfileNames({ profile, allodName, allodAddresses = [], onGetName, onGetAddress }: { profile?: Profile } & AllodIdentities) {
+  const rows = [
+    {
+      key: "nip05",
+      label: "Nostr name (NIP-05)",
+      theirs: profile?.nip05 ?? null,
+      allod: allodName ? [allodName] : [],
+      get: onGetName,
+      getLabel: "Use a Nostr name from Allod",
+      none: "Add a served domain to give them a name from Allod.",
+    },
+    {
+      key: "lud16",
+      label: "Lightning address",
+      theirs: profile?.lud16 ?? null,
+      allod: allodAddresses,
+      get: onGetAddress,
+      getLabel: "Use a Lightning address from Allod",
+      none: "Add a domain to give them a Lightning address from Allod.",
+    },
+  ];
+  return (
+    <div className="divide-y divide-line rounded-[var(--radius-card)] border border-line" aria-label="Names in their profile" role="group">
+      {rows.map((r) => {
+        const used = r.allod.find((a) => same(a, r.theirs));
+        return (
+          <div key={r.key} className="space-y-1.5 p-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs text-muted">{r.label}</span>
+              {used && <Badge tone="ok">from Allod</Badge>}
+            </div>
+            <p className="truncate font-mono text-xs">{r.theirs ?? <span className="font-sans text-muted">None in their profile</span>}</p>
+            {!used && r.allod.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                <span>
+                  From Allod: <span className="font-mono text-fg">{r.allod[0]}</span>. Ask them to put it in their profile.
+                </span>
+                <CopyButton value={r.allod[0]!} label="Copy" />
+              </div>
+            )}
+            {!used && r.allod.length === 0 && (r.get ? (
+              <Button size="sm" variant="secondary" onClick={() => r.get!(localPart(r.theirs))}>
+                {r.getLabel}
+              </Button>
+            ) : (
+              <p className="text-xs text-muted">{r.none}</p>
+            ))}
+          </div>
+        );
+      })}
+      <p className="p-3 text-xs text-muted">
+        Allod cannot edit their profile: only its owner signs it. Once they put a name or address from Allod in it, it shows as from Allod here.
+      </p>
+    </div>
   );
 }

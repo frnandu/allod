@@ -209,7 +209,10 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   once a day (`refresh_nostr_pictures`) so a new profile picture shows. The link also
   names the person in Activity (payments from or to that key), offers a free top-up of
   the account when Send pays them, and prefills the npub of a NIP-05 name made for the
-  account. `GET /api/nostr/identity?q=` previews what an input names.
+  account (New account takes one too). The link dialog shows the NIP-05 name and Lightning
+  address the profile states and offers the account's own from Allod instead (Allod cannot
+  edit the profile: the person puts them in it). `GET /api/nostr/identity?q=` previews what
+  an input names.
 - **Public names**: NIP-05, Lightning addresses and BIP-353 names on domains the owner brings
   (with DNSSEC; DNS managed at deSEC or Njalla, domains bought through Njalla, a gateway
   rented at LNVPS or Sovereign Hybrid Compute when the node has no public address), and

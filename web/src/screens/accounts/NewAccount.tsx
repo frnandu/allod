@@ -8,7 +8,8 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { CopyButton, Field } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
-import { accountNostr, api, domains as domainsApi, fetcher, nip05, type CreatedAccount, type Domains, type Nip05Name } from "../../lib/api";
+import { accountNostr, api, domains as domainsApi, fetcher, nip05, type CreatedAccount, type Domains, type Nip05Name, type NostrIdentity } from "../../lib/api";
+import { Avatar } from "../../components/Person";
 import { suggestIdentityUsername } from "../../lib/identityUsername";
 import { SecretLink, SetupTips } from "./shared";
 import { linkLud16 } from "../../lib/pairing";
@@ -25,6 +26,12 @@ export function NewAccount() {
   const [nostrUsername, setNostrUsername] = useState("");
   const [nostrUsernameEdited, setNostrUsernameEdited] = useState(false);
   const [nostrNpub, setNostrNpub] = useState("");
+  const [nostrNpubEdited, setNostrNpubEdited] = useState(false);
+  // The Nostr profile of the person the account is for (optional).
+  const [profileInput, setProfileInput] = useState("");
+  const [identity, setIdentity] = useState<NostrIdentity | null>(null);
+  const [identityError, setIdentityError] = useState<string | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
   const [addLightning, setAddLightning] = useState(false);
   const [lightningDomainId, setLightningDomainId] = useState(0);
   const [lightningUsername, setLightningUsername] = useState("");
@@ -37,13 +44,34 @@ export function NewAccount() {
   const nostrUsernameValue = nostrUsernameEdited ? nostrUsername : name.trim() ? suggestIdentityUsername(name, nostrNames?.names.filter((n) => n.domain_id === selectedNostrDomain?.id).map((n) => n.username) ?? []) : "";
   const lightningUsernameValue = lightningUsernameEdited ? lightningUsername : name.trim() ? suggestIdentityUsername(name, selectedLightningDomain?.addresses.map((a) => a.username) ?? []) : "";
 
+  // A new NIP-05 name is for that person unless another key is typed.
+  const npubValue = nostrNpubEdited ? nostrNpub : (identity?.npub ?? "");
+  const lookUp = async () => {
+    const q = profileInput.trim();
+    setIdentity(null);
+    setIdentityError(null);
+    if (!q) return;
+    setLookingUp(true);
+    try {
+      setIdentity(await accountNostr.identity(q));
+    } catch (e) {
+      setIdentityError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLookingUp(false);
+    }
+  };
+
   if (created) return <Created {...created} />;
 
   async function create() {
     setError(null);
+    if (profileInput.trim() && !identity) {
+      setError(identityError ?? "Look up the Nostr profile first, or leave it empty.");
+      return;
+    }
     if (nostrMode === "new") {
       try {
-        if (nip19.decode(nostrNpub.trim()).type !== "npub") throw new Error("Enter a valid Nostr npub.");
+        if (nip19.decode(npubValue.trim()).type !== "npub") throw new Error("Enter a valid Nostr npub.");
       } catch {
         setError("Enter a valid Nostr npub.");
         return;
@@ -72,13 +100,22 @@ export function NewAccount() {
       } else if (nostrMode === "new") {
         const domain = served.find((d) => d.id === (nostrDomainId || served[0]?.id));
         if (!domain) throw new Error("Choose a served domain for Nostr name (NIP-05).");
-        await nip05.add(domain.id, nostrUsernameValue.trim(), nostrNpub.trim(), result.account.id);
+        await nip05.add(domain.id, nostrUsernameValue.trim(), npubValue.trim(), result.account.id);
         nostr = `${nostrUsernameValue.trim().toLowerCase()}@${domain.name}`;
-        // The account is for that person: link their profile and keep its picture.
-        await accountNostr.link(result.account.id, nostrNpub.trim()).catch(() => undefined);
       }
     } catch (e) {
       warnings.push(`Nostr name (NIP-05): ${e instanceof Error ? e.message : String(e)}`);
+    }
+    // The account is for that person: link their profile and keep its picture. A key
+    // typed only for a new NIP-05 name counts too.
+    const person = identity?.pubkey ?? (nostrMode === "new" ? npubValue.trim() : "");
+    if (person) {
+      try {
+        const linked = await accountNostr.link(result.account.id, person);
+        if (linked.picture_error) warnings.push(`Nostr profile linked without its picture: ${linked.picture_error}.`);
+      } catch (e) {
+        warnings.push(`Nostr profile: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     try {
       if (addLightning) {
@@ -107,6 +144,38 @@ export function NewAccount() {
             <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="e.g. Kids, Phone, Shop" autoFocus />
           </Field>
           <div className="space-y-3 border-t border-line pt-4">
+            <h2 className="font-semibold">Nostr profile <span className="font-normal text-muted">(optional)</span></h2>
+            <Field label="Who the account is for" hint="Their npub, nprofile or NIP-05 address. Its picture becomes the account's; only you see the link, apps using the account do not.">
+              <div className="flex gap-2">
+                <Input
+                  value={profileInput}
+                  aria-label="Nostr profile"
+                  placeholder="npub1… or name@domain"
+                  onChange={(e) => { setProfileInput(e.target.value); setIdentity(null); setIdentityError(null); }}
+                  onBlur={() => { if (profileInput.trim() && !identity) void lookUp(); }}
+                />
+                <Button variant="secondary" className="shrink-0 whitespace-nowrap" disabled={!profileInput.trim() || lookingUp} onClick={() => void lookUp()}>
+                  {lookingUp ? "Looking…" : "Look up"}
+                </Button>
+              </div>
+            </Field>
+            {identity && (
+              <div className="flex items-center gap-3 rounded-[var(--radius-card)] border border-line p-3 text-sm">
+                <Avatar pubkey={identity.pubkey} size={36} />
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{identity.profile?.name ?? "No profile found on the relays"}</p>
+                  <p className="truncate font-mono text-xs text-muted">{identity.npub}</p>
+                  {(identity.profile?.nip05 || identity.profile?.lud16) && (
+                    <p className="truncate text-xs text-muted">
+                      Their profile: {[identity.profile.nip05, identity.profile.lud16 && `⚡ ${identity.profile.lud16}`].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+            {identityError && <Alert tone="danger">{identityError}</Alert>}
+          </div>
+          <div className="space-y-3 border-t border-line pt-4">
             <h2 className="font-semibold">Nostr name (NIP-05)</h2>
             <select className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm" value={nostrMode} onChange={(e) => setNostrMode(e.target.value as typeof nostrMode)} aria-label="Nostr name (NIP-05) choice">
               <option value="none">No Nostr name (NIP-05)</option>
@@ -128,7 +197,7 @@ export function NewAccount() {
                   </select>
                 </Field>
                 <Field label="Username"><Input value={nostrUsernameValue} maxLength={64} onChange={(e) => { setNostrUsername(e.target.value.toLowerCase()); setNostrUsernameEdited(true); }} placeholder="alice" /></Field>
-                <Field label="Nostr public key"><Input value={nostrNpub} onChange={(e) => setNostrNpub(e.target.value)} placeholder="npub1…" /></Field>
+                <Field label="Nostr public key"><Input value={npubValue} onChange={(e) => { setNostrNpub(e.target.value); setNostrNpubEdited(true); }} placeholder="npub1…" /></Field>
               </>
             )}
           </div>
@@ -156,7 +225,7 @@ export function NewAccount() {
           <Button
             size="lg"
             className="w-full"
-            disabled={!name.trim() || busy || (nostrMode === "new" && (!nostrUsernameValue.trim() || !nostrNpub.trim())) || (nostrMode === "existing" && !availableNames.length) || (addLightning && (!domains?.domains.length || !lightningUsernameValue.trim()))}
+            disabled={!name.trim() || busy || lookingUp || (nostrMode === "new" && (!nostrUsernameValue.trim() || !npubValue.trim())) || (nostrMode === "existing" && !availableNames.length) || (addLightning && (!domains?.domains.length || !lightningUsernameValue.trim()))}
             onClick={() => void create()}
           >
             Create account
