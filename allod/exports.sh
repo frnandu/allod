@@ -5,7 +5,9 @@
 #   umbrel-bitcoin  the Bitcoin Node app is installed: use its RPC (pruned or full). The
 #                   bundled bitcoind idles as a standby; Allod offers to start it if
 #                   that app stops answering (e.g. it was uninstalled).
-#   umbrel-bitcoin-knots  the same with the Bitcoin Knots app (`bitcoin-knots`).
+#   umbrel-bitcoin-knots  the same with the Bitcoin Knots app (`bitcoin-knots`). When the
+#                   saved one of these two is gone and the other is installed on the same
+#                   network, Allod uses the other (the owner swapped Core for Knots).
 #   bundled         otherwise: run Allod's own pruned bitcoind
 # The first start saves the choice and the network to data/umbrel-chain.env
 # (hooks/pre-start); later starts reuse it, so installing or removing the Bitcoin Node
@@ -66,6 +68,33 @@ case "${allod_chain}" in
 		;;
 esac
 
+# The network an Umbrel Bitcoin app runs on: its settings.json `chain`, else mainnet
+# (the same rule as both apps' exports.sh).
+allod_app_network() {
+	local chain
+	chain="$(jq -r '.chain // empty' "${UMBREL_ROOT}/app-data/$1/data/app/settings.json" 2> /dev/null)" || true
+	case "${chain}" in
+		test) echo "testnet" ;;
+		testnet4 | signet | regtest) echo "${chain}" ;;
+		*) echo "bitcoin" ;;
+	esac
+}
+
+# Bitcoin Core and Bitcoin Knots are interchangeable on Umbrel: the owner may replace
+# one with the other. When the saved app is gone and the other is installed on the same
+# network, follow it instead of pointing at a dead address with empty credentials.
+allod_swap_app=""
+allod_swap_chain=""
+case "${allod_chain}" in
+	umbrel-bitcoin) allod_swap_app="bitcoin-knots" allod_swap_chain="umbrel-bitcoin-knots" ;;
+	umbrel-bitcoin-knots) allod_swap_app="bitcoin" allod_swap_chain="umbrel-bitcoin" ;;
+esac
+if [[ -n "${allod_swap_app}" ]] && ! allod_app_ready "${allod_chain#umbrel-}" && allod_app_ready "${allod_swap_app}"; then
+	if [[ -z "${allod_network}" ]] || [[ "$(allod_app_network "${allod_swap_app}")" == "${allod_network}" ]]; then
+		allod_chain="${allod_swap_chain}"
+	fi
+fi
+
 if [[ "${allod_chain}" == umbrel-bitcoin* ]]; then
 	# Each app's stable address on umbrel_main_network and RPC port (its exports.sh), and
 	# the RPC credentials it keeps in its .env.
@@ -95,13 +124,7 @@ if [[ "${allod_chain}" == umbrel-bitcoin* ]]; then
 	allod_btc_rpc_user="${!allod_btc_user_var:-}"
 	allod_btc_rpc_pass="${!allod_btc_pass_var:-}"
 	if [[ -z "${allod_network}" ]]; then
-		# Same rule as both apps' exports.sh: settings.json `chain`, else mainnet.
-		allod_btc_chain="$(jq -r '.chain // empty' "${allod_btc_app_dir}/data/app/settings.json" 2> /dev/null)" || true
-		case "${allod_btc_chain}" in
-			test) allod_network="testnet" ;;
-			testnet4 | signet | regtest) allod_network="${allod_btc_chain}" ;;
-			*) allod_network="bitcoin" ;;
-		esac
+		allod_network="$(allod_app_network "${allod_chain#umbrel-}")"
 	fi
 	export APP_ALLOD_BITCOIND_RPC_ADDRESS="${allod_btc_rpc_address}"
 	export APP_ALLOD_BITCOIND_RPC_USER="${allod_btc_rpc_user}"

@@ -38,6 +38,11 @@ Umbrel's Bitcoin Node app (`bitcoin`):
 installing or removing the Bitcoin Node app afterwards does not move the node. To change
 the source, use Allod's Settings > Bitcoin > Chain source.
 
+Bitcoin Knots (`bitcoin-knots`, `10.21.21.7:9332`) counts like the Bitcoin Node app. If
+the owner replaces one with the other (uninstalls Knots, installs Bitcoin Node, or the
+reverse), the next start of Allod follows the app now installed, provided it runs on the
+saved network. The saved choice is kept, so Allod goes back if the first app returns.
+
 If the Bitcoin Node app stops answering for 3 minutes (for example you uninstalled it),
 Allod shows a banner offering to start the standby node, which then syncs (hours to days)
 before the Lightning node starts again. A public server in Settings is the faster
