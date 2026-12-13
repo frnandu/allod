@@ -7,6 +7,30 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.7.0
+
+- Receiving no longer fails for lack of inbound: an invoice your channels cannot take goes
+  through the cheapest just-in-time LSP on its own, within the fee limit set in Settings →
+  Lightning → Liquidity; BOLT12 offers open such channels too
+- Buy inbound liquidity at Amboss Magma (mainnet) from Settings → Lightning → Liquidity,
+  Node → Channels or Receive
+- Node → Channels redrawn: one balance bar per channel with reserves shown, and routing fees
+  in its details
+- An account can hold several connections, each with its own budget; isolated connections
+  become accounts, with no money moved
+- Pictures for connections (the app's icon) and accounts (uploaded or from a link), kept on
+  the node
+- Link an account to the Nostr profile of the person it is for: their picture, their name in
+  Activity, and a free top-up instead of a payment when Send pays them
+- Activity shows each payment's account and connection; Connections can be filtered by
+  account
+- New connection form redone, with a QR code phones scan more easily; a phone icon in the
+  top bar links to the Android app
+- Electrum is no longer a chain source: a node set to Electrum moves to Esplora
+- The Lightning node starts while bitcoind is busy (background validation after a fast
+  sync), through a chain proxy in the ldk-server image
+- The gossip sidecar uses about half the memory
+
 ## 0.6.0
 
 - Rent a gateway at Sovereign Hybrid Compute; a gateway's invoice can be paid from another
