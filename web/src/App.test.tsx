@@ -2855,6 +2855,36 @@ describe("android app", () => {
 });
 
 describe("connections", () => {
+  it("filters connections by wallet in one tap, with each wallet's picture, name and count", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const conn = (id: number, name: string, account_id: number | null, account_name: string | null) => ({
+      id, name, account_id, account_name, kind: "connection", description: "", app_pubkey: "aa".repeat(32),
+      wallet_pubkey: "bb".repeat(32), max_amount_msat: 0, budget_renewal: "monthly", expires_at: null, metadata: {},
+      relay_urls: null, created_at: 1, last_used_at: null, scopes: [], budget: null, balance_msat: account_id ? 1000 : null,
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/apps": () => [conn(1, "Damus", null, null), conn(2, "Primal", null, null), conn(3, "Till", 5, "Kids")],
+      "/api/accounts": () => ({ items: [{ ...conn(5, "Kids", 5, "Kids"), kind: "account", app_pubkey: "cc".repeat(32), closed_at: null, lud16_username: null }], total: 1 }),
+    });
+    renderAt("/connections");
+    const group = await screen.findByRole("group", { name: "Filter by account:" });
+    const all = within(group).getByRole("button", { name: /All/ });
+    const kids = within(group).getByRole("button", { name: /Kids/ });
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+    expect(all.textContent).toContain("3");
+    expect(within(group).getByRole("button", { name: /Main/ }).textContent).toContain("2");
+    fireEvent.click(kids);
+    await waitFor(() => expect(screen.queryByText("Damus")).toBeNull());
+    expect(kids.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Till")).toBeTruthy();
+    // Tapping the chosen wallet again shows every connection.
+    fireEvent.click(kids);
+    expect(await screen.findByText("Damus")).toBeTruthy();
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("creates a link with a quick budget, its renewal and an expiry", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let created = "";
