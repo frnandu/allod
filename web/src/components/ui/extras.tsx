@@ -187,7 +187,7 @@ export function Disclosure({ label = "Details", children, className }: { label?:
 }
 
 /** An on/off switch (WAI-ARIA `switch`). */
-export function Switch({ checked, onChange, disabled, label }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {
+export function Switch({ checked, onChange, disabled, label, small }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string; small?: boolean }) {
   return (
     <button
       type="button"
@@ -197,12 +197,19 @@ export function Switch({ checked, onChange, disabled, label }: { checked: boolea
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        "relative inline-flex shrink-0 items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        small ? "h-4 w-7" : "h-6 w-11",
         checked ? "bg-accent" : "bg-line",
         disabled && "cursor-not-allowed opacity-50",
       )}
     >
-      <span className={cn("inline-block h-5 w-5 rounded-full bg-white shadow transition", checked ? "translate-x-5" : "translate-x-0.5")} />
+      <span
+        className={cn(
+          "inline-block rounded-full bg-white shadow transition",
+          small ? "h-3 w-3" : "h-5 w-5",
+          checked ? (small ? "translate-x-3.5" : "translate-x-5") : "translate-x-0.5",
+        )}
+      />
     </button>
   );
 }

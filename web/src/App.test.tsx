@@ -316,7 +316,7 @@ describe("gate", () => {
     expect(screen.getByText("Private")).toBeTruthy();
     // The row's two ends, inside the bar.
     const bar = screen.getByRole("img", { name: "Can send 5,000, can receive 5,000" });
-    expect(within(bar).getAllByText("5,000 sats").length).toBeGreaterThanOrEqual(2);
+    expect(within(bar.parentElement!).getAllByText("5,000 sats").length).toBeGreaterThanOrEqual(2);
     // The rest in the details: reserves, and what is neither side's, the anchors paid by the
     // peer that opened the channel.
     const details = screen.getByRole("button", { name: "Details" });
@@ -341,7 +341,7 @@ describe("gate", () => {
       channel_id: id.repeat(64).slice(0, 64),
       user_channel_id: id,
       counterparty_node_id: "03" + "cd".repeat(32),
-      capacity_sat: 12_000,
+      capacity_sat: splicing ? 12_000 : 48_000,
       outbound_capacity_msat: 5_000_000,
       inbound_capacity_msat: 5_000_000,
       is_outbound: false,
@@ -432,6 +432,16 @@ describe("gate", () => {
     fireEvent.click(save);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Routing fee" })).toBeNull());
     expect(feeUpdates).toEqual([{ counterparty: "03" + "cd".repeat(32), fee_base_msat: 0, fee_ppm: 1000 }]);
+    // Bars are all full width until asked to follow capacity; the choice stays in this browser.
+    const widths = () => screen.getAllByTestId("channel-bar").map((b) => within(b).getByRole("img").style.width);
+    const scale = screen.getByRole("switch", { name: "Bars sized by capacity" });
+    expect(widths()).toEqual(["100%", "100%"]);
+    fireEvent.click(scale);
+    expect(widths()).toEqual(["25%", "100%"]);
+    expect(localStorage.getItem("allod.channels.proportional-bars")).toBe("1");
+    fireEvent.click(scale);
+    expect(widths()).toEqual(["100%", "100%"]);
+    expect(localStorage.getItem("allod.channels.proportional-bars")).toBeNull();
     // A click on the bar opens the channel's details, and another closes them.
     const firstBar = screen.getAllByTestId("channel-bar")[0]!;
     fireEvent.click(firstBar);
