@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: bitcoin
 name: Allod
-version: "0.6.0"
+version: "0.7.0"
 tagline: Lightning wallet service with Nostr Wallet Connect and sub-wallets
 icon: https://raw.githubusercontent.com/frnandu/allod/master/web/public/favicon.svg
 description: >-
@@ -24,20 +24,37 @@ description: >-
   creates your node and its 12-word recovery phrase. Write the phrase down: it restores
   on-chain funds only. Lightning channel state is not in the phrase.
 releaseNotes: >-
-  - Rent a gateway at Sovereign Hybrid Compute; a gateway's invoice can be paid from another
-  wallet when Main is short
+  - Receiving no longer fails for lack of inbound: an invoice your channels cannot take goes
+  through the cheapest just-in-time LSP on its own, within the fee limit set in Settings →
+  Lightning → Liquidity; BOLT12 offers open such channels too
 
-  - Own Lightning addresses can pay into another wallet over NWC, zaps included
+  - Buy inbound liquidity at Amboss Magma (mainnet) from Settings → Lightning → Liquidity,
+  Node → Channels or Receive
 
-  - Settings → Display: light/dark mode, BIP 177 unit (₿21,000), averaged fiat rates
+  - Node → Channels redrawn: one balance bar per channel with reserves shown, and routing fees
+  in its details
 
-  - Recovery phrase as a SeedQR, and a watch-only export of the on-chain wallet
+  - An account can hold several connections, each with its own budget; isolated connections
+  become accounts, with no money moved
 
-  - New recovery phrases mix browser entropy (and optional dice or coins) with the server's
+  - Pictures for connections (the app's icon) and accounts (uploaded or from a link), kept on
+  the node
 
-  - Removing a domain keeps DNS records that were there before Allod
+  - Link an account to the Nostr profile of the person it is for: their picture, their name in
+  Activity, and a free top-up instead of a payment when Send pays them
 
-  - Gateway tunnels work behind rootless Docker and on Ubuntu 25.04+
+  - Activity shows each payment's account and connection; Connections can be filtered by
+  account
+
+  - New connection form redone, with a QR code phones scan more easily; a phone icon in the
+  top bar links to the Android app
+
+  - Electrum is no longer a chain source: a node set to Electrum moves to Esplora
+
+  - The Lightning node starts while bitcoind is busy (background validation after a fast
+  sync), through a chain proxy in the ldk-server image
+
+  - The gossip sidecar uses about half the memory
 
 developer: Allod
 website: https://allod.me
