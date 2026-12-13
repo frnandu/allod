@@ -55,9 +55,17 @@ export function CopyButton({ value, label = "Copy", compact }: { value: string; 
 }
 
 export function QrBlock({ value, caption }: { value: string; caption?: string }) {
+  // A long value (a wallet connection link is ~300 characters) makes a dense code: drawn at
+  // 220 px its modules are under 4 px and phone cameras fail to read it from a screen.
+  const size = value.length > 200 ? 300 : 220;
   return (
     <div className="flex flex-col items-center gap-3">
-      <QRCodeSVG value={value.toUpperCase().startsWith("LN") ? value.toUpperCase() : value} size={220} className="rounded-xl bg-white p-3" />
+      <QRCodeSVG
+        value={value.toUpperCase().startsWith("LN") ? value.toUpperCase() : value}
+        size={size}
+        className="h-auto w-full rounded-xl bg-white p-3"
+        style={{ maxWidth: size }}
+      />
       {caption && <p className="text-xs text-muted">{caption}</p>}
       <p className="max-w-full break-all rounded-lg bg-surface-2 p-2 font-mono text-[11px] text-muted">{value}</p>
       <CopyButton value={value} />

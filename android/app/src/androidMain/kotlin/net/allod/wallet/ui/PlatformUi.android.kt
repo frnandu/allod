@@ -37,9 +37,16 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.LuminanceSource
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.common.GlobalHistogramBinarizer
+import com.google.zxing.common.HybridBinarizer
 import com.journeyapps.barcodescanner.BarcodeCallback
 import com.journeyapps.barcodescanner.BarcodeView
-import com.journeyapps.barcodescanner.DefaultDecoderFactory
+import com.journeyapps.barcodescanner.Decoder
+import com.journeyapps.barcodescanner.DecoderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -135,6 +142,30 @@ internal actual fun blurredPath(path: androidx.compose.ui.graphics.Path, w: Int,
 }
 
 /**
+ * QR only, with TRY_HARDER: without it zxing looks for finder patterns only every ~1/130 of the
+ * frame height, which skips over them when the modules are a few pixels wide (a dense code such
+ * as a wallet connection link, held far enough away to stay in focus), and the camera then never
+ * reads it. Frames alternate between zxing's two binarizers, as the gallery import does.
+ */
+private object DenseQrDecoderFactory : DecoderFactory {
+    override fun createDecoder(baseHints: Map<DecodeHintType, *>): Decoder {
+        val hints = HashMap<DecodeHintType, Any?>(baseHints).apply {
+            put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+            put(DecodeHintType.TRY_HARDER, true)
+        }
+        val reader = MultiFormatReader().apply { setHints(hints) }
+        return object : Decoder(reader) {
+            private var histogram = false
+
+            override fun toBitmap(source: LuminanceSource): BinaryBitmap {
+                histogram = !histogram
+                return BinaryBitmap(if (histogram) GlobalHistogramBinarizer(source) else HybridBinarizer(source))
+            }
+        }
+    }
+}
+
+/**
  * A live QR scanner in portrait (zxing's BarcodeView inside Compose): runs while the screen is
  * resumed and `active`, and reports each decoded text. Needs the camera permission.
  */
@@ -169,7 +200,9 @@ private fun QrScanner(active: Boolean, torch: Boolean, modifier: Modifier = Modi
         AndroidView(
             factory = { ctx ->
                 BarcodeView(ctx).apply {
-                    decoderFactory = DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
+                    // Continuous focus keeps a screen held close sharp; AUTO refocuses only every 2 s.
+                    cameraSettings = cameraSettings.apply { isContinuousFocusEnabled = true }
+                    decoderFactory = DenseQrDecoderFactory
                     decodeContinuous(BarcodeCallback { r -> r.text?.takeIf { it.isNotBlank() }?.let { latest(it) } })
                     view = this
                 }
