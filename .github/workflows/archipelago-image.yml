@@ -2,6 +2,8 @@
 # packaging/archipelago/manifest.yml installs. Called by release.yml and nightly.yml with
 # the images they just published. The manifest with version and digest filled in is the
 # run's `archipelago-manifest` artifact.
+# Before anything is pushed, the amd64 image is started the way Archipelago runs it
+# (scripts/archipelago-smoke.sh); if that fails, nothing is published.
 name: Archipelago image
 
 on:
@@ -43,6 +45,22 @@ jobs:
           { echo 'tags<<EOF'; printf "$IMAGE:%s\n" "${names[@]}"; echo EOF; } >> "$GITHUB_OUTPUT"
           debian=$(sed -n 's/^ARG DEBIAN_IMAGE=//p' packaging/archipelago/Dockerfile)
           echo "debian=mirror.gcr.io/library/${debian:?}" >> "$GITHUB_OUTPUT"
+      - name: Build amd64 for the smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: packaging/archipelago
+          platforms: linux/amd64
+          load: true
+          tags: localhost/archy-allod:smoke
+          build-args: |
+            DEBIAN_IMAGE=${{ steps.meta.outputs.debian }}
+            ALLOD_IMAGE=${{ inputs.allod }}
+            LDK_IMAGE=${{ inputs.ldk }}
+            GOSSIP_IMAGE=${{ inputs.gossip }}
+            BITCOIN_IMAGE=${{ inputs.bitcoind }}
+            ALLOD_BUILD_VERSION=${{ steps.meta.outputs.version }}
+      - name: Smoke test
+        run: scripts/archipelago-smoke.sh localhost/archy-allod:smoke
       - id: build
         uses: docker/build-push-action@v7
         with:

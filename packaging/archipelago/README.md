@@ -24,7 +24,9 @@ restore old channel state while the original node still runs: that can lose fund
   when started by hand on any branch:
   `gh workflow run nightly.yml --ref <branch> -f arm64=true`
 - `release.yml` (tag `v*`) publishes `:<version>` and `:latest`, amd64 and arm64.
-- Pull requests build the image and run `scripts/archipelago-smoke.sh`, without pushing.
+- Both start the amd64 image with `scripts/archipelago-smoke.sh` before pushing anything. A
+  failure stops the image; in a release it also stops the bundle and the GitHub release.
+  Pull requests do not build it.
 
 `scripts/publish-nostr.sh` also copies the image to Blossom, served as
 `ncontainer.io/allod.me/allod-archipelago` by the same digest, and attaches

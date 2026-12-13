@@ -77,16 +77,9 @@ jobs:
           iso/overlay/usr/share/allod-portal/cgi-bin/net iso/overlay/usr/share/allod-setup/cgi-bin/start iso/overlay/usr/share/allod-setup/cgi-bin/apply
           iso/overlay/etc/profile.d/allod-status.sh
 
-  # The Archipelago image is published by release.yml and nightly.yml; here it only has to
-  # build from this branch and start. Nothing is pushed.
-  archipelago:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: scripts/archipelago-image.sh
-        env: { CARGO_PROFILE: fast-release }
-      - run: scripts/archipelago-smoke.sh localhost/archy-allod:dev
+  # The Archipelago image is smoke-tested where it is published (archipelago-image.yml):
+  # every night, and as a gate of the release bundle. Its checks are Archipelago's own; the
+  # images and the stack are tested by regtest and e2e-ui below.
 
   regtest:
     # Full stack on regtest: bitcoind, three ldk-server nodes, relays, Allod.

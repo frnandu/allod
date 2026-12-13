@@ -78,8 +78,9 @@ jobs:
   # Appliance images (ISO, Raspberry Pi) are not part of a release run: start the
   # Appliance images workflow by hand with this version and release v<version>.
 
-  # The single-container Archipelago image, assembled from the images above by digest.
-  # Separate from them: if it fails, the release itself still goes out.
+  # The single-container Archipelago image, assembled from the images above by digest and
+  # smoke-tested before it is pushed. If it fails, the bundle and the GitHub release are not
+  # published (the stack images are pushed by then, but nothing points to them yet).
   archipelago:
     needs: [meta, images]
     if: needs.meta.outputs.push == 'true'
@@ -96,7 +97,9 @@ jobs:
       bitcoind: ${{ needs.images.outputs.allod-bitcoind }}
 
   bundle:
-    needs: [meta, images]
+    needs: [meta, images, archipelago]
+    # Dry runs skip the Archipelago image (it always pushes).
+    if: ${{ !cancelled() && needs.images.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.archipelago.result) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
