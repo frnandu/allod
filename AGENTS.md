@@ -346,8 +346,9 @@ through `app_proxy` with no setup link. See `docs/umbrel.md`.
 
 ### 4. StartOS
 
-`packaging/startos` builds a signed `.s9pk`; the repo also acts as its registry index.
-See `packaging/README.md`.
+The package is its own repository, `github.com/frnandu/allod-startos`: a signed `.s9pk`
+per architecture on its GitHub releases, sideloaded (allod.me's StartOS steps). Each server
+release updates it (`docs/releasing.md`, step 4). `packaging/startos` here is an older copy.
 
 ### 5. Appliance ISO / Raspberry Pi (proof of concept)
 

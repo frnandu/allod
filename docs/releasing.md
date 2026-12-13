@@ -84,7 +84,38 @@ umbrelOS offers an update only when `version` in `allod/umbrel-app.yml` changes.
 4. `docker compose -f allod/docker-compose.yml config -q` (warnings about unset `APP_*`
    variables are expected), commit `umbrel version X.Y.Z`, `git push && just sync-master`.
 
-## 4. After the release
+## 4. StartOS package
+
+The StartOS package is its own repository, `github.com/frnandu/allod-startos` (checked out
+in a StartOS packaging workspace, made with `start-cli s9pk init-workspace`, whose
+`.startos/build.key.pem` is the Allod developer key). Its `UPDATING.md` has the details.
+allod.me's StartOS steps link to its latest GitHub release, so every server release gets
+one. (`packaging/startos` in this repository is an older copy: do not release from it.)
+
+1. In `allod-startos`: `imageTag` in `startos/images.ts` = `X.Y.Z`; `version` in
+   `startos/versions/current.ts` = `X.Y.Z:1` (the revision after `:` counts package-only
+   changes on one upstream version) and its release notes in every language listed there.
+2. Compare `startos/main.ts` with `deploy/compose.yaml`, `deploy/.env.example` and the
+   image entrypoints since the last packaged release
+   (`git diff v<last> vX.Y.Z -- deploy images`): new environment, ports, volumes, or a
+   Bitcoin Core version ldk-node no longer accepts (`startos/dependencies.ts`).
+3. `npx tsc --noEmit -p . && make`: builds `allod_x86_64.s9pk` and `allod_aarch64.s9pk`
+   from the released images.
+4. Commit `Allod X.Y.Z StartOS package`, push, then release it by hand (the repository's
+   CI has no signing key or registry set, so its release workflows fail):
+
+   ```sh
+   sha256sum allod_x86_64.s9pk allod_aarch64.s9pk > SHA256SUMS
+   git tag vX.Y.Z && git push origin master vX.Y.Z
+   gh release create vX.Y.Z -R frnandu/allod-startos --title "Allod X.Y.Z" \
+     --notes-file <notes> allod_x86_64.s9pk allod_aarch64.s9pk SHA256SUMS
+   ```
+
+   The notes follow the earlier releases: version and revision, the commit, a table of
+   both files with their SHA-256, the install link (`https://allod.me/#startos`) and the
+   changes.
+
+## 5. After the release
 
 - The installer served at `https://allod.me/install.sh` follows only when
   `scripts/update-served-installer.sh` runs on the machine that serves it. That machine
