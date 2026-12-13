@@ -92,6 +92,8 @@ function WalletFilter({
               accountId={w.key === "main" ? null : w.key}
               seed={w.key === "main" ? "main" : (w.account?.app_pubkey ?? String(w.key))}
               icon={w.account?.icon}
+              nostrIcon={w.account?.nostr_icon}
+              nostrPubkey={w.account?.nostr_pubkey}
               size={28}
             />
             <span className="max-w-40 truncate">{w.name}</span>

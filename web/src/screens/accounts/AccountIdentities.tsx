@@ -8,6 +8,7 @@ import { Input } from "../../components/ui/input";
 import { DOMAINS_KEY, PUBLIC_NAME_KEY, domains as domainApi, fetcher, nip05, publicName, type Account, type DomainAddress, type DomainEntry, type Domains, type Nip05Name, type PublicName } from "../../lib/api";
 import { suggestIdentityUsername } from "../../lib/identityUsername";
 import { NameDialog } from "../settings/Nip05";
+import { AccountNostrChip } from "./AccountNostr";
 
 type Address =
   | { kind: "own"; address: string; own: DomainAddress; domain: DomainEntry }
@@ -46,6 +47,7 @@ export function AccountIdentities({ account }: { account: Account }) {
 
   return <>
     <div className="ml-auto flex flex-wrap items-center justify-end gap-2 text-xs">
+      <AccountNostrChip account={account} />
       {name ? <button type="button" className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 font-mono hover:border-accent" onClick={() => setManagingName(true)} aria-label={`Manage NIP-05 ${name.username}@${name.domain}`}><NostrIcon size={30} />{name.username}@{name.domain}</button>
         : account.closed_at == null && <button type="button" className="inline-flex items-center gap-1 rounded-full border border-dashed border-line px-3 py-1 hover:border-accent" onClick={() => setEditingName(true)}><span>+</span><NostrIcon size={30} />Nostr name (NIP-05)</button>}
       {addresses.map((address) => <button key={`${address.kind}-${address.address}`} type="button" className="rounded-full border border-line bg-surface px-3 py-1.5 font-mono hover:border-accent" onClick={() => setManagingAddress(address)} aria-label={`Manage Lightning address ${address.address}`}>⚡ {address.address}</button>)}

@@ -1,0 +1,201 @@
+import { useState } from "react";
+import useSWR, { useSWRConfig } from "swr";
+import { Avatar, npub, useProfile } from "../../components/Person";
+import { NostrIcon } from "../../components/NostrIcon";
+import { Alert } from "../../components/ui/alert";
+import { Button } from "../../components/ui/button";
+import { Field, Modal } from "../../components/ui/extras";
+import { Input } from "../../components/ui/input";
+import { accountNostr, api, type Account, type NostrIdentity, type Profile } from "../../lib/api";
+import { keptIcon } from "../../lib/nwcAuth";
+import { useContactMatches } from "../wallet/ContactSearch";
+
+function short(pubkey: string): string {
+  const n = npub(pubkey);
+  return `${n.slice(0, 12)}…${n.slice(-6)}`;
+}
+
+/** A picture kept on this node, else the pattern of the key: never loaded from the
+ * profile's own site. */
+function KeptAvatar({ pubkey, picture, size }: { pubkey: string; picture?: string | null; size: number }) {
+  const kept = keptIcon(picture);
+  if (kept) return <img src={kept} alt="" className="shrink-0 rounded-full object-cover" style={{ width: size, height: size }} />;
+  return <Avatar pubkey={pubkey} size={size} />;
+}
+
+/** The account's linked Nostr profile, as a chip next to its names; opens the dialog. */
+export function AccountNostrChip({ account }: { account: Account }) {
+  const [open, setOpen] = useState(false);
+  const pubkey = account.nostr_pubkey;
+  const profile = useProfile(pubkey ?? undefined);
+  if (!pubkey && account.closed_at != null) return null;
+  return (
+    <>
+      {pubkey ? (
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface py-0.5 pl-0.5 pr-3 hover:border-accent"
+          onClick={() => setOpen(true)}
+          aria-label={`Nostr profile ${profile?.name ?? short(pubkey)}`}
+        >
+          <KeptAvatar pubkey={pubkey} picture={account.nostr_icon} size={26} />
+          <span className="max-w-40 truncate">{profile?.name ?? <span className="font-mono">{short(pubkey)}</span>}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-full border border-dashed border-line px-3 py-1 hover:border-accent"
+          onClick={() => setOpen(true)}
+        >
+          <span>+</span>
+          <NostrIcon size={30} />
+          Nostr profile
+        </button>
+      )}
+      {open && <NostrLinkDialog account={account} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+/**
+ * Links an account to the Nostr profile of the person it is for: an npub, nprofile or
+ * NIP-05 address on any domain, or one of the owner's follows. Allod keeps the key and
+ * the profile picture; apps that use the account never see either.
+ */
+export function NostrLinkDialog({ account, onClose }: { account: Account; onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<NostrIdentity | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+  const { matches } = useContactMatches(found ? "" : query);
+  const linked = account.nostr_pubkey;
+  const linkedProfile = useProfile(linked ?? undefined);
+  // The picture of a profile not yet linked, fetched by the node (never by the browser).
+  const { data: preview } = useSWR(
+    found?.profile?.picture ? ["icon-preview", found.profile.picture] : null,
+    () => api.post<{ data_url: string }>("/api/apps/icon-preview", { url: found?.profile?.picture }),
+    { shouldRetryOnError: false },
+  );
+
+  const { mutate } = useSWRConfig();
+  const refresh = () => void mutate((k) => typeof k === "string" && k.startsWith("/api/accounts"));
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const lookUp = (q: string) =>
+    run(async () => {
+      setFound(await accountNostr.identity(q));
+    });
+  const pick = (p: Profile) => {
+    setQuery(npub(p.pubkey));
+    setFound({ pubkey: p.pubkey, npub: npub(p.pubkey), profile: p });
+  };
+  const link = (value: string | null) =>
+    run(async () => {
+      const r = await accountNostr.link(account.id, value);
+      refresh();
+      if (r.picture_error && value) {
+        setWarning(`Linked, without its picture: ${r.picture_error}.`);
+        setFound(null);
+        setQuery("");
+      } else onClose();
+    });
+
+  return (
+    <Modal open onClose={onClose} title="Nostr profile">
+      <div className="space-y-4 text-sm">
+        <p className="text-muted">
+          Who this account is for. Its picture shows for the account when it has none of its own, payments from them say so,
+          and paying them suggests this account. Only you see it: apps that use the account do not.
+        </p>
+        {linked && !found && (
+          <div className="flex items-center gap-3 rounded-[var(--radius-card)] border border-line p-3">
+            <KeptAvatar pubkey={linked} picture={account.nostr_icon} size={44} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{linkedProfile?.name ?? "Linked"}</p>
+              <p className="truncate font-mono text-xs text-muted">{npub(linked)}</p>
+            </div>
+            <div className="flex flex-col gap-1">
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void link(linked)} title="Ask the relays for the profile again and keep its picture">
+                Refresh picture
+              </Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void link(null)}>
+                Unlink
+              </Button>
+            </div>
+          </div>
+        )}
+        {warning && <Alert tone="warn">{warning}</Alert>}
+        <Field label={linked ? "Link another profile" : "npub, nprofile or NIP-05 address"} hint="Or type a name to pick one of the people you follow.">
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (query.trim()) void lookUp(query);
+            }}
+          >
+            <Input
+              value={query}
+              placeholder="npub1… or name@domain"
+              aria-label="Nostr profile"
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setFound(null);
+              }}
+              disabled={busy}
+            />
+            <Button type="submit" variant="secondary" disabled={busy || !query.trim()}>
+              Look up
+            </Button>
+          </form>
+        </Field>
+        {!found && matches.length > 0 && (
+          <div role="listbox" aria-label="People you follow" className="overflow-hidden rounded-[var(--radius-card)] border border-line">
+            {matches.map((p) => (
+              <button
+                key={p.pubkey}
+                type="button"
+                role="option"
+                aria-selected={false}
+                onClick={() => pick(p)}
+                className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-surface-2"
+              >
+                <Avatar pubkey={p.pubkey} picture={p.picture} size={28} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{p.name ?? "Unnamed"}</span>
+                  <span className="block truncate text-xs text-muted">{p.nip05 ?? short(p.pubkey)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        {found && (
+          <div className="flex items-center gap-3 rounded-[var(--radius-card)] border border-accent p-3">
+            {preview?.data_url.startsWith("data:image/") ? (
+              <img src={preview.data_url} alt="" className="size-11 shrink-0 rounded-full object-cover" />
+            ) : (
+              <Avatar pubkey={found.pubkey} size={44} />
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-medium">{found.profile?.name ?? "No profile found on the relays"}</p>
+              <p className="truncate font-mono text-xs text-muted">{found.npub ?? found.pubkey}</p>
+            </div>
+            <Button disabled={busy || found.pubkey === linked} onClick={() => void link(found.pubkey)}>
+              {found.pubkey === linked ? "Linked" : "Link"}
+            </Button>
+          </div>
+        )}
+        {error && <Alert tone="danger" title="Not linked">{error}</Alert>}
+      </div>
+    </Modal>
+  );
+}

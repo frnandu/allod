@@ -125,7 +125,8 @@ export function NameDialog({ entry, names, domains, accounts, fixedAccountId, on
   const usernameValue = usernameEdited ? username : suggestedBase
     ? suggestIdentityUsername(suggestedBase, names.filter((n) => n.domain_id === domainId && n.id !== entry?.id).map((n) => n.username))
     : "";
-  const pubkeyValue = pubkeyEdited ? pubkey : suggestOwner ? npub(session.pubkey) : "";
+  // The account's linked Nostr profile first: the name is most likely for that person.
+  const pubkeyValue = pubkeyEdited ? pubkey : chosenAccount?.nostr_pubkey ? npub(chosenAccount.nostr_pubkey) : suggestOwner ? npub(session.pubkey) : "";
   const available = accounts.filter((a) => a.closed_at == null && !names.some((n) => n.account_id === a.id && n.id !== entry?.id));
   const currentAccount = entry?.account_id != null && !available.some((a) => a.id === entry.account_id)
     ? accounts.find((a) => a.id === entry.account_id)

@@ -3,6 +3,7 @@ import type { Tx } from "../lib/api";
 import { ago } from "../lib/format";
 import { cn } from "../lib/utils";
 import { Amount } from "./Amount";
+import { useLinkedAccount } from "../lib/account";
 import { Avatar, personLabel, useProfile } from "./Person";
 import { Badge } from "./ui/badge";
 
@@ -21,7 +22,9 @@ export function TxRow({ tx, onClick }: { tx: Tx; onClick?: () => void }) {
   const Icon = tx.payment_type === "internal" ? ArrowsLeftRight : incoming ? ArrowDownLeft : ArrowUpRight;
   const cp = tx.counterparty;
   const profile = useProfile(cp?.pubkey);
-  const who = personLabel(cp, profile);
+  // The person an account on this node is for: named by the account.
+  const theirAccount = useLinkedAccount(cp?.pubkey);
+  const who = personLabel(cp, profile) ?? theirAccount?.name ?? null;
   const title = who ? `${incoming ? "From" : "To"} ${who}` : txTitle(tx);
   const sub = cp?.comment ?? (who && tx.description ? tx.description : null);
   return (
@@ -55,6 +58,7 @@ export function TxRow({ tx, onClick }: { tx: Tx; onClick?: () => void }) {
           {cp?.source === "zap" ? <span>Zap</span> : tx.payment_type === "bolt12" ? <span>Offer</span> : tx.payment_type === "internal" ? <span>Internal</span> : <Lightning size={12} />}
           <span>{ago(tx.settled_at ?? tx.created_at)}</span>
           {tx.self_payment && tx.payment_type !== "internal" && <span>· internal</span>}
+          {theirAccount && <Badge tone="accent">{theirAccount.name}</Badge>}
         </span>
       </span>
       <span className="flex flex-col items-end gap-1">

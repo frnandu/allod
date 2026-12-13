@@ -17,3 +17,11 @@ export function useAccounts() {
 export function appIdOf(id: AccountId): number | undefined {
   return id === "main" ? undefined : id;
 }
+
+/** The open account linked to the Nostr identity `pubkey` (hex), if any: the person a
+ * contact or payer is may have a balance here. */
+export function useLinkedAccount(pubkey?: string | null): Account | undefined {
+  const { open } = useAccounts();
+  const key = pubkey?.toLowerCase();
+  return key ? open.find((a) => a.nostr_pubkey === key) : undefined;
+}

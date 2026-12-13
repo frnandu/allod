@@ -2,7 +2,7 @@ import { CaretRight, Plus } from "@phosphor-icons/react";
 import { Link } from "react-router";
 import useSWR from "swr";
 import { Amount } from "../../components/Amount";
-import { AccountAvatar } from "../../components/AccountAvatar";
+import { AccountAvatar, accountPicture } from "../../components/AccountAvatar";
 import { NostrIcon } from "../../components/NostrIcon";
 import { Badge } from "../../components/ui/badge";
 import { Card } from "../../components/ui/card";
@@ -37,7 +37,7 @@ function Identities({ nip, addresses, showAllAddresses = false }: { nip?: Nip05N
 function AccountRow({ a, nip, addresses }: { a: Account; nip?: Nip05Name; addresses: string[] }) {
   return (
     <Link to={`/accounts/${a.id}`} className="flex items-center gap-3 p-4 hover:bg-surface-2">
-      <AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={36} />
+      <AccountAvatar {...accountPicture(a)} size={36} />
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-2 font-medium">
           <span className="truncate">{a.name}</span>

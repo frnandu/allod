@@ -427,3 +427,68 @@ async fn an_account_holds_several_connections() {
         h.req("POST", "/api/apps", Some(json!({"name": "late", "account_id": acct}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "closed");
 }
+
+#[tokio::test]
+async fn an_account_is_linked_to_a_nostr_profile_by_npub_or_nip05() {
+    let h = harness().await;
+    let (_, r) = create(&h, json!({"name": "Kid"})).await;
+    let id = r["account"]["id"].as_i64().unwrap();
+    assert!(r["account"]["nostr_pubkey"].is_null());
+    let kid = Keys::generate().public_key();
+    let path = format!("/api/accounts/{id}/nostr");
+
+    // An npub (with or without `nostr:`), an nprofile or a hex key: kept as hex.
+    let npub = kid.to_bech32().unwrap();
+    for given in [npub.clone(), format!("nostr:{npub}"), kid.to_hex()] {
+        let (s, v) = h.req("PUT", &path, Some(json!({"nostr": given}))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["nostr_pubkey"], kid.to_hex());
+        // The harness has no relays: linked all the same, without a picture.
+        assert!(v["picture_error"].is_string(), "{v}");
+        assert!(v["nostr_icon"].is_null());
+    }
+    let (_, list) = h.req("GET", "/api/accounts", None).await;
+    assert_eq!(list["items"][0]["nostr_pubkey"], kid.to_hex());
+
+    // What is not an identity is refused and changes nothing.
+    for bad in ["npub1nope", "not a name", "kid@localhost"] {
+        let (s, v) = h.req("PUT", &path, Some(json!({"nostr": bad}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    let (_, a) = h.req("GET", &format!("/api/accounts/{id}"), None).await;
+    assert_eq!(a["nostr_pubkey"], kid.to_hex());
+
+    // A NIP-05 address on a domain this node serves is read from its own names.
+    let (_, d) = h
+        .req("POST", "/api/domains", Some(json!({"name": "id.example.org", "direct": true})))
+        .await;
+    let domain_id = d["domains"][0]["id"].as_i64().unwrap();
+    let other = Keys::generate().public_key();
+    let (s, v) = h
+        .req(
+            "POST",
+            "/api/nip05",
+            Some(json!({"domain_id": domain_id, "username": "kid", "npub": other.to_bech32().unwrap()})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = h.req("GET", "/api/nostr/identity?q=Kid@id.example.org", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["pubkey"], other.to_hex());
+    assert_eq!(v["npub"], other.to_bech32().unwrap());
+    let (s, v) = h.req("PUT", &path, Some(json!({"nostr": "kid@id.example.org"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["nostr_pubkey"], other.to_hex());
+    let (s, v) = h.req("GET", "/api/nostr/identity?q=nobody@id.example.org", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // Only accounts; unlinking with null.
+    let (_, c) = h.req("POST", "/api/apps", Some(json!({"name": "App"}))).await;
+    let conn = c["app"]["id"].as_i64().or(c["id"].as_i64()).unwrap();
+    let (s, _) =
+        h.req("PUT", &format!("/api/accounts/{conn}/nostr"), Some(json!({"nostr": npub}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, v) = h.req("PUT", &path, Some(json!({"nostr": null}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["nostr_pubkey"].is_null());
+}

@@ -12,6 +12,7 @@ pub mod fastsync;
 pub mod fiat;
 pub mod hostnet;
 pub mod lsps0;
+pub mod nostr_identity;
 pub mod public_name;
 pub mod push;
 pub mod release;

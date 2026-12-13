@@ -4404,6 +4404,71 @@ describe("accounts", () => {
     await waitFor(async () => expect((await header()).querySelector("img")?.getAttribute("src")).toBe("https://nostr.example/kid.png"));
   });
 
+  it("links an account to a Nostr profile and shows the picture the node kept", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const kid = "ee".repeat(32);
+    const kept = `/api/avatars/${"e1".repeat(32)}.png`;
+    let current: typeof account & { nostr_pubkey?: string | null; nostr_icon?: string | null } = { ...account, nostr_pubkey: null, nostr_icon: null };
+    let looked = "";
+    let linked = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/accounts": () => ({ items: [current], total: 1 }),
+      "/api/accounts/5": () => current,
+      "/api/accounts/5/statement": () => ({ items: [], total: 0, balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+      "/api/nip05": () => ({ names: [] }),
+      "/api/profiles": () => [{ pubkey: kid, name: "Kid" }],
+      "/api/nostr/identity": () => {
+        looked = "yes";
+        return { pubkey: kid, npub: nip19.npubEncode(kid), profile: { pubkey: kid, name: "Kid", picture: "https://nostr.example/kid.png" } };
+      },
+      "/api/apps/icon-preview": () => ({ data_url: "data:image/png;base64,AAAA" }),
+      "/api/accounts/5/nostr": (init) => {
+        linked = String(init?.body);
+        current = { ...current, nostr_pubkey: kid, nostr_icon: kept };
+        return current;
+      },
+    });
+    renderAt("/accounts/5");
+    fireEvent.click(await screen.findByRole("button", { name: /Nostr profile/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Nostr profile" });
+    expect(within(dialog).getByText(/apps that use the account do not/)).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Nostr profile"), { target: { value: "kid@nostr.example" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Look up" }));
+    await waitFor(() => expect(looked).toBe("yes"));
+    // The preview comes through the node, never from the profile's site.
+    await waitFor(() => expect(within(dialog).getByText("Kid").closest("div")!.parentElement!.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AAAA"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Link" }));
+    await waitFor(() => expect(JSON.parse(linked)).toEqual({ nostr: kid }));
+    // The account shows the picture the node kept; the chip names the profile.
+    const header = (await screen.findByRole("heading", { name: "Kids" })).parentElement!;
+    await waitFor(() => expect(header.querySelector("img")?.getAttribute("src")).toBe(kept));
+    expect(await screen.findByRole("button", { name: "Nostr profile Kid" })).toBeTruthy();
+  });
+
+  it("suggests topping up the account of the contact being paid", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const carol = "cc".repeat(32);
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings": () => ({ fiat_currency: "none", fiat_sources: [] }),
+      "/api/accounts": () => ({ items: [{ ...account, name: "Carol's", nostr_pubkey: carol }], total: 1 }),
+      "/api/contacts": () => ({ discovering: false, contacts: [
+        { pubkey: carol, name: "Carol", lud16: "carol@pay.example", pay_target: "carol@pay.example", targets: [{ kind: "lightning_address", value: "carol@pay.example", source: "profile" }] },
+      ] }),
+      "/api/payments/decode": () => ({ kind: "lnurl", amount_msat: null, description: "Carol", min_msat: 1000, max_msat: 1000000, comment_allowed: 0, network_ok: true, is_expired: false, self_payment: false }),
+    });
+    renderAt("/send");
+    const input = await screen.findByPlaceholderText(/contact's name/);
+    fireEvent.change(input, { target: { value: "car" } });
+    await screen.findByRole("option", { name: /Carol/ });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const top = await screen.findByRole("link", { name: "Top it up from Main instead" });
+    expect(top.getAttribute("href")).toBe("/accounts/5?move=topup");
+  });
+
   it("closes a funded account only after typing its name and signing the sweep", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     localStorage.setItem("allod.signer", JSON.stringify({ kind: "extension" }));

@@ -1,9 +1,9 @@
 import { ArrowDownLeft, ArrowLeft, ArrowUpRight, Plug, Plus } from "@phosphor-icons/react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import useSWR, { mutate } from "swr";
 import { Amount } from "../../components/Amount";
-import { AccountAvatar, useAccountNostr } from "../../components/AccountAvatar";
+import { AccountAvatar, accountPicture, useAccountNostr } from "../../components/AccountAvatar";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -32,7 +32,9 @@ function errText(e: unknown): string {
 export function AccountDetail() {
   const { id } = useParams();
   const { data: a, error, mutate: reload } = useSWR<Account>(`/api/accounts/${id}`, fetcher, { refreshInterval: 15000 });
-  const [move, setMove] = useState<"topup" | "withdraw" | null>(null);
+  // `?move=topup` (from Send, paying the person the account is for) opens the top-up.
+  const [params] = useSearchParams();
+  const [move, setMove] = useState<"topup" | "withdraw" | null>(params.get("move") === "topup" ? "topup" : null);
   const [renaming, setRenaming] = useState(false);
   const [picturing, setPicturing] = useState(false);
   const nostr = useAccountNostr(id ? Number(id) : null);
@@ -48,7 +50,7 @@ export function AccountDetail() {
       <Link to="/accounts" className="inline-flex items-center gap-1 text-sm text-muted"><ArrowLeft size={14} /> Accounts</Link>
       <section className="v-hero rounded-[var(--radius-card)] border border-line p-6 sm:p-8">
         <div className="flex flex-wrap items-center gap-3">
-          <AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={36} />
+          <AccountAvatar {...accountPicture(a)} size={36} />
           <h1 className="text-2xl font-semibold">{a.name}</h1>
           {closed && <Badge tone="warn">closed {dateTime(a.closed_at)}</Badge>}
           <AccountIdentities account={a} />
@@ -108,8 +110,14 @@ export function AccountDetail() {
         <PictureDialog
           app={a}
           title="Account picture"
-          preview={<AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={56} />}
-          fallback={nostr.picture && nip05 ? { label: `The Nostr profile picture of ${nip05}`, note: `Shown in Allod instead of the Nostr profile picture of ${nip05}. That profile does not change.`, restore: `Use the Nostr profile picture of ${nip05}` } : null}
+          preview={<AccountAvatar {...accountPicture(a)} size={56} />}
+          fallback={
+            a.nostr_icon
+              ? { label: "The picture of its linked Nostr profile", note: "Shown in Allod instead of the picture of its linked Nostr profile. That profile does not change.", restore: "Use the picture of its Nostr profile" }
+              : nostr.picture && nip05
+                ? { label: `The Nostr profile picture of ${nip05}`, note: `Shown in Allod instead of the Nostr profile picture of ${nip05}. That profile does not change.`, restore: `Use the Nostr profile picture of ${nip05}` }
+                : null
+          }
           onClose={() => setPicturing(false)}
           onDone={() => {
             void reload();

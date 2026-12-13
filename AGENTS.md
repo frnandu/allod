@@ -197,10 +197,19 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   An account's picture is, first found: its own `icon` (uploaded with
   `PUT /api/apps/{id}/avatar`, or an https link given to `PATCH /api/apps/{id}` that Allod
   fetches once; kept as `{data_dir}/avatars/<sha256>.<ext>` and served without a session
-  at `/api/avatars/…`), the Nostr profile picture of its NIP-05 name, a pattern from its
-  key. Its own picture
+  at `/api/avatars/…`), the picture of the Nostr profile it is linked to, the Nostr profile
+  picture of its NIP-05 name, a pattern from its key. Its own picture
   never changes that Nostr profile; removing it brings the profile picture back. An
   uploaded file goes when no connection or account shows it anymore.
+  An account can be linked to the Nostr identity of the person it is for
+  (`PUT /api/accounts/{id}/nostr`: an npub, nprofile, hex key or NIP-05 address on any
+  domain, looked up from the node, own domains from their own names; migration `0036`,
+  `apps.nostr_pubkey`). Owner only: apps never see it. The node fetches that profile's
+  picture like an app icon and keeps it (`nostr_icon`, from `nostr_icon_from`), again
+  once a day (`refresh_nostr_pictures`) so a new profile picture shows. The link also
+  names the person in Activity (payments from or to that key), offers a free top-up of
+  the account when Send pays them, and prefills the npub of a NIP-05 name made for the
+  account. `GET /api/nostr/identity?q=` previews what an input names.
 - **Public names**: NIP-05, Lightning addresses and BIP-353 names on domains the owner brings
   (with DNSSEC; DNS managed at deSEC or Njalla, domains bought through Njalla, a gateway
   rented at LNVPS or Sovereign Hybrid Compute when the node has no public address), and

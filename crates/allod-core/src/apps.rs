@@ -297,6 +297,14 @@ pub struct App {
     /// The https URL the app named for its icon, when [`App::icon`] was fetched from
     /// there; `None` when the owner chose the picture.
     pub icon_from: Option<String>,
+    /// For an account: the Nostr identity (hex key) the owner linked it to, from an npub,
+    /// nprofile or NIP-05 address. Owner only: never sent to apps.
+    pub nostr_pubkey: Option<String>,
+    /// That identity's profile picture, kept like [`App::icon`]; shown when the account
+    /// has no picture of its own.
+    pub nostr_icon: Option<String>,
+    /// The profile picture URL [`App::nostr_icon`] was fetched from.
+    pub nostr_icon_from: Option<String>,
     pub scopes: Vec<String>,
 }
 
@@ -392,7 +400,7 @@ fn split_list(s: Option<String>) -> Option<Vec<String>> {
 const APP_COLUMNS: &str = "id, name, description, kind, app_pubkey, wallet_pubkey, \
     account_id, max_amount_msat, budget_renewal, expires_at, \
     created_by_app_id, lud16_username, metadata, relay_urls, created_at, updated_at, \
-    last_used_at, closed_at, auth_state, auth_relays, methods, notification_types, icon, icon_from";
+    last_used_at, closed_at, auth_state, auth_relays, methods, notification_types, icon, icon_from, nostr_pubkey, nostr_icon, nostr_icon_from";
 
 fn app_from_row(r: &AnyRow) -> Result<App, sqlx::Error> {
     let metadata: String = r.try_get("metadata")?;
@@ -422,6 +430,9 @@ fn app_from_row(r: &AnyRow) -> Result<App, sqlx::Error> {
         notification_types: split_list(r.try_get("notification_types")?),
         icon: r.try_get("icon")?,
         icon_from: r.try_get("icon_from")?,
+        nostr_pubkey: r.try_get("nostr_pubkey")?,
+        nostr_icon: r.try_get("nostr_icon")?,
+        nostr_icon_from: r.try_get("nostr_icon_from")?,
         scopes: Vec::new(),
     })
 }
@@ -509,22 +520,7 @@ impl reqwest::dns::Resolve for PublicOnly {
 /// and bytes.
 pub async fn fetch_image(url: &str, allow_local: bool) -> Result<(&'static str, Vec<u8>), String> {
     let url = app_icon(Some(url), allow_local).ok_or("not a public https:// URL")?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 2 {
-                return attempt.error("too many redirects");
-            }
-            match app_icon(Some(attempt.url().as_str()), allow_local) {
-                Some(_) => attempt.follow(),
-                None => attempt.error("redirect to a URL that is not public https"),
-            }
-        }))
-        .no_proxy()
-        .dns_resolver(Arc::new(PublicOnly { allow_local }))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut resp = client
+    let mut resp = public_client(allow_local, 2)?
         .get(&url)
         .header(reqwest::header::ACCEPT, "image/png, image/jpeg, image/webp, image/gif")
         .send()
@@ -546,6 +542,29 @@ pub async fn fetch_image(url: &str, allow_local: bool) -> Result<(&'static str, 
     }
     let (_, content_type) = sniff_image(&bytes).ok_or("not a PNG, JPEG, WebP or GIF image")?;
     Ok((content_type, bytes))
+}
+
+/// An HTTP client for URLs the owner or an app named: public hosts only (checked when
+/// connecting and after each redirect), no proxy, 5 s. Follows at most `redirects`.
+pub(crate) fn public_client(
+    allow_local: bool,
+    redirects: usize,
+) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= redirects {
+                return attempt.error("too many redirects");
+            }
+            match app_icon(Some(attempt.url().as_str()), allow_local) {
+                Some(_) => attempt.follow(),
+                None => attempt.error("redirect to a URL that is not public https"),
+            }
+        }))
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicOnly { allow_local }))
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 /// Where Allod serves a picture the owner uploaded: `/api/avatars/<sha256>.<ext>`.
@@ -914,7 +933,8 @@ impl AppService {
         self.local_icons.store(allow, std::sync::atomic::Ordering::Relaxed);
     }
 
-    fn local_icons(&self) -> bool {
+    /// Whether pictures and NIP-05 names may come from local addresses over http.
+    pub fn local_icons(&self) -> bool {
         self.local_icons.load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -1016,15 +1036,102 @@ impl AppService {
         if !old.starts_with(AVATAR_PATH) {
             return;
         }
-        let used: Result<i64, _> = sqlx::query_scalar("SELECT COUNT(*) FROM apps WHERE icon = $1")
-            .bind(old)
-            .fetch_one(&self.pool)
-            .await;
+        let used: Result<i64, _> =
+            sqlx::query_scalar("SELECT COUNT(*) FROM apps WHERE icon = $1 OR nostr_icon = $1")
+                .bind(old)
+                .fetch_one(&self.pool)
+                .await;
         if used.is_ok_and(|n| n == 0) {
             if let Err(e) = tokio::fs::remove_file(dir.join(name)).await {
                 tracing::debug!(error = %e, "unused picture not deleted");
             }
         }
+    }
+
+    /// Links an account to a Nostr identity (hex key; `None` unlinks). A different key
+    /// drops the picture kept from the old one; the caller then keeps the new profile's
+    /// with [`AppService::set_nostr_picture`].
+    pub async fn set_nostr(
+        &self,
+        id: i64,
+        pubkey: Option<&str>,
+        now: i64,
+    ) -> Result<App, AppError> {
+        let app = self.get(id).await?;
+        if !app.is_account() {
+            return Err(AppError::BadRequest(
+                "only an account can be linked to a Nostr profile".into(),
+            ));
+        }
+        if app.closed_at.is_some() {
+            return Err(AppError::BadRequest("this account is closed".into()));
+        }
+        let pubkey = pubkey.map(validate_hex_pubkey).transpose()?;
+        if pubkey == app.nostr_pubkey {
+            return Ok(app);
+        }
+        sqlx::query(
+            "UPDATE apps SET nostr_pubkey = $1, nostr_icon = NULL, nostr_icon_from = NULL, \
+             updated_at = $2 WHERE id = $3",
+        )
+        .bind(&pubkey)
+        .bind(now)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        self.forget_avatar(app.nostr_icon.as_deref()).await;
+        self.get(id).await
+    }
+
+    /// Keeps `picture`, the profile picture of the identity `pubkey`, as the account's
+    /// Nostr picture: fetched once (like an app's icon) unless it is the one already kept,
+    /// so the browser never loads it from that site. `None` drops it. Does nothing when the
+    /// account was linked to another identity meanwhile. Returns the account.
+    pub async fn set_nostr_picture(
+        &self,
+        id: i64,
+        pubkey: &str,
+        picture: Option<&str>,
+        now: i64,
+    ) -> Result<App, AppError> {
+        let app = self.get(id).await?;
+        if app.nostr_pubkey.as_deref() != Some(pubkey) {
+            return Ok(app);
+        }
+        let picture = picture.map(str::trim).filter(|p| !p.is_empty());
+        if picture.is_some()
+            && picture == app.nostr_icon_from.as_deref()
+            && app.nostr_icon.is_some()
+        {
+            return Ok(app);
+        }
+        let icon = match picture {
+            Some(url) => Some(self.import_icon(url).await?),
+            None => None,
+        };
+        let done = sqlx::query(
+            "UPDATE apps SET nostr_icon = $1, nostr_icon_from = $2, updated_at = $3 \
+             WHERE id = $4 AND nostr_pubkey = $5",
+        )
+        .bind(&icon)
+        .bind(picture)
+        .bind(now)
+        .bind(id)
+        .bind(pubkey)
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            // Linked to someone else while the picture loaded: it is not theirs.
+            self.forget_avatar(icon.as_deref()).await;
+        } else if icon != app.nostr_icon {
+            self.forget_avatar(app.nostr_icon.as_deref()).await;
+        }
+        self.get(id).await
+    }
+
+    /// Open accounts linked to a Nostr identity, for refreshing their kept pictures.
+    pub async fn nostr_linked_accounts(&self) -> Result<Vec<App>, AppError> {
+        self.query_list("kind = 'account' AND closed_at IS NULL AND nostr_pubkey IS NOT NULL").await
     }
 
     /// Records the NWC service's relay connections (it calls this every few seconds).
@@ -2047,6 +2154,102 @@ fn url_encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Serves two different PNG pictures at `/a.png` and `/b.png`.
+    async fn picture_server() -> String {
+        use axum::routing::get;
+        let png = |tail: &'static [u8]| {
+            move || async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/png")],
+                    [b"\x89PNG\r\n\x1a\n".as_slice(), tail].concat(),
+                )
+            }
+        };
+        let app = axum::Router::new()
+            .route("/a.png", get(png(b"first")))
+            .route("/b.png", get(png(b"second")));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn an_account_keeps_the_picture_of_the_profile_it_is_linked_to() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}/a.db", dir.path().display());
+        allod_db::Db::connect(&url).await.unwrap();
+        let pool = allod_db::Db::any_pool(&url).await.unwrap();
+        let keys =
+            allod_keys::NostrKeys::from_phrase(&allod_keys::RecoveryPhrase::generate().unwrap())
+                .unwrap();
+        let apps =
+            AppService::new(pool, Arc::new(keys), vec!["wss://relay.example".into()], vec![]);
+        apps.set_avatar_dir(dir.path().join("avatars"));
+        apps.allow_local_icons(true);
+        let pics = picture_server().await;
+        let new =
+            |kind: &str| NewApp { name: "x".into(), kind: Some(kind.into()), ..Default::default() };
+        let (account, _) = apps.create(new("account"), None, 1).await.unwrap();
+        let (conn, _) = apps.create(new("connection"), None, 1).await.unwrap();
+        let (alice, bob) = ("a".repeat(64), "b".repeat(64));
+        let file = |icon: &Option<String>| {
+            dir.path()
+                .join("avatars")
+                .join(icon.as_deref().unwrap().trim_start_matches(AVATAR_PATH))
+        };
+
+        assert!(apps.set_nostr(conn.id, Some(&alice), 2).await.is_err(), "only accounts");
+        assert!(apps.set_nostr(account.id, Some("npub-not-hex"), 2).await.is_err());
+
+        let a = apps.set_nostr(account.id, Some(&alice), 2).await.unwrap();
+        assert_eq!(a.nostr_pubkey.as_deref(), Some(alice.as_str()));
+        assert!(a.nostr_icon.is_none());
+        let a = apps
+            .set_nostr_picture(account.id, &alice, Some(&format!("{pics}/a.png")), 3)
+            .await
+            .unwrap();
+        let first = a.nostr_icon.clone();
+        assert!(first.as_deref().unwrap().starts_with(AVATAR_PATH));
+        assert_eq!(a.nostr_icon_from, Some(format!("{pics}/a.png")));
+        assert!(a.icon.is_none(), "the account's own picture is left alone");
+        assert!(file(&first).exists());
+
+        // A picture for an identity the account is no longer linked to is not kept.
+        let a = apps
+            .set_nostr_picture(account.id, &bob, Some(&format!("{pics}/b.png")), 4)
+            .await
+            .unwrap();
+        assert_eq!(a.nostr_icon, first);
+
+        // The profile changed its picture: the new one replaces the old file.
+        let a = apps
+            .set_nostr_picture(account.id, &alice, Some(&format!("{pics}/b.png")), 5)
+            .await
+            .unwrap();
+        assert_ne!(a.nostr_icon, first);
+        assert!(file(&a.nostr_icon).exists());
+        assert!(!file(&first).exists(), "nothing shows the old picture any more");
+
+        // Linking someone else drops the picture of the one before; unlinking keeps none.
+        let second = a.nostr_icon.clone();
+        let a = apps.set_nostr(account.id, Some(&bob), 6).await.unwrap();
+        assert!(a.nostr_icon.is_none() && a.nostr_icon_from.is_none());
+        assert!(!file(&second).exists());
+        let a = apps
+            .set_nostr_picture(account.id, &bob, Some(&format!("{pics}/a.png")), 7)
+            .await
+            .unwrap();
+        // A profile without a picture: none kept.
+        let a2 = apps.set_nostr_picture(account.id, &bob, None, 8).await.unwrap();
+        assert!(a2.nostr_icon.is_none());
+        assert!(!file(&a.nostr_icon).exists());
+        let a = apps.set_nostr(account.id, None, 9).await.unwrap();
+        assert!(a.nostr_pubkey.is_none());
+        assert_eq!(apps.nostr_linked_accounts().await.unwrap().len(), 0);
+    }
+
     #[test]
     fn pairing_uri_names_the_lightning_address() {
         let uri = "nostr+walletconnect://ab?relay=wss%3A%2F%2Fr&secret=cd";

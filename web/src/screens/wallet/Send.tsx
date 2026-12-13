@@ -11,7 +11,7 @@ import { Field } from "../../components/ui/extras";
 import { Input, Textarea } from "../../components/ui/input";
 import { Avatar } from "../../components/Person";
 import { ZapPublication } from "../../components/ZapPublication";
-import { appIdOf, type AccountId } from "../../lib/account";
+import { appIdOf, useLinkedAccount, type AccountId } from "../../lib/account";
 import { api, fetcher, type Balances, type Decoded, type PayTarget, type Profile, type Tx } from "../../lib/api";
 import { dateTime, msatAmount, parseSats, satAmount, unitLabel } from "../../lib/format";
 import { prepareZap } from "../../lib/zap";
@@ -36,6 +36,8 @@ export function Send() {
   const pasted = usePastedContact(recipient ? "" : payment);
   // Who is being paid: picked by name, or the owner of what was pasted.
   const contact = recipient ?? pasted;
+  // The person may have an account on this node: topping it up costs nothing.
+  const theirAccount = useLinkedAccount(contact?.pubkey);
   const target = contact?.targets?.find((t) => t.value.toLowerCase() === payment.trim().replace(/^(lightning:|₿)/i, "").toLowerCase());
   // A Lightning address or LNURL says itself whether it takes zaps.
   const lnurlZaps = useSWR(
@@ -143,6 +145,15 @@ export function Send() {
                 </button>
               </div>
               <TargetChoice targets={contact.targets ?? []} value={target?.value ?? payment.trim()} onChange={(t) => { setRecipient(contact); chooseTarget(t); }} />
+              {theirAccount && (
+                <p className="rounded-lg bg-accent-soft/60 px-3 py-2 text-xs">
+                  {contact.name ?? "This contact"} has an account on this node, <span className="font-medium">{theirAccount.name}</span>.{" "}
+                  <Link className="font-medium text-accent" to={`/accounts/${theirAccount.id}?move=topup`}>
+                    Top it up from Main instead
+                  </Link>{" "}
+                  — no fee, nothing leaves the node.
+                </p>
+              )}
             </div>
           )}
           <Field

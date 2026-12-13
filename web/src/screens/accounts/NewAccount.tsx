@@ -8,7 +8,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { CopyButton, Field } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
-import { api, domains as domainsApi, fetcher, nip05, type CreatedAccount, type Domains, type Nip05Name } from "../../lib/api";
+import { accountNostr, api, domains as domainsApi, fetcher, nip05, type CreatedAccount, type Domains, type Nip05Name } from "../../lib/api";
 import { suggestIdentityUsername } from "../../lib/identityUsername";
 import { SecretLink, SetupTips } from "./shared";
 import { linkLud16 } from "../../lib/pairing";
@@ -74,6 +74,8 @@ export function NewAccount() {
         if (!domain) throw new Error("Choose a served domain for Nostr name (NIP-05).");
         await nip05.add(domain.id, nostrUsernameValue.trim(), nostrNpub.trim(), result.account.id);
         nostr = `${nostrUsernameValue.trim().toLowerCase()}@${domain.name}`;
+        // The account is for that person: link their profile and keep its picture.
+        await accountNostr.link(result.account.id, nostrNpub.trim()).catch(() => undefined);
       }
     } catch (e) {
       warnings.push(`Nostr name (NIP-05): ${e instanceof Error ? e.message : String(e)}`);

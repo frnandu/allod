@@ -20,6 +20,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 pub use auth::AuthState;
+pub use routes::accounts::refresh_nostr_pictures;
 pub use routes::owners::normalize_pubkey;
 pub use routes::settings::standby_suggested;
 pub use state::{AppState, GossipMonitor, LdkSource, TrustedSetupProxy};
@@ -135,6 +136,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/accounts/summary", get(routes::accounts::summary))
         .route("/api/accounts/{id}", get(routes::accounts::get).delete(routes::accounts::close))
         .route("/api/accounts/{id}/statement", get(routes::accounts::statement))
+        .route("/api/accounts/{id}/nostr", put(routes::accounts::set_nostr))
+        .route("/api/nostr/identity", get(routes::accounts::identity))
         .route("/api/accounts/{id}/topup", post(routes::accounts::topup))
         .route("/api/accounts/{id}/withdraw", post(routes::accounts::withdraw))
         .route("/api/public-name", get(routes::public_name::get))

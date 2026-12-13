@@ -1,5 +1,6 @@
 import { nip19 } from "nostr-tools";
 import useSWR from "swr";
+import { useLinkedAccount } from "../lib/account";
 import { fetcher, type Tx } from "../lib/api";
 import { dateTime, msatAmount } from "../lib/format";
 import { BOLT12_ZAP_NOTE } from "../lib/zap";
@@ -36,6 +37,7 @@ export function TxDetail({ id, onClose }: { id: string | null; onClose: () => vo
   const { data: tx, mutate } = useSWR<Tx>(id ? `/api/transactions/${id}` : null, fetcher);
   const cp = tx?.counterparty;
   const profile = useProfile(cp?.pubkey);
+  const theirAccount = useLinkedAccount(cp?.pubkey);
   return (
     <Modal open={!!id} onClose={onClose} title={tx ? txTitle(tx) : "Payment"}>
       {tx && (
@@ -47,6 +49,7 @@ export function TxDetail({ id, onClose }: { id: string | null; onClose: () => vo
           <div className="divide-y divide-line">
             <Row k={tx.direction === "incoming" ? "From" : "To"} v={personLabel(cp, profile)} />
             <Row k="Nostr" v={cp?.pubkey ? npub(cp.pubkey) : null} copy />
+            <Row k="Their account here" v={theirAccount?.name} />
             <Row k="Address" v={cp?.identifier} />
             <Row k={cp?.source === "zap" ? "Zap comment" : "Comment"} v={cp?.comment} />
             <Row k="Type" v={`${tx.payment_type}${tx.hold ? " (hold)" : ""}${tx.jit ? " (just-in-time)" : ""}${tx.self_payment ? " · internal" : ""}`} />
