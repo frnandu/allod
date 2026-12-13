@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{header, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -260,7 +260,8 @@ struct App {
     ready_at: AtomicU64,
     verdicts: RwLock<HashMap<u64, Verdict>>,
     status: Mutex<Status>,
-    snapshot: Mutex<Option<(Instant, Arc<Vec<u8>>)>>,
+    /// The last snapshot built, reused for [`SNAPSHOT_CACHE`] and then dropped.
+    snapshot: Mutex<Option<(Instant, Bytes)>>,
 }
 
 fn unix_now() -> u64 {
@@ -280,9 +281,19 @@ fn parse_network(name: &str) -> Result<Network, String> {
 
 /// Writes `bytes` to `path` atomically (temp file + rename).
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, |out| out.write_all(bytes))
+}
+
+/// Writes a file atomically (temp file + rename) through a buffer, so a large value is
+/// streamed to disk instead of first being encoded whole in memory.
+fn write_atomic_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(bytes)?;
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+    write(&mut out)?;
+    let file = out.into_inner().map_err(|e| e.into_error())?;
     file.sync_all()?;
     std::fs::rename(tmp, path)
 }
@@ -307,8 +318,10 @@ fn load_seed(dir: &Path) -> std::io::Result<[u8; 32]> {
 
 fn load_graph(dir: &Path, network: Network, log: Arc<Log>) -> Graph {
     let path = dir.join(GRAPH_FILE);
-    match std::fs::read(&path) {
-        Ok(bytes) => match Graph::read(&mut bytes.as_slice(), Arc::clone(&log)) {
+    // Read through a buffer: holding the whole file (tens of megabytes) next to the graph
+    // being built from it would double the startup peak.
+    match std::fs::File::open(&path) {
+        Ok(file) => match Graph::read(&mut std::io::BufReader::new(file), Arc::clone(&log)) {
             Ok(graph) if graph.get_chain_hash() == ChainHash::using_genesis_block(network) => {
                 let ro = graph.read_only();
                 tracing::info!(
@@ -350,8 +363,10 @@ impl App {
     }
 
     fn persist(&self) {
-        let graph = self.graph.encode();
-        if let Err(e) = write_atomic(&self.data_dir.join(GRAPH_FILE), &graph) {
+        // Streamed: the encoded graph is about as large as the graph itself.
+        if let Err(e) = write_atomic_with(&self.data_dir.join(GRAPH_FILE), |out| {
+            self.graph.write(out).map_err(Into::into)
+        }) {
             tracing::warn!(error = %e, "could not save graph");
         }
         if self.bitcoind.is_some() {
@@ -367,13 +382,10 @@ impl App {
                     .map(|(k, v)| (*k, *v))
                     .collect(),
             };
-            match serde_json::to_vec(&stored) {
-                Ok(bytes) => {
-                    if let Err(e) = write_atomic(&self.data_dir.join(VERDICTS_FILE), &bytes) {
-                        tracing::warn!(error = %e, "could not save funding checks");
-                    }
-                }
-                Err(e) => tracing::warn!(error = %e, "could not encode funding checks"),
+            if let Err(e) = write_atomic_with(&self.data_dir.join(VERDICTS_FILE), |out| {
+                serde_json::to_writer(out, &stored).map_err(std::io::Error::other)
+            }) {
+                tracing::warn!(error = %e, "could not save funding checks");
             }
         }
     }
@@ -488,9 +500,10 @@ impl App {
         }
     }
 
-    fn build_snapshot(&self) -> (Arc<Vec<u8>>, SnapshotStats, u64) {
+    fn build_snapshot(&self) -> (Bytes, SnapshotStats, u64) {
         let started = Instant::now();
-        let verdicts = self.verdicts.read().expect("lock").clone();
+        // Read under the lock rather than cloned: a build takes tens of milliseconds.
+        let verdicts = self.verdicts.read().expect("lock");
         let verify = self.verify_state() == VERIFY_ON;
         let (bytes, stats) = rgs::encode(&self.graph, self.chain_hash, unix_now(), |scid| {
             if !verify {
@@ -503,18 +516,29 @@ impl App {
                 _ => Inclusion::Skip,
             }
         });
-        (Arc::new(bytes), stats, started.elapsed().as_millis() as u64)
+        drop(verdicts);
+        (Bytes::from(bytes), stats, started.elapsed().as_millis() as u64)
     }
 
-    fn snapshot(&self) -> Arc<Vec<u8>> {
+    /// ldk-node asks once an hour: a snapshot kept between its requests is only memory.
+    fn drop_expired_snapshot(&self) {
+        let mut cache = self.snapshot.lock().expect("lock");
+        if cache.as_ref().is_some_and(|(at, _)| at.elapsed() >= SNAPSHOT_CACHE) {
+            *cache = None;
+        }
+    }
+
+    fn snapshot(&self) -> Bytes {
         let mut cache = self.snapshot.lock().expect("lock");
         if let Some((at, bytes)) = cache.as_ref() {
             if at.elapsed() < SNAPSHOT_CACHE {
-                return Arc::clone(bytes);
+                return bytes.clone();
             }
         }
+        // Drop the old one first: two snapshots are never held at once.
+        *cache = None;
         let (bytes, stats, build_ms) = self.build_snapshot();
-        *cache = Some((Instant::now(), Arc::clone(&bytes)));
+        *cache = Some((Instant::now(), bytes.clone()));
         let mut status = self.status.lock().expect("lock");
         status.snapshot.last_bytes = Some(bytes.len());
         status.snapshot.channels = Some(stats.channels);
@@ -688,6 +712,9 @@ fn spawn_background(app: Arc<App>, scan_interval: Duration) {
             }
             if ticks % 3600 == 0 {
                 a.graph.remove_stale_channels_and_tracking();
+            }
+            if ticks % 60 == 0 {
+                a.drop_expired_snapshot();
             }
         }
     });
@@ -1031,29 +1058,33 @@ async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
     }
     let scan = result?;
     let secs = started.elapsed().as_secs();
-    let previous = app.verdicts.read().expect("lock").clone();
-    let (mut unspent, mut capacity, mut newly_missing, mut newly_unspent, mut first_seen) =
-        (0usize, 0u64, 0usize, 0usize, 0usize);
-    for (scid, verdict) in &scan.verdicts {
-        let before = previous.get(scid);
-        match verdict {
-            Verdict::Unspent { funding_sats } => {
-                unspent += 1;
-                capacity += funding_sats;
-                if matches!(before, Some(Verdict::Missing)) {
-                    newly_unspent += 1;
+    // Compared under the lock rather than against a copy of the previous checks.
+    let (unspent, capacity, newly_missing, newly_unspent, first_seen) = {
+        let previous = app.verdicts.read().expect("lock");
+        let (mut unspent, mut capacity, mut newly_missing, mut newly_unspent, mut first_seen) =
+            (0usize, 0u64, 0usize, 0usize, 0usize);
+        for (scid, verdict) in &scan.verdicts {
+            let before = previous.get(scid);
+            match verdict {
+                Verdict::Unspent { funding_sats } => {
+                    unspent += 1;
+                    capacity += funding_sats;
+                    if matches!(before, Some(Verdict::Missing)) {
+                        newly_unspent += 1;
+                    }
+                }
+                Verdict::Missing => {
+                    if matches!(before, Some(Verdict::Unspent { .. })) {
+                        newly_missing += 1;
+                    }
                 }
             }
-            Verdict::Missing => {
-                if matches!(before, Some(Verdict::Unspent { .. })) {
-                    newly_missing += 1;
-                }
+            if before.is_none() {
+                first_seen += 1;
             }
         }
-        if before.is_none() {
-            first_seen += 1;
-        }
-    }
+        (unspent, capacity, newly_missing, newly_unspent, first_seen)
+    };
     let missing = checks.len() - unspent;
     tracing::info!(
         secs,
@@ -1160,7 +1191,7 @@ async fn snapshot_route(State(app): State<Arc<App>>, method: Method, uri: Uri) -
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .body(Body::from(bytes.as_ref().clone()))
+        .body(Body::from(bytes))
         .expect("valid response")
 }
 

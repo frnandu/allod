@@ -127,7 +127,10 @@ check_signer() {
 }
 
 bitcoin_loop & children+=("$!")
-/usr/local/bin/allod-gossip & children+=("$!")
+# The allod-gossip image's malloc settings (images/allod.Dockerfile): this image does not
+# inherit its ENV, and they would not suit the other services.
+MALLOC_ARENA_MAX=1 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \
+  /usr/local/bin/allod-gossip & children+=("$!")
 ldk_loop & children+=("$!")
 nginx -g 'daemon off;' & children+=("$!")
 check_signer &
