@@ -24,6 +24,21 @@ function KeptAvatar({ pubkey, picture, size }: { pubkey: string; picture?: strin
   return <Avatar pubkey={pubkey} size={size} />;
 }
 
+/** The picture of a profile not linked yet, fetched by the node and shown as a `data:`
+ * image, so the profile's site never learns who looks; the key's pattern meanwhile and
+ * when there is none. */
+export function PreviewAvatar({ pubkey, picture, size }: { pubkey: string; picture?: string | null; size: number }) {
+  const { data } = useSWR(
+    picture ? ["icon-preview", picture] : null,
+    () => api.post<{ data_url: string }>("/api/apps/icon-preview", { url: picture }),
+    { shouldRetryOnError: false, revalidateOnFocus: false },
+  );
+  if (data?.data_url.startsWith("data:image/")) {
+    return <img src={data.data_url} alt="" className="shrink-0 rounded-full object-cover" style={{ width: size, height: size }} />;
+  }
+  return <Avatar pubkey={pubkey} size={size} />;
+}
+
 /** What the account has from Allod, and how to get more, for the profile's own names. */
 export interface AllodIdentities {
   /** The account's NIP-05 name on one of the owner's domains. */
@@ -84,12 +99,6 @@ export function NostrLinkDialog({ account, onClose, ...allod }: { account: Accou
   const { matches } = useContactMatches(found ? "" : query);
   const linked = account.nostr_pubkey;
   const linkedProfile = useProfile(linked ?? undefined);
-  // The picture of a profile not yet linked, fetched by the node (never by the browser).
-  const { data: preview } = useSWR(
-    found?.profile?.picture ? ["icon-preview", found.profile.picture] : null,
-    () => api.post<{ data_url: string }>("/api/apps/icon-preview", { url: found?.profile?.picture }),
-    { shouldRetryOnError: false },
-  );
 
   const { mutate } = useSWRConfig();
   const refresh = () => void mutate((k) => typeof k === "string" && k.startsWith("/api/accounts"));
@@ -201,11 +210,7 @@ export function NostrLinkDialog({ account, onClose, ...allod }: { account: Accou
         )}
         {found && (
           <div className="flex items-center gap-3 rounded-[var(--radius-card)] border border-accent p-3">
-            {preview?.data_url.startsWith("data:image/") ? (
-              <img src={preview.data_url} alt="" className="size-11 shrink-0 rounded-full object-cover" />
-            ) : (
-              <Avatar pubkey={found.pubkey} size={44} />
-            )}
+            <PreviewAvatar pubkey={found.pubkey} picture={found.profile?.picture} size={44} />
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium">{found.profile?.name ?? "No profile found on the relays"}</p>
               <p className="truncate font-mono text-xs text-muted">{found.npub ?? found.pubkey}</p>

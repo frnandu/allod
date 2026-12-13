@@ -4329,6 +4329,7 @@ describe("accounts", () => {
   it("creates an account for a Nostr profile and gives that person the new NIP-05 name", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const person = "ab".repeat(32);
+    let identityProfile: Record<string, string> = { pubkey: person, name: "Kid", picture: "https://nostr.example/kid.png", nip05: "kid@primal.example", lud16: "kid@wallet.example" };
     let nipBody = "";
     let linked = "";
     mockApi({
@@ -4339,7 +4340,8 @@ describe("accounts", () => {
         if (init?.method === "POST") nipBody = String(init.body);
         return { names: [] };
       },
-      "/api/nostr/identity": () => ({ pubkey: person, npub: nip19.npubEncode(person), profile: { pubkey: person, name: "Kid", nip05: "kid@primal.example", lud16: "kid@wallet.example" } }),
+      "/api/nostr/identity": () => ({ pubkey: person, npub: nip19.npubEncode(person), profile: identityProfile }),
+      "/api/apps/icon-preview": () => ({ data_url: "data:image/png;base64,AAAA" }),
       "/api/accounts": () => ({ account: { ...account, id: 5, name: "Kids" }, pairing_uri: "nostr+walletconnect://test", bip353: null }),
       "/api/accounts/5/nostr": (init) => {
         linked = String(init?.body);
@@ -4351,8 +4353,18 @@ describe("accounts", () => {
     fireEvent.change(screen.getByLabelText("Nostr profile"), { target: { value: "kid@primal.example" } });
     fireEvent.click(screen.getByRole("button", { name: "Look up" }));
     expect(await screen.findByText(/Their profile: kid@primal.example · ⚡ kid@wallet.example/)).toBeTruthy();
-    // A new NIP-05 name is for that person unless another key is typed.
-    fireEvent.change(screen.getByLabelText("Nostr name (NIP-05) choice"), { target: { value: "new" } });
+    // Their picture, fetched by the node.
+    await waitFor(() => expect(document.querySelector('img[src^="data:image/png"]')).toBeTruthy());
+    // What their profile already has is not offered again.
+    expect(screen.getByText(/already has a Nostr name \(kid@primal.example\) and a Lightning address \(kid@wallet.example\)/)).toBeTruthy();
+    expect(screen.queryByLabelText("Nostr name (NIP-05) choice")).toBeNull();
+    expect(screen.queryByLabelText("Add Lightning address")).toBeNull();
+    // A profile without them: both offered, optional; a new NIP-05 name is for that person.
+    identityProfile = { pubkey: person, name: "Kid" };
+    fireEvent.click(screen.getByRole("button", { name: "Look up" }));
+    fireEvent.change(await screen.findByLabelText("Nostr name (NIP-05) choice"), { target: { value: "new" } });
+    expect(screen.getByLabelText("Add Lightning address")).toBeTruthy();
+    expect(screen.getAllByText("(optional)").length).toBe(3);
     expect((screen.getByPlaceholderText("npub1…") as HTMLInputElement).value).toBe(nip19.npubEncode(person));
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     await waitFor(() => expect(JSON.parse(linked)).toEqual({ nostr: person }));
