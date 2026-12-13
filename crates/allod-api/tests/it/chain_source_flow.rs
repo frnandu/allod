@@ -1,10 +1,8 @@
 //! Settings: chain source of the managed ldk-server (SPEC §2.3.2).
 
-mod common;
-
+use crate::common::*;
 use allod_types::ChainMode;
 use axum::http::StatusCode;
-use common::*;
 use serde_json::{json, Value};
 
 const PATH: &str = "/api/settings/chain-source";

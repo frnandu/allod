@@ -2,13 +2,11 @@
 //! names the Hub test it follows; cases already covered elsewhere are listed in the
 //! comment at the end. Keysend tests are out of scope (SPEC §1.2).
 
-mod common;
-
 use std::time::Duration;
 
+use crate::common::*;
 use allod_core::apps::NewApp;
 use allod_ln::mock::{sha256_hex, MockBackend, SendBehaviour};
-use common::*;
 use futures_util::StreamExt;
 use nostr::prelude::*;
 use serde_json::json;

@@ -1,15 +1,13 @@
 //! NWC-XX push notifications (SPEC §8.4 #18–19, §8.9): a connection registers its own
 //! Web Push / UnifiedPush endpoint and gets its notifications pushed, encrypted.
 
-mod common;
-
 use std::time::Duration;
 
+use crate::common::*;
 use allod_core::push::webpush;
 use axum::http::HeaderMap;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use common::*;
 use nostr::prelude::*;
 use p256::elliptic_curve::sec1::ToSec1Point;
 use serde_json::{json, Value};

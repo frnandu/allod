@@ -1166,9 +1166,11 @@ async fn expired_internal_hold_releases_payer_funds_and_budget_after_grace() {
     assert_eq!(t.wallet.balance(Some(payer)).await.unwrap(), 0);
     assert_eq!(t.wallet.budget(payer).await.unwrap().unwrap().used_budget, 9_000);
 
-    // Invoice expired, but safety grace still protects concurrent manual settlement.
+    // Invoice expired, but safety grace still protects concurrent manual settlement. A
+    // minute inside the grace: with one second, a clock tick before `reconcile` reads the
+    // time put it on the boundary, and it failed under load.
     sqlx::query("UPDATE transactions SET expires_at = $1 WHERE id = $2")
-        .bind(now() - INTERNAL_HOLD_EXPIRY_GRACE_SECS + 1)
+        .bind(now() - INTERNAL_HOLD_EXPIRY_GRACE_SECS + 60)
         .bind(incoming.id)
         .execute(&t.pool)
         .await

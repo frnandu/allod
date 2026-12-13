@@ -1,11 +1,9 @@
 //! API tests for node (M2) and wallet (M3) routes against the mock backend.
 
-mod common;
-
+use crate::common::*;
 use allod_ln::mock::{sha256_hex, MockBackend, SendBehaviour};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::*;
 use serde_json::json;
 use tower::ServiceExt;
 

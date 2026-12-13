@@ -1,11 +1,9 @@
 //! API tests for domains, DNS providers, gateways and their addresses (SPEC §12.1,
 //! §12.7) and LNURL on served domains (§12), against the mock node.
 
-mod common;
-
+use crate::common::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::*;
 use serde_json::json;
 use tower::ServiceExt;
 

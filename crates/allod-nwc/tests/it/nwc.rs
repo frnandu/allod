@@ -1,15 +1,13 @@
 //! NWC handler tests, M4 core methods (SPEC §16.2).
 
-mod common;
-
 use std::time::{Duration, Instant};
 
+use crate::common::*;
 use allod_core::apps::{
     RequestAdmission, NWC_REQUEST_BYTES_GLOBAL, NWC_REQUEST_BYTES_PER_APP, NWC_REQUEST_ROWS_GLOBAL,
     NWC_REQUEST_ROWS_PER_APP,
 };
 use allod_ln::mock::{sha256_hex, MockBackend, SendBehaviour};
-use common::*;
 use futures_util::future::join_all;
 use futures_util::StreamExt;
 use nostr::prelude::*;

@@ -1,14 +1,12 @@
 //! NWC extension tests, M5 (SPEC §16.2): notifications, hold invoices, BOLT12,
 //! lookup_payment, list_transactions, create_connection, self payments, multi_pay, 321.
 
-mod common;
-
 use std::time::Duration;
 
+use crate::common::*;
 use allod_core::apps::AppPatch;
 use allod_core::wallet::{InvoiceRequest, PayRequest, WalletError};
 use allod_ln::mock::{sha256_hex, MockBackend, SendBehaviour};
-use common::*;
 use futures_util::StreamExt;
 use nostr::prelude::*;
 use nostr_sdk::prelude::*;

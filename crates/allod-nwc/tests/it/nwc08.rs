@@ -1,13 +1,11 @@
 //! NWC-08: a client asks for a connection to its own key and finds the wallet through
 //! the info event that names it.
 
-mod common;
-
 use std::time::Duration;
 
+use crate::common::*;
 use allod_core::apps::{authorization, AppPatch, AuthorizeRequest};
 use allod_core::wallet::InvoiceRequest;
-use common::*;
 use nostr::prelude::*;
 use nostr_sdk::prelude::*;
 use serde_json::json;
