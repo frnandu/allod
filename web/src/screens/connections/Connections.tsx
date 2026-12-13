@@ -143,65 +143,75 @@ export function Connections() {
         </div>
       </div>
       {error && <p className="text-sm text-muted">{String(error.message)}</p>}
-      {/* Tools for the list, on its right; sorting and others come here later. */}
-      {canFilter && (
-        <div role="toolbar" aria-label="List tools" className="-mb-3 flex items-center justify-end gap-1">
-          <button
-            type="button"
-            aria-label="Filters"
-            title={wallet === null ? "Filters" : `Filters: ${filteredName ?? "one account"}`}
-            aria-expanded={filtersOpen}
-            aria-controls="connection-filters"
-            onClick={() => setFiltersOpen((o) => !o)}
-            className={cn(
-              "relative inline-flex size-8 items-center justify-center rounded-md transition focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
-              filtersOpen || wallet !== null ? "bg-accent-soft text-accent" : "text-muted hover:bg-surface-2 hover:text-fg",
-            )}
-          >
-            <Funnel size={18} weight={wallet !== null ? "fill" : "regular"} />
-            {/* A filter in use stays visible while the panel is folded. */}
-            {wallet !== null && <span aria-hidden className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" />}
-          </button>
-        </div>
-      )}
-      {canFilter && filtersOpen && (
-        <Card id="connection-filters" className="px-4 py-3">
-          <WalletFilter wallets={wallets} total={data?.length ?? 0} value={wallet} onChange={setWallet} />
-        </Card>
-      )}
-      {data?.length && !shown.length ? (
-        <Empty>
-          No connection uses {filteredName ?? "this wallet"}.{" "}
-          <button type="button" className="text-accent" onClick={() => setWallet(null)}>
-            Show all
-          </button>
-        </Empty>
-      ) : data?.length ? (
-        <Card className="divide-y divide-line">
-          {shown.map((a) => (
-            <Link key={a.id} to={`/connections/${a.id}`} className="grid gap-3 p-4 hover:bg-surface-2 sm:grid-cols-[1fr_220px]">
-              <div className="flex min-w-0 items-start gap-3">
-                <AppIcon icon={a.icon} className="mt-0.5 size-9" />
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{a.name}</span>
-                    <Badge tone={a.account_id != null ? "accent" : "neutral"}>{a.account_name ?? "Main"}</Badge>
-                    {a.expires_at != null && a.expires_at <= now && <Badge tone="danger">expired</Badge>}
-                  </div>
-                  <p className="text-xs text-muted">
-                    {a.last_used_at ? `Used ${ago(a.last_used_at)}` : "Never used"}
-                    {a.expires_at != null && a.expires_at > now && ` · expires ${new Date(a.expires_at * 1000).toLocaleDateString()}`}
-                  </p>
-                  {a.balance_msat != null && (
-                    <p className="text-xs text-muted">
-                      Balance of {a.account_name ?? "its account"} <Amount msat={a.balance_msat} />
-                    </p>
+      {data?.length ? (
+        <Card className="overflow-hidden">
+          {/* The list's own toolbar: what is shown on the left, tools on the right (sorting
+              and others come here later). */}
+          <div role="toolbar" aria-label="List tools" className="flex min-h-11 items-center justify-between gap-3 border-b border-line px-4 py-1.5">
+            <span className="text-xs text-muted">
+              {wallet === null ? `${data.length} ${data.length === 1 ? "connection" : "connections"}` : `${shown.length} of ${data.length} · ${filteredName ?? "one account"}`}
+            </span>
+            <div className="flex items-center gap-1">
+              {canFilter && (
+                <button
+                  type="button"
+                  aria-label="Filters"
+                  title={wallet === null ? "Filters" : `Filters: ${filteredName ?? "one account"}`}
+                  aria-expanded={filtersOpen}
+                  aria-controls="connection-filters"
+                  onClick={() => setFiltersOpen((o) => !o)}
+                  className={cn(
+                    "relative inline-flex size-8 items-center justify-center rounded-md transition focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+                    filtersOpen || wallet !== null ? "bg-accent-soft text-accent" : "text-muted hover:bg-surface-2 hover:text-fg",
                   )}
-                </div>
-              </div>
-              <BudgetBar budget={a.budget} />
-            </Link>
-          ))}
+                >
+                  <Funnel size={18} weight={wallet !== null ? "fill" : "regular"} />
+                  {/* A filter in use stays visible while the panel is folded. */}
+                  {wallet !== null && <span aria-hidden className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" />}
+                </button>
+              )}
+            </div>
+          </div>
+          {canFilter && filtersOpen && (
+            <div id="connection-filters" className="border-b border-line bg-surface-2/40 px-4 py-3">
+              <WalletFilter wallets={wallets} total={data.length} value={wallet} onChange={setWallet} />
+            </div>
+          )}
+          {shown.length ? (
+            <div className="divide-y divide-line">
+              {shown.map((a) => (
+                <Link key={a.id} to={`/connections/${a.id}`} className="grid gap-3 p-4 hover:bg-surface-2 sm:grid-cols-[1fr_220px]">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <AppIcon icon={a.icon} className="mt-0.5 size-9" />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{a.name}</span>
+                        <Badge tone={a.account_id != null ? "accent" : "neutral"}>{a.account_name ?? "Main"}</Badge>
+                        {a.expires_at != null && a.expires_at <= now && <Badge tone="danger">expired</Badge>}
+                      </div>
+                      <p className="text-xs text-muted">
+                        {a.last_used_at ? `Used ${ago(a.last_used_at)}` : "Never used"}
+                        {a.expires_at != null && a.expires_at > now && ` · expires ${new Date(a.expires_at * 1000).toLocaleDateString()}`}
+                      </p>
+                      {a.balance_msat != null && (
+                        <p className="text-xs text-muted">
+                          Balance of {a.account_name ?? "its account"} <Amount msat={a.balance_msat} />
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <BudgetBar budget={a.budget} />
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <p className="p-6 text-center text-sm text-muted">
+              No connection uses {filteredName ?? "this wallet"}.{" "}
+              <button type="button" className="text-accent" onClick={() => setWallet(null)}>
+                Show all
+              </button>
+            </p>
+          )}
         </Card>
       ) : (
         <Empty>{data ? "No connections yet. Create one and paste its link into a Nostr Wallet Connect app." : "Loading…"}</Empty>
