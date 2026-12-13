@@ -1,4 +1,5 @@
-import { Plus } from "@phosphor-icons/react";
+import { Funnel, Plus } from "@phosphor-icons/react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { AccountAvatar } from "../../components/AccountAvatar";
 import useSWR from "swr";
@@ -121,6 +122,10 @@ export function Connections() {
   const wallets = walletsOf(data ?? [], accounts);
   const shown = (data ?? []).filter((a) => wallet === null || walletOf(a) === wallet);
   const filteredName = wallet === null ? null : (wallets.find((w) => w.key === wallet)?.name ?? null);
+  // Worth filtering only when the connections use more than one wallet.
+  const canFilter = wallets.length > 1 || wallet !== null;
+  // Hidden until asked for; open from the start when the address already filters.
+  const [filtersOpen, setFiltersOpen] = useState(wallet !== null);
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4">
@@ -129,6 +134,24 @@ export function Connections() {
           <p className="text-sm text-muted">Apps that use your wallet through Nostr Wallet Connect.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canFilter && (
+            <button
+              type="button"
+              aria-label="Filters"
+              title={wallet === null ? "Filters" : `Filters: ${filteredName ?? "one account"}`}
+              aria-expanded={filtersOpen}
+              aria-controls="connection-filters"
+              onClick={() => setFiltersOpen((o) => !o)}
+              className={cn(
+                "relative inline-flex size-10 items-center justify-center rounded-full border transition focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
+                filtersOpen ? "border-accent bg-accent-soft text-fg" : "border-line text-muted hover:bg-surface-2 hover:text-fg",
+              )}
+            >
+              <Funnel size={18} weight={wallet !== null ? "fill" : "regular"} />
+              {/* A filter in use stays visible while the panel is folded. */}
+              {wallet !== null && <span aria-hidden className="absolute right-1.5 top-1.5 size-2 rounded-full bg-accent" />}
+            </button>
+          )}
           <MobileAppButton variant="outline" />
           <Link to="/connections/new" className="inline-flex h-10 items-center gap-2 rounded-full bg-accent px-5 text-sm font-medium text-accent-fg">
             <Plus size={16} weight="bold" /> New connection
@@ -136,9 +159,10 @@ export function Connections() {
         </div>
       </div>
       {error && <p className="text-sm text-muted">{String(error.message)}</p>}
-      {/* Worth filtering only when the connections use more than one wallet. */}
-      {(wallets.length > 1 || wallet !== null) && (
-        <WalletFilter wallets={wallets} total={data?.length ?? 0} value={wallet} onChange={setWallet} />
+      {canFilter && filtersOpen && (
+        <Card id="connection-filters" className="px-4 py-3">
+          <WalletFilter wallets={wallets} total={data?.length ?? 0} value={wallet} onChange={setWallet} />
+        </Card>
       )}
       {data?.length && !shown.length ? (
         <Empty>

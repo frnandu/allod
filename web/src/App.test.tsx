@@ -2869,6 +2869,11 @@ describe("connections", () => {
       "/api/accounts": () => ({ items: [{ ...conn(5, "Kids", 5, "Kids"), kind: "account", app_pubkey: "cc".repeat(32), closed_at: null, lud16_username: null }], total: 1 }),
     });
     renderAt("/connections");
+    // Folded away until the filter button opens it.
+    const toggle = await screen.findByRole("button", { name: "Filters" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("group", { name: "Filter by account:" })).toBeNull();
+    fireEvent.click(toggle);
     const group = await screen.findByRole("group", { name: "Filter by account:" });
     const all = within(group).getByRole("button", { name: /All/ });
     const kids = within(group).getByRole("button", { name: /Kids/ });
