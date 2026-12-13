@@ -147,6 +147,20 @@ async fn create_fund_and_statement() {
     // Account history stays with the account.
     let (_, txs) = h.req("GET", &format!("/api/transactions?account={id}"), None).await;
     assert_eq!(txs["total"], 2);
+    // Each payment names its account (for its picture); the owner made these, no connection.
+    for tx in txs["items"].as_array().unwrap() {
+        assert_eq!(tx["account"]["id"], id, "{tx}");
+        assert!(tx["account"]["name"].is_string());
+        assert!(tx["connection"].is_null());
+    }
+    let one = txs["items"][0]["public_id"].as_str().unwrap();
+    let (_, tx) = h.req("GET", &format!("/api/transactions/{one}"), None).await;
+    assert_eq!(tx["account"]["id"], id);
+    // Main's side of the transfers belongs to no account.
+    let (_, main_txs) = h.req("GET", "/api/transactions?account=main", None).await;
+    for tx in main_txs["items"].as_array().unwrap() {
+        assert!(tx["account"].is_null(), "{tx}");
+    }
 }
 
 #[tokio::test]

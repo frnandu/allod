@@ -965,9 +965,28 @@ export interface LnPayment {
 
 export type TxState = "PENDING" | "ACCEPTED" | "CANCELING" | "SETTLED" | "FAILED" | "EXPIRED" | "CANCELED";
 
+/** The account a payment belongs to (owner's lists; null: Main). */
+export interface TxAccount {
+  id: number;
+  name: string;
+  app_pubkey: string;
+  icon: string | null;
+  nostr_icon: string | null;
+  nostr_pubkey: string | null;
+}
+
+/** The connection that made or received a payment (null: the owner or the account's own key). */
+export interface TxConnection {
+  id: number;
+  name: string;
+  icon: string | null;
+}
+
 export interface Tx {
   public_id: string;
   app_id: number | null;
+  account?: TxAccount | null;
+  connection?: TxConnection | null;
   direction: "incoming" | "outgoing";
   payment_type: "bolt11" | "bolt12" | "internal";
   state: TxState;

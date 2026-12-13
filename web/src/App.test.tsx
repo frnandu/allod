@@ -4522,6 +4522,44 @@ describe("accounts", () => {
     expect(await screen.findByRole("button", { name: "Nostr profile Kid" })).toBeTruthy();
   });
 
+  it("shows each payment's account and connection pictures in Activity and its details", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const accountPic = `/api/avatars/${"a1".repeat(32)}.png`;
+    const appPic = `/api/avatars/${"b2".repeat(32)}.png`;
+    const base = { direction: "incoming", payment_type: "bolt11", state: "SETTLED", amount_msat: 1_000_000, fee_msat: 0, labels: [], created_at: 1, updated_at: 1, settled_at: 1, self_payment: false, hold: false, jit: false };
+    const inAccount = {
+      ...base,
+      public_id: "a1",
+      app_id: 9,
+      description: "Pocket money",
+      account: { id: 5, name: "Kids", app_pubkey: "cc".repeat(32), icon: accountPic, nostr_icon: null, nostr_pubkey: null },
+      connection: { id: 9, name: "Kid's phone", icon: appPic },
+    };
+    const onMain = { ...base, public_id: "m1", app_id: 3, description: "Coffee", account: null, connection: { id: 3, name: "Damus", icon: null } };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/transactions": () => ({ items: [inAccount, onMain], total: 2 }),
+      "/api/transactions/a1": () => inAccount,
+      "/api/nip05": () => ({ names: [] }),
+    });
+    renderAt("/activity");
+    const row = (await screen.findByText("Pocket money")).closest("button")!;
+    expect(row.querySelector(`img[src="${accountPic}"]`)).toBeTruthy();
+    expect(row.querySelector(`img[src="${appPic}"]`)).toBeTruthy();
+    expect(within(row).getByText("Kids")).toBeTruthy();
+    // Main has no account picture; a connection without an icon shows none either.
+    const main = screen.getByText("Coffee").closest("button")!;
+    expect(main.querySelector("img")).toBeNull();
+    expect(within(main).queryByText("Damus")).toBeNull();
+
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog", { name: "Pocket money" });
+    expect(within(dialog).getByText("Kids")).toBeTruthy();
+    expect(within(dialog).getByText("Kid's phone")).toBeTruthy();
+    expect(dialog.querySelector(`img[src="${accountPic}"]`)).toBeTruthy();
+    expect(dialog.querySelector(`img[src="${appPic}"]`)).toBeTruthy();
+  });
+
   it("suggests topping up the account of the contact being paid", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const carol = "cc".repeat(32);
