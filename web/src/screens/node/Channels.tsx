@@ -7,7 +7,7 @@ import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card } from "../../components/ui/card";
-import { CopyButton, Disclosure, Empty, Field, Modal } from "../../components/ui/extras";
+import { CopyButton, Disclosure, Empty, Field, Modal, Switch } from "../../components/ui/extras";
 import { Tip } from "../../components/ui/tip";
 import { Input } from "../../components/ui/input";
 import { api, fetcher, type Balances, type Channel, type NodeInfo, type Peer } from "../../lib/api";
@@ -60,8 +60,28 @@ const opener = (c: Channel) => (c.is_outbound ? "you" : (c.alias ?? "the peer"))
  * (reserves, anchors: the hatched part), what you can receive (neutral, to the right), each
  * end's amount inside it. One text colour reads on both the fill and the rest: the fill is
  * the lighter teal under dark text in light mode (9.8:1), the deeper teal under light text in
- * dark mode (4.5:1), and the neutral part contrasts with the text in both. */
-function BalanceBar({ c }: { c: Channel }) {
+ * dark mode (4.5:1), and the neutral part contrasts with the text in both.
+ *
+ * `share` (0 to 1) is the bar's width as part of the row. A bar too short to hold both
+ * amounts has them next to it instead. */
+function BalanceBar({ c, share }: { c: Channel; share: number }) {
+  const row = useRef<HTMLDivElement>(null);
+  const sendText = useRef<HTMLSpanElement>(null);
+  const receiveText = useRef<HTMLSpanElement>(null);
+  const [outside, setOutside] = useState(false);
+  useEffect(() => {
+    const el = row.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    // Measured against the row, whose width does not depend on where the amounts go.
+    const fit = () => {
+      const text = (sendText.current?.offsetWidth ?? 0) + (receiveText.current?.offsetWidth ?? 0);
+      // 36px: the padding at both ends and the gap between the amounts.
+      setOutside(share < 1 && el.clientWidth * share < text + 36);
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [share, c.outbound_capacity_msat, c.inbound_capacity_msat]);
   const p = parts(c);
   const pct = (msat: number) => (msat / p.cap) * 100;
   const send = pct(p.send);
@@ -72,28 +92,42 @@ function BalanceBar({ c }: { c: Channel }) {
   ];
   let at = send;
   return (
-    <div
-      className={cn("relative h-7 w-full overflow-hidden rounded-md", RECEIVE, !c.is_usable && "opacity-50")}
-      role="img"
-      aria-label={`Can send ${sats(p.send)}, can receive ${sats(p.receive)}`}
-    >
-      <div className={cn("absolute inset-y-0 left-0", SEND)} style={{ width: `${send}%` }} title={`Can send ${msatText(p.send)}`} />
-      {locked.map((l) => {
-        if (l.msat <= 0) return null;
-        const left = at;
-        at += pct(l.msat);
-        return (
-          <div
-            key={l.title}
-            className={cn("absolute inset-y-0", l.look)}
-            style={{ left: `${left}%`, width: `${pct(l.msat)}%` }}
-            title={`${l.title}: ${msatText(l.msat)}`}
-          />
-        );
-      })}
-      <span aria-hidden className="absolute inset-0 flex items-center justify-between gap-3 px-3 text-xs font-medium tabular-nums text-fg">
-        <span className="truncate">{msatText(p.send)}</span>
-        <span className="truncate">{msatText(p.receive)}</span>
+    <div ref={row} className={cn("relative flex items-center gap-2", !c.is_usable && "opacity-50")}>
+      <div
+        className={cn("relative h-7 min-w-2 overflow-hidden rounded-md", RECEIVE)}
+        style={{ width: `${share * 100}%` }}
+        role="img"
+        aria-label={`Can send ${sats(p.send)}, can receive ${sats(p.receive)}`}
+      >
+        <div className={cn("absolute inset-y-0 left-0", SEND)} style={{ width: `${send}%` }} title={`Can send ${msatText(p.send)}`} />
+        {locked.map((l) => {
+          if (l.msat <= 0) return null;
+          const left = at;
+          at += pct(l.msat);
+          return (
+            <div
+              key={l.title}
+              className={cn("absolute inset-y-0", l.look)}
+              style={{ left: `${left}%`, width: `${pct(l.msat)}%` }}
+              title={`${l.title}: ${msatText(l.msat)}`}
+            />
+          );
+        })}
+      </div>
+      {/* Over the bar (as wide as the bar then), or after it. */}
+      <span
+        aria-hidden
+        className={cn(
+          "flex items-center text-xs font-medium whitespace-nowrap tabular-nums text-fg",
+          outside ? "shrink-0 gap-1.5" : "pointer-events-none absolute inset-y-0 left-0 justify-between gap-3 px-3",
+        )}
+        style={outside ? undefined : { width: `${share * 100}%` }}
+      >
+        <span ref={sendText} className={cn(outside && "text-accent")}>
+          {msatText(p.send)}
+        </span>
+        {outside && <span className="text-muted">·</span>}
+        <span ref={receiveText}>{msatText(p.receive)}</span>
       </span>
     </div>
   );
@@ -304,6 +338,29 @@ function Detail({ label, children, className, tip }: { label: string; children: 
   );
 }
 
+/** Whether bars are drawn as wide as their channel's size, remembered per browser. */
+const SCALE_KEY = "allod.channels.proportional-bars";
+
+function useScaledBars() {
+  const [scaled, setScaled] = useState(() => {
+    try {
+      return localStorage.getItem(SCALE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const set = (on: boolean) => {
+    setScaled(on);
+    try {
+      if (on) localStorage.setItem(SCALE_KEY, "1");
+      else localStorage.removeItem(SCALE_KEY);
+    } catch {
+      // Storage blocked: the choice lasts until the page is left.
+    }
+  };
+  return [scaled, set] as const;
+}
+
 /** One channel as a table row; its details open below it. */
 function ChannelRow({
   c,
@@ -311,8 +368,11 @@ function ChannelRow({
   actions,
   onChanged,
   onEditFees,
+  barShare,
 }: {
   c: Channel;
+  /** The bar's width as part of the full one, 0 to 1. */
+  barShare: number;
   network?: string;
   actions: { label: string; onSelect: () => void; danger?: boolean }[];
   onChanged: () => void;
@@ -359,7 +419,7 @@ function ChannelRow({
           onClick={() => setOpen(!open)}
           data-testid="channel-bar"
         >
-          <BalanceBar c={c} />
+          <BalanceBar c={c} share={barShare} />
         </div>
         <span className="col-start-2 row-start-1 flex items-center justify-end md:col-start-3">
           <button
@@ -480,6 +540,8 @@ export function Channels() {
   const [editing, setEditing] = useState<Channel | null>(null);
   const [closing, setClosing] = useState<Channel | null>(null);
   const [splicing, setSplicing] = useState<{ channel: Channel; direction: "in" | "out" } | null>(null);
+  const [scaled, setScaled] = useScaledBars();
+  const largest = Math.max(1, ...(data ?? []).map((c) => c.capacity_sat));
   // Splicing needs both sides: this node, and the peer (it said so when it connected).
   const canSplice = (c: Channel) => !!node?.capabilities.splicing && c.is_usable && !!c.counterparty_supports_splicing;
 
@@ -495,10 +557,18 @@ export function Channels() {
       </div>
       {data?.length ? (
         <Card className="divide-y divide-line overflow-visible">
+          {/* The list's header: what changes how the channels below are shown. */}
+          <div className="flex flex-wrap items-center justify-end gap-x-5 gap-y-2 px-4 py-2.5 sm:px-5">
+            <span className="flex items-center gap-2 text-xs text-muted">
+              <span aria-hidden>Bars sized by capacity</span>
+              <Switch small label="Bars sized by capacity" checked={scaled} onChange={setScaled} />
+            </span>
+          </div>
           {data.map((c) => (
             <ChannelRow
               key={c.user_channel_id}
               c={c}
+              barShare={scaled ? c.capacity_sat / largest : 1}
               network={node?.network}
               onChanged={() => void mutate()}
               onEditFees={c.is_announced ? () => setEditing(c) : undefined}
