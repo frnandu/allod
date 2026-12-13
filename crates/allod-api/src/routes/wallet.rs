@@ -151,8 +151,8 @@ async fn lookup(
     known: &mut std::collections::HashMap<i64, Option<allod_core::App>>,
     id: i64,
 ) -> Option<allod_core::App> {
-    if !known.contains_key(&id) {
-        known.insert(id, apps.get(id).await.ok());
+    if let std::collections::hash_map::Entry::Vacant(slot) = known.entry(id) {
+        slot.insert(apps.get(id).await.ok());
     }
     known.get(&id).cloned().flatten()
 }
