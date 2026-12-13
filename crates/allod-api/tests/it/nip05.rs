@@ -1,8 +1,6 @@
-mod common;
-
+use crate::common::harness;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::harness;
 use nostr::prelude::*;
 use serde_json::{json, Value};
 use tower::ServiceExt;

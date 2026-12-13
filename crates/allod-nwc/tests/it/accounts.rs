@@ -2,12 +2,10 @@
 //! answers on its own connection, accounts pay each other without Lightning traffic,
 //! and a closed account answers nothing.
 
-mod common;
-
 use std::time::Duration;
 
+use crate::common::*;
 use allod_ln::mock::SendBehaviour;
-use common::*;
 use serde_json::json;
 
 #[tokio::test]

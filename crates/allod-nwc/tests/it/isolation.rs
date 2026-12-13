@@ -4,14 +4,13 @@
 //! app, including lookups with the other apps' identifiers. No response or notification
 //! of an app may contain an identifier of another app's rows.
 
-mod common;
-
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use crate::common::*;
 use allod_core::wallet::TxFilter;
 use allod_ln::mock::{sha256_hex, MockBackend, SendBehaviour};
-use common::*;
+use futures_util::future::join_all;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde_json::{json, Value};
 
@@ -52,11 +51,25 @@ fn leaks(text: &str, foreign: &HashSet<String>) -> Vec<String> {
     foreign.iter().filter(|id| id.len() >= 20 && text.contains(id.as_str())).cloned().collect()
 }
 
+// One test per data set, so they run in parallel.
 #[tokio::test]
-async fn apps_never_see_each_others_rows() {
-    for seed in 0..4u64 {
-        run(seed).await;
-    }
+async fn apps_never_see_each_others_rows_0() {
+    run(0).await;
+}
+
+#[tokio::test]
+async fn apps_never_see_each_others_rows_1() {
+    run(1).await;
+}
+
+#[tokio::test]
+async fn apps_never_see_each_others_rows_2() {
+    run(2).await;
+}
+
+#[tokio::test]
+async fn apps_never_see_each_others_rows_3() {
+    run(3).await;
 }
 
 async fn run(seed: u64) {
@@ -116,10 +129,10 @@ async fn run(seed: u64) {
         );
     }
 
-    // Every method, from every app.
-    for (name, cl, me) in &apps {
-        let foreign: HashSet<String> =
-            ids.iter().filter(|(k, _)| *k != me).flat_map(|(_, v)| v.iter().cloned()).collect();
+    // Every method, from every app. Each connection has its own rate limit, so the apps
+    // run side by side: first each one's own calls, then every probe of the others' rows
+    // (which then include the invoices those calls made).
+    let responses = join_all(apps.iter().map(|(_, cl, _)| async move {
         let mut responses: Vec<Value> = Vec::new();
         for (m, p) in [
             ("get_info", json!({})),
@@ -132,6 +145,13 @@ async fn run(seed: u64) {
         ] {
             responses.push(cl.call(m, p).await);
         }
+        responses
+    }))
+    .await;
+    let (h, ids) = (&h, &ids);
+    join_all(apps.iter().zip(responses).map(|((name, cl, me), responses)| async move {
+        let foreign: HashSet<String> =
+            ids.iter().filter(|(k, _)| *k != me).flat_map(|(_, v)| v.iter().cloned()).collect();
         for (other, set) in ids.iter().filter(|(k, _)| *k != me) {
             let (rows, _) = h
                 .wallet
@@ -198,12 +218,13 @@ async fn run(seed: u64) {
             let l = leaks(&n.to_string(), &foreign);
             assert!(l.is_empty(), "seed {seed}: {name} notified about {l:?}");
         }
-    }
+    }))
+    .await;
     // The isolated apps' own lists contain exactly their own rows.
     for (name, cl, me) in &apps[..2] {
         let r = cl.call("list_transactions", json!({"unpaid": true, "limit": 100})).await;
         // Fresh: the probe phase created more of the app's own invoices.
-        let own = &identifiers(&h, *me, offers.get(me).map(Vec::as_slice).unwrap_or(&[])).await;
+        let own = &identifiers(h, *me, offers.get(me).map(Vec::as_slice).unwrap_or(&[])).await;
         for t in r["result"]["transactions"].as_array().unwrap() {
             let tid = t["transaction_id"].as_str().unwrap();
             assert!(own.contains(tid), "seed {seed}: {name} listed a row that is not its own: {t}");

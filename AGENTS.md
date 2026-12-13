@@ -456,6 +456,13 @@ Settings that matter most in a deployment:
   `web/src/App.test.tsx` for user-visible flows.
 - Tests run without Docker (`cargo test --workspace` skips `#[ignore]`d e2e); anything that
   needs the stack belongs in `allod-e2e` or Playwright.
+- CI runs the Rust tests with `cargo nextest run --profile ci` (`.config/nextest.toml`),
+  each test in its own process and many at once: a test may not rely on another one in
+  the same binary. The integration tests of `allod-api` and `allod-nwc` are modules of one
+  binary per crate (`tests/it/main.rs`, shared harness in `tests/it/common`): add a file
+  there and a `mod` line, not a new file under `tests/`, which would link a binary of its own.
+  The NWC harness serves its relay with `TCP_NODELAY`; keep waits in tests on polling, not
+  on fixed sleeps.
 
 ## Checks before you push
 

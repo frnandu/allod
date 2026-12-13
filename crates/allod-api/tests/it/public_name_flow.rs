@@ -1,10 +1,8 @@
 //! API tests for addresses on third-party services (twelve.cash, clank.money, ZEUS Pay,
 //! Alby; SPEC §12.3–§12.6), against the mock node.
 
-mod common;
-
+use crate::common::*;
 use axum::http::StatusCode;
-use common::*;
 use serde_json::json;
 
 #[tokio::test]

@@ -38,8 +38,7 @@ pub async fn harness() -> H {
     let relay = LocalRelayBuilder::default()
         .rate_limit(RateLimit { max_reqs: 500, notes_per_minute: 10_000 })
         .build();
-    relay.run().await.unwrap();
-    let relay_url = relay.url().await.to_string();
+    let relay_url = serve_relay(relay.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}/n.db", dir.path().display());
     allod_db::Db::connect(&url).await.unwrap();
@@ -81,6 +80,51 @@ pub async fn harness() -> H {
         _relay: relay,
         _dir: dir,
     }
+}
+
+/// Serves `relay` on a loopback port with Nagle's algorithm off. `LocalRelay::run` leaves
+/// it on, and every small frame written while an earlier one is unacknowledged then waits
+/// for the peer's delayed ACK (40 ms on Linux): a request and its answer took ~45 ms
+/// instead of ~2 ms. The WebSocket handshake is done here; the relay takes the stream after.
+async fn serve_relay(relay: LocalRelay) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, peer)) = listener.accept().await {
+            stream.set_nodelay(true).unwrap();
+            let relay = relay.clone();
+            tokio::spawn(async move {
+                // The client sends nothing after its request until it has the answer, so
+                // reading up to the blank line never takes WebSocket frames.
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read_exact(&mut byte).await.is_err() || head.len() > 16 * 1024 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head);
+                let Some(key) = head.lines().find_map(|l| {
+                    let (name, value) = l.split_once(':')?;
+                    name.trim().eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim())
+                }) else {
+                    return;
+                };
+                let reply = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                    derive_accept_key(key.as_bytes())
+                );
+                if stream.write_all(reply.as_bytes()).await.is_ok() {
+                    let _ = relay.take_connection(stream, peer).await;
+                }
+            });
+        }
+    });
+    format!("ws://{addr}")
 }
 
 /// A NWC client for one connection.

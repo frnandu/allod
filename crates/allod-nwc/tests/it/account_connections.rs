@@ -1,13 +1,11 @@
 //! Several connections in one account: they share its balance and history, each keeps
 //! its own budget, and a connection on Main sees none of it.
 
-mod common;
-
 use std::time::Duration;
 
+use crate::common::*;
 use allod_core::apps::NewApp;
 use allod_ln::mock::{sha256_hex, MockBackend, SendBehaviour};
-use common::*;
 use serde_json::json;
 
 const SECS: Duration = Duration::from_secs(5);

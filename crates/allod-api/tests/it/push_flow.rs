@@ -1,8 +1,6 @@
 //! API tests for device notifications (SPEC §8.9).
 
-mod common;
-
-use common::*;
+use crate::common::*;
 use serde_json::json;
 
 const P256DH: &str =

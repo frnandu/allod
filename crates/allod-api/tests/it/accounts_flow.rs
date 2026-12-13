@@ -1,11 +1,9 @@
 //! API tests for accounts (SPEC §10, M6) against the mock backend.
 
-mod common;
-
+use crate::common::*;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use base64::Engine;
-use common::*;
 use nostr::prelude::*;
 use serde_json::{json, Value};
 use tower::ServiceExt;
