@@ -413,16 +413,36 @@ async fn create_connection_cannot_escalate() {
     assert_eq!(bounded.expires_at, Some(until));
     assert_eq!(bounded.budget_renewal, "monthly");
 
-    let (iso, _) = h.connect(&["superuser"], None, true).await;
+    // A connection inside an account hands out that account, never Main.
+    let (iso, iso_id) = h.connect(&["superuser"], None, true).await;
+    let account = h.apps.get(iso_id).await.unwrap().account_id.unwrap();
+    let sibling_pk = pk();
     let r = iso
         .call(
             "create_connection",
-            json!({"pubkey": pk(), "name": "y", "request_methods": ["get_balance"]}),
+            json!({"pubkey": sibling_pk, "name": "y", "request_methods": ["get_balance"]}),
         )
         .await;
-    assert_eq!(r["error"]["code"], "RESTRICTED");
-    let r = iso.call("create_connection", json!({"pubkey": pk(), "name": "y", "request_methods": ["get_balance"], "isolated": true})).await;
     assert!(r["result"]["wallet_pubkey"].is_string(), "{r}");
+    let sibling = h.apps.by_app_pubkey(&sibling_pk).await.unwrap().unwrap();
+    assert_eq!(sibling.account_id, Some(account), "same account as its maker");
+    // Not even to sign with the node key.
+    let r = iso
+        .call(
+            "create_connection",
+            json!({"pubkey": pk(), "name": "s", "request_methods": ["sign_message"]}),
+        )
+        .await;
+    assert!(r["error"].is_object(), "{r}");
+    // `isolated`: a new, empty account made by the caller.
+    let new_pk = pk();
+    let r = iso.call("create_connection", json!({"pubkey": new_pk, "name": "y", "request_methods": ["get_balance"], "isolated": true})).await;
+    assert!(r["result"]["wallet_pubkey"].is_string(), "{r}");
+    let child = h.apps.by_app_pubkey(&new_pk).await.unwrap().unwrap();
+    let new_account = h.apps.get(child.account_id.unwrap()).await.unwrap();
+    assert!(new_account.is_account() && new_account.id != account);
+    assert_eq!(new_account.created_by_app_id, Some(iso_id));
+    assert_eq!(h.wallet.app_balance(Some(child.id)).await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -482,7 +502,7 @@ async fn delegated_siblings_share_parent_budget() {
     assert_eq!(h.wallet.budget(parent_id).await.unwrap().unwrap().used_budget, 100_000);
     // Revoking a child keeps what it spent on the parent's budget.
     let now = Timestamp::now().as_secs() as i64;
-    assert_eq!(h.apps.revoke(children[0], &h.wallet, now).await.unwrap(), vec![children[0]]);
+    assert_eq!(h.apps.revoke(children[0], now).await.unwrap(), vec![children[0]]);
     assert_eq!(h.wallet.budget(parent_id).await.unwrap().unwrap().used_budget, 100_000);
 }
 
@@ -509,7 +529,7 @@ async fn revoking_keeps_payments_with_their_connection() {
         .unwrap();
 
     let now = Timestamp::now().as_secs() as i64;
-    assert_eq!(h.apps.revoke(child.id, &h.wallet, now).await.unwrap(), vec![child.id]);
+    assert_eq!(h.apps.revoke(child.id, now).await.unwrap(), vec![child.id]);
     let revoked = h.apps.get(child.id).await.unwrap();
     assert_eq!(revoked.closed_at, Some(now));
     assert!(h.apps.by_app_pubkey(&child_pk).await.unwrap().is_none(), "answers nothing");
@@ -518,7 +538,7 @@ async fn revoking_keeps_payments_with_their_connection() {
     let r = sibling.call("list_transactions", json!({})).await;
     let txs = r["result"]["transactions"].as_array().expect("transactions");
     assert!(txs.iter().all(|t| t["payment_hash"] != hash.as_str()), "{r}");
-    assert!(h.apps.revoke(child.id, &h.wallet, now).await.unwrap().is_empty());
+    assert!(h.apps.revoke(child.id, now).await.unwrap().is_empty());
 
     // The same app key can be connected again.
     let r = parent.call("create_connection", create).await;
@@ -528,7 +548,7 @@ async fn revoking_keeps_payments_with_their_connection() {
     assert_ne!(h.apps.get(child.id).await.unwrap().app_pubkey, child_pk);
 
     // Revoking a connection revokes those it created.
-    let ids = h.apps.revoke(parent_id, &h.wallet, now).await.unwrap();
+    let ids = h.apps.revoke(parent_id, now).await.unwrap();
     assert_eq!(ids, vec![parent_id, again.id]);
     assert!(h.apps.get(again.id).await.unwrap().closed_at.is_some());
 }

@@ -965,9 +965,28 @@ export interface LnPayment {
 
 export type TxState = "PENDING" | "ACCEPTED" | "CANCELING" | "SETTLED" | "FAILED" | "EXPIRED" | "CANCELED";
 
+/** The account a payment belongs to (owner's lists; null: Main). */
+export interface TxAccount {
+  id: number;
+  name: string;
+  app_pubkey: string;
+  icon: string | null;
+  nostr_icon: string | null;
+  nostr_pubkey: string | null;
+}
+
+/** The connection that made or received a payment (null: the owner or the account's own key). */
+export interface TxConnection {
+  id: number;
+  name: string;
+  icon: string | null;
+}
+
 export interface Tx {
   public_id: string;
   app_id: number | null;
+  account?: TxAccount | null;
+  connection?: TxConnection | null;
   direction: "incoming" | "outgoing";
   payment_type: "bolt11" | "bolt12" | "internal";
   state: TxState;
@@ -1107,8 +1126,14 @@ export interface AppConn {
   description: string;
   kind: string;
   app_pubkey: string;
+  /** Null for an account without a key of its own (it only holds connections). */
   wallet_pubkey: string | null;
-  isolated: boolean;
+  /** The account whose balance the connection uses; null: Main. An account's is its own id. */
+  account_id: number | null;
+  /** That account's name; null on Main. */
+  account_name?: string | null;
+  /** For an account an app made (`create_connection`): that app's connection name. */
+  created_by_name?: string | null;
   max_amount_msat: number;
   budget_renewal: string;
   expires_at: number | null;
@@ -1128,6 +1153,13 @@ export interface AppConn {
   /** The https URL the app named for its icon, when the picture was fetched from there;
    * null when the owner chose it. */
   icon_from?: string | null;
+  /** An account's linked Nostr identity (hex), from an npub or NIP-05 address. Owner only:
+   * apps never see it. */
+  nostr_pubkey?: string | null;
+  /** That profile's picture, kept by Allod like `icon`; shown when the account has none. */
+  nostr_icon?: string | null;
+  /** The profile picture URL `nostr_icon` was fetched from. */
+  nostr_icon_from?: string | null;
   budget: Budget | null;
   balance_msat: number | null;
   requests?: { id: number; method: string | null; state: string; created_at: number }[];
@@ -1198,12 +1230,18 @@ export interface BlockFiltersInfo {
 
 // ---------------------------------------------------------------- accounts (M6)
 
-/** An account (SPEC §10): an isolated app with its own balance and NWC connection. */
+/**
+ * An account (SPEC §10): a balance of its own, used by any number of NWC connections. One
+ * made before accounts held several connections still has its own key, listed as its first
+ * connection (`wallet_pubkey` set).
+ */
 export interface Account extends AppConn {
   lud16_username: string | null;
   /** Set once closed; closed accounts are listed only while they still hold funds. */
   closed_at: number | null;
   balance_msat: number;
+  /** `GET /api/accounts/{id}` only: its live connections, newest first. */
+  connections?: AppConn[];
 }
 
 export interface CreatedAccount {
@@ -1235,6 +1273,21 @@ export interface Statement {
  * Closes an account. Sweeping a balance to Main needs a fresh NIP-98 signature over
  * this exact request (SPEC §11.1).
  */
+/** What an npub, nprofile or NIP-05 address names, and its profile as the node's relays
+ * know it (`null`: none found). */
+export interface NostrIdentity {
+  pubkey: string;
+  npub: string | null;
+  profile: Profile | null;
+}
+
+export const accountNostr = {
+  identity: (q: string) => api.get<NostrIdentity>(`/api/nostr/identity?q=${encodeURIComponent(q.trim())}`),
+  /** Links the account (`null` unlinks) and keeps the profile's picture on the node;
+   * `picture_error` says why it could not be kept. */
+  link: (id: number, nostr: string | null) => api.put<Account & { picture_error?: string }>(`/api/accounts/${id}/nostr`, { nostr }),
+};
+
 export async function closeAccount(id: number, sweep: Signer | null): Promise<{ account: Account; sweep: Tx | null }> {
   const path = sweep ? `/api/accounts/${id}?sweep=true` : `/api/accounts/${id}`;
   const headers: Record<string, string> = { Accept: "application/json" };

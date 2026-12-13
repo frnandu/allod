@@ -1,5 +1,5 @@
-//! Accounts (SPEC §10, §11.3, M6): isolated balances on the node, each with its own NWC
-//! connection, funded from and returned to Main by internal transfers.
+//! Accounts (SPEC §10, §11.3, M6): separate balances on the node, each used by any number
+//! of NWC connections, funded from and returned to Main by internal transfers.
 
 use allod_core::apps::{AppView, NewApp};
 use allod_core::wallet::accounts::StatementQuery;
@@ -54,16 +54,23 @@ pub async fn summary(State(state): State<AppState>, _auth: Auth) -> Result<Json<
     Ok(Json(json!({"count": count, "total_balance_msat": total})))
 }
 
-/// `GET /api/accounts/{id}`
+/// `GET /api/accounts/{id}`: the account, its live connections (its own key among them
+/// when it has one) and the latest requests of its own key.
 pub async fn get(
     State(state): State<AppState>,
     _auth: Auth,
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     let app = account(&state, id).await?;
-    let requests = apps(&state)?.requests(id, 20).await?;
+    let svc = apps(&state)?;
+    let requests = svc.requests(id, 20).await?;
+    let mut connections = Vec::new();
+    for c in svc.account_connections(id).await? {
+        connections.push(view(&state, c).await?);
+    }
     let mut v = serde_json::to_value(view(&state, app).await?).unwrap_or_default();
     v["requests"] = serde_json::to_value(requests).unwrap_or_default();
+    v["connections"] = serde_json::to_value(connections).unwrap_or_default();
     Ok(Json(v))
 }
 
@@ -223,8 +230,8 @@ pub struct CloseParams {
     sweep: bool,
 }
 
-/// `DELETE /api/accounts/{id}?sweep=true`: closes the account. Without `sweep` it must
-/// be empty. Sweeping a balance to Main needs a fresh NIP-98 signature over this exact
+/// `DELETE /api/accounts/{id}?sweep=true`: closes the account and revokes its
+/// connections. Without `sweep` it must be empty. Sweeping a balance to Main needs a fresh NIP-98 signature over this exact
 /// request (SPEC §11.1).
 pub async fn close(
     State(state): State<AppState>,
@@ -255,4 +262,127 @@ pub async fn close(
     .await;
     let app = svc.get(id).await?;
     Ok(Json(json!({"account": view(&state, app).await?, "sweep": swept})))
+}
+
+/// The hex key of an npub, nprofile, hex key or NIP-05 address. A NIP-05 address on a
+/// domain this node serves is read from its own names; any other is asked of its domain.
+pub(crate) async fn resolve_identity(state: &AppState, input: &str) -> Result<String, ApiError> {
+    use allod_core::nostr_identity::{fetch_nip05, names_lookup, parse, Identity};
+    match parse(input).map_err(ApiError::bad_request)? {
+        Identity::Key(k) => Ok(k),
+        Identity::Nip05 { name, domain } => {
+            if let Some(svc) = &state.domains {
+                if let Ok(Some(body)) = svc.nip05_names(&domain, &name).await {
+                    let body = serde_json::to_vec(&body).unwrap_or_default();
+                    return names_lookup(&body, &name).ok_or_else(|| {
+                        ApiError::bad_request(format!("{name}@{domain} is not a Nostr name"))
+                    });
+                }
+            }
+            let local = apps(state)?.local_icons();
+            fetch_nip05(&name, &domain, local).await.map_err(ApiError::bad_request)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct IdentityQuery {
+    q: String,
+}
+
+/// `GET /api/nostr/identity?q=` → `{pubkey, npub, profile}`: what an npub, nprofile or
+/// NIP-05 address names, with its profile as the node's relays know it (`null`: none
+/// found). The owner checks it before linking an account to it.
+pub async fn identity(
+    State(state): State<AppState>,
+    _auth: Auth,
+    Query(q): Query<IdentityQuery>,
+) -> Result<Json<Value>, ApiError> {
+    use nostr::prelude::{PublicKey, ToBech32};
+    let pubkey = resolve_identity(&state, &q.q).await?;
+    let npub = PublicKey::from_hex(&pubkey).ok().and_then(|k| k.to_bech32().ok());
+    let profile = match crate::routes::contacts::contacts(&state) {
+        Ok(c) => c.profiles(std::slice::from_ref(&pubkey), false).await.into_iter().next(),
+        Err(_) => None,
+    };
+    Ok(Json(json!({"pubkey": pubkey, "npub": npub, "profile": profile})))
+}
+
+/// Keeps the profile picture of the identity `app` is linked to, asking the relays again.
+/// Returns the account and, when the picture could not be kept, why. A profile the relays
+/// do not answer for leaves the kept picture as it is.
+pub async fn refresh_nostr_picture(
+    state: &AppState,
+    app: allod_core::App,
+) -> Result<(allod_core::App, Option<String>), ApiError> {
+    let Some(pubkey) = app.nostr_pubkey.clone() else { return Ok((app, None)) };
+    let Ok(contacts) = crate::routes::contacts::contacts(state) else {
+        return Ok((app, Some("profiles are not available yet".into())));
+    };
+    let Some(profile) =
+        contacts.profiles(std::slice::from_ref(&pubkey), true).await.into_iter().next()
+    else {
+        return Ok((app, Some("no profile found on the relays".into())));
+    };
+    let svc = apps(state)?;
+    match svc.set_nostr_picture(app.id, &pubkey, profile.picture.as_deref(), unix_now()).await {
+        Ok(app) => Ok((app, None)),
+        Err(allod_core::AppError::BadRequest(e)) => Ok((app, Some(e))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NostrLink {
+    /// An npub, nprofile, hex key or NIP-05 address; `null` or empty unlinks.
+    nostr: Option<String>,
+}
+
+/// `PUT /api/accounts/{id}/nostr {nostr}`: links the account to a Nostr identity, kept as
+/// a hex key and never sent to apps, and keeps that profile's picture on the node (shown
+/// when the account has none of its own). Linking the same identity again fetches its
+/// picture again. Returns the account, plus `picture_error` when its picture could not
+/// be kept.
+pub async fn set_nostr(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(req): Json<NostrLink>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_full()?;
+    account(&state, id).await?;
+    let input = req.nostr.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let pubkey = match input {
+        Some(i) => Some(resolve_identity(&state, i).await?),
+        None => None,
+    };
+    let now = unix_now();
+    let app = apps(&state)?.set_nostr(id, pubkey.as_deref(), now).await?;
+    audit(&state, "account_nostr", json!({"app_id": id, "linked": pubkey.is_some()}), now).await;
+    let (app, picture_error) = refresh_nostr_picture(&state, app).await?;
+    let mut v = serde_json::to_value(view(&state, app).await?).unwrap_or_default();
+    if let Some(e) = picture_error {
+        v["picture_error"] = json!(e);
+    }
+    Ok(Json(v))
+}
+
+/// Fetches again the profile pictures of accounts linked to a Nostr identity, so a
+/// changed profile picture shows (once a day, from the daemon).
+pub async fn refresh_nostr_pictures(state: &AppState) {
+    let Ok(svc) = apps(state) else { return };
+    let accounts = match svc.nostr_linked_accounts().await {
+        Ok(a) => a,
+        Err(e) => return tracing::warn!(error = %e, "account pictures: cannot list accounts"),
+    };
+    for app in accounts {
+        let id = app.id;
+        match refresh_nostr_picture(state, app).await {
+            Ok((_, Some(e))) => {
+                tracing::info!(account = id, error = %e, "account picture not refreshed")
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(account = id, error = ?e, "account picture not refreshed"),
+        }
+    }
 }

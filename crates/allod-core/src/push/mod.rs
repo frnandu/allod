@@ -1163,12 +1163,17 @@ mod tests {
             .unwrap();
         assert_eq!(sub.events, outbox::TYPES);
         let acct: i64 = sqlx::query_scalar(
-            "INSERT INTO apps (name, kind, app_pubkey, isolated, created_at, updated_at) \
-             VALUES ('kid', 'account', 'pk-kid', TRUE, 0, 0) RETURNING id",
+            "INSERT INTO apps (name, kind, app_pubkey, created_at, updated_at) \
+             VALUES ('kid', 'account', 'pk-kid', 0, 0) RETURNING id",
         )
         .fetch_one(&t.pool)
         .await
         .unwrap();
+        sqlx::query("UPDATE apps SET account_id = id WHERE id = $1")
+            .bind(acct)
+            .execute(&t.pool)
+            .await
+            .unwrap();
         let tx = t
             .wallet
             .create_invoice(InvoiceRequest {

@@ -1,5 +1,8 @@
 import { nip19 } from "nostr-tools";
 import useSWR from "swr";
+import { AppIcon } from "../screens/connections/AppIcon";
+import { useLinkedAccount } from "../lib/account";
+import { AccountAvatar, accountPicture } from "./AccountAvatar";
 import { fetcher, type Tx } from "../lib/api";
 import { dateTime, msatAmount } from "../lib/format";
 import { BOLT12_ZAP_NOTE } from "../lib/zap";
@@ -36,6 +39,7 @@ export function TxDetail({ id, onClose }: { id: string | null; onClose: () => vo
   const { data: tx, mutate } = useSWR<Tx>(id ? `/api/transactions/${id}` : null, fetcher);
   const cp = tx?.counterparty;
   const profile = useProfile(cp?.pubkey);
+  const theirAccount = useLinkedAccount(cp?.pubkey);
   return (
     <Modal open={!!id} onClose={onClose} title={tx ? txTitle(tx) : "Payment"}>
       {tx && (
@@ -47,8 +51,27 @@ export function TxDetail({ id, onClose }: { id: string | null; onClose: () => vo
           <div className="divide-y divide-line">
             <Row k={tx.direction === "incoming" ? "From" : "To"} v={personLabel(cp, profile)} />
             <Row k="Nostr" v={cp?.pubkey ? npub(cp.pubkey) : null} copy />
+            <Row k="Their account here" v={theirAccount?.name} />
             <Row k="Address" v={cp?.identifier} />
             <Row k={cp?.source === "zap" ? "Zap comment" : "Comment"} v={cp?.comment} />
+            {tx.account && (
+              <div className="grid grid-cols-[8rem_1fr] gap-2 py-2 text-sm">
+                <span className="text-muted">Account</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <AccountAvatar {...accountPicture(tx.account)} size={22} />
+                  <span className="truncate">{tx.account.name}</span>
+                </span>
+              </div>
+            )}
+            {tx.connection && (
+              <div className="grid grid-cols-[8rem_1fr] gap-2 py-2 text-sm">
+                <span className="text-muted">Connection</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  {tx.connection.icon && <AppIcon icon={tx.connection.icon} className="size-4" size={10} />}
+                  <span className="truncate">{tx.connection.name}</span>
+                </span>
+              </div>
+            )}
             <Row k="Type" v={`${tx.payment_type}${tx.hold ? " (hold)" : ""}${tx.jit ? " (just-in-time)" : ""}${tx.self_payment ? " · internal" : ""}`} />
             <Row k="Zap receipt" v={zapStatus(tx)} />
             <Row k="Zap event" v={tx.zap?.receipt ? nip19.noteEncode(tx.zap.receipt) : null} copy />

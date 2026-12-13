@@ -125,13 +125,14 @@ impl C {
 }
 
 impl H {
+    /// A connection on Main, or with `isolated` one inside a new, empty account.
     pub async fn connect(&self, scopes: &[&str], budget: Option<i64>, isolated: bool) -> (C, i64) {
         self.connect_with(NewApp {
             name: "test".into(),
             scopes: scopes.iter().map(|s| s.to_string()).collect(),
             max_amount_msat: budget,
             budget_renewal: Some("monthly".into()),
-            isolated,
+            new_account: isolated.then(|| allod_core::apps::NewAccountRef { name: "test".into() }),
             ..Default::default()
         })
         .await

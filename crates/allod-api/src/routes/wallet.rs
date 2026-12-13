@@ -104,7 +104,57 @@ pub async fn list(
             offset: q.offset.unwrap_or(0),
         })
         .await?;
+    let items = with_wallets(&state, items).await;
     Ok(Json(json!({"items": items, "total": total})))
+}
+
+/// Each payment with the account (`null`: Main) and connection it belongs to, for their
+/// pictures: `account` `{id, name, app_pubkey, icon, nostr_icon, nostr_pubkey}`,
+/// `connection` `{id, name, icon}` (`null` when the account itself made it, or none did).
+async fn with_wallets<T: serde::Serialize>(state: &AppState, items: Vec<T>) -> Vec<Value> {
+    use std::collections::HashMap;
+    let apps = crate::routes::apps::apps(state).ok();
+    let mut known: HashMap<i64, Option<allod_core::App>> = HashMap::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let mut v = serde_json::to_value(item).unwrap_or_default();
+        let (mut account, mut connection) = (Value::Null, Value::Null);
+        if let (Some(id), Some(apps)) = (v["app_id"].as_i64(), apps.as_ref()) {
+            let app = lookup(apps, &mut known, id).await;
+            if let Some(app) = app {
+                let account_id = if app.is_account() {
+                    Some(app.id)
+                } else {
+                    connection = json!({"id": app.id, "name": app.name, "icon": app.icon});
+                    app.account_id
+                };
+                if let Some(a) = match account_id {
+                    Some(aid) => lookup(apps, &mut known, aid).await,
+                    None => None,
+                } {
+                    account = json!({
+                        "id": a.id, "name": a.name, "app_pubkey": a.app_pubkey, "icon": a.icon,
+                        "nostr_icon": a.nostr_icon, "nostr_pubkey": a.nostr_pubkey,
+                    });
+                }
+            }
+        }
+        v["account"] = account;
+        v["connection"] = connection;
+        out.push(v);
+    }
+    out
+}
+
+async fn lookup(
+    apps: &allod_core::AppService,
+    known: &mut std::collections::HashMap<i64, Option<allod_core::App>>,
+    id: i64,
+) -> Option<allod_core::App> {
+    if !known.contains_key(&id) {
+        known.insert(id, apps.get(id).await.ok());
+    }
+    known.get(&id).cloned().flatten()
 }
 
 /// `GET /api/transactions/{public_id}`
@@ -113,7 +163,8 @@ pub async fn get(
     _auth: Auth,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    Ok(Json(serde_json::to_value(wallet(&state)?.transaction(&id).await?).unwrap_or_default()))
+    let tx = wallet(&state)?.transaction(&id).await?;
+    Ok(Json(with_wallets(&state, vec![tx]).await.pop().unwrap_or_default()))
 }
 
 #[derive(Deserialize)]

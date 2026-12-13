@@ -61,8 +61,8 @@ async fn postgres_concurrent_processes_cannot_overdraw() {
     {
         let unique = format!("pg-race-{case}-{}-{}", std::process::id(), allod_core::wallet::now());
         let app_id: i64 = sqlx::query_scalar(
-            "INSERT INTO apps (name, kind, app_pubkey, isolated, max_amount_msat, budget_renewal, created_at, updated_at) \
-             VALUES ($1, 'account', $2, TRUE, $3, 'never', 0, 0) RETURNING id",
+            "INSERT INTO apps (name, kind, app_pubkey, max_amount_msat, budget_renewal, created_at, updated_at) \
+             VALUES ($1, 'account', $2, $3, 'never', 0, 0) RETURNING id",
         )
         .bind(&unique)
         .bind(&unique)
@@ -70,6 +70,11 @@ async fn postgres_concurrent_processes_cannot_overdraw() {
         .fetch_one(&pool)
         .await
         .unwrap();
+        sqlx::query("UPDATE apps SET account_id = id WHERE id = $1")
+            .bind(app_id)
+            .execute(&pool)
+            .await
+            .unwrap();
         wallet.transfer(None, Some(app_id), funding, "fund race test".into()).await.unwrap();
 
         let mut children = Vec::new();

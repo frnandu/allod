@@ -165,7 +165,8 @@ pub struct AppTxQuery {
 /// Filter for listing transactions.
 #[derive(Debug, Clone, Default)]
 pub struct TxFilter {
-    /// `Some(None)` = Main only; `Some(Some(id))` = one app; `None` = all.
+    /// `Some(None)` = Main only; `Some(Some(id))` = one app (an account: with every one
+    /// of its connections); `None` = all.
     pub app_id: Option<Option<i64>>,
     pub direction: Option<String>,
     pub state: Option<String>,
@@ -687,7 +688,7 @@ impl Wallet {
         budget::get(&mut c, app_id, now()).await
     }
 
-    /// Spendable balance of an app: its own account if isolated, else Main.
+    /// Spendable balance of an app: its account's, else Main's.
     pub async fn app_balance(&self, app_id: Option<i64>) -> Result<i64, WalletError> {
         let mut c = self.conn().await?;
         let code = Self::wallet_code(&mut c, app_id).await?;
@@ -793,13 +794,17 @@ impl Wallet {
         app_id: Option<i64>,
     ) -> Result<String, WalletError> {
         let Some(id) = app_id else { return Ok(ledger::MAIN.into()) };
-        let isolated: Option<i64> =
-            sqlx::query("SELECT CAST(isolated AS INTEGER) FROM apps WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .map(|r| r.get::<i64, _>(0));
-        Ok(if isolated == Some(1) { ledger::app_wallet(id) } else { ledger::MAIN.into() })
+        // A connection uses its account's wallet (an account's `account_id` is itself);
+        // `NULL` is Main.
+        let account: Option<i64> = sqlx::query("SELECT account_id FROM apps WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .and_then(|r| r.get::<Option<i64>, _>(0));
+        Ok(match account {
+            Some(a) => ledger::app_wallet(a),
+            None => ledger::MAIN.into(),
+        })
     }
 
     // ------------------------------------------------------------------ queries
@@ -965,10 +970,10 @@ impl Wallet {
     pub async fn list_for_app(
         &self,
         app_id: i64,
-        isolated: bool,
+        visibility: crate::apps::Visibility,
         q: &AppTxQuery,
     ) -> Result<(Vec<Tx>, i64), WalletError> {
-        let mut conds = vec![crate::apps::visibility_clause(isolated, 1)];
+        let mut conds = vec![crate::apps::visibility_clause(visibility, 1)];
         conds.push("created_at >= $2 AND created_at <= $3".into());
         if let Some(d) = &q.direction {
             if d != "incoming" && d != "outgoing" {
@@ -1010,12 +1015,12 @@ impl Wallet {
     pub async fn find_for_app(
         &self,
         app_id: i64,
-        isolated: bool,
+        visibility: crate::apps::Visibility,
         conds: &[(&str, String)],
     ) -> Result<Vec<Tx>, WalletError> {
         const ALLOWED: &[&str] =
             &["public_id", "payment_hash", "payment_request", "offer_id", "payment_type"];
-        let mut wh = vec![crate::apps::visibility_clause(isolated, 1)];
+        let mut wh = vec![crate::apps::visibility_clause(visibility, 1)];
         for (i, (col, _)) in conds.iter().enumerate() {
             if !ALLOWED.contains(col) {
                 return Err(WalletError::Internal(format!("unexpected lookup column {col}")));
@@ -1041,7 +1046,7 @@ impl Wallet {
     pub async fn lookup_for_app(
         &self,
         app_id: i64,
-        isolated: bool,
+        visibility: crate::apps::Visibility,
         payment_hash: Option<&str>,
         invoice: Option<&str>,
     ) -> Result<Tx, WalletError> {
@@ -1056,7 +1061,7 @@ impl Wallet {
         let rows = sqlx::query_as::<_, Tx>(&format!(
             "SELECT {} FROM transactions WHERE {col} = $1 AND {} ORDER BY id DESC LIMIT 21",
             store::TX_COLUMNS,
-            crate::apps::visibility_clause(isolated, 2)
+            crate::apps::visibility_clause(visibility, 2)
         ))
         .bind(&val)
         .bind(app_id)
@@ -1100,9 +1105,14 @@ impl Wallet {
         let mut binds: Vec<B> = Vec::new();
         match &f.app_id {
             Some(None) => conds.push("app_id IS NULL".into()),
+            // An account: every row of its connections and its own; a connection on
+            // Main: its own rows.
             Some(Some(id)) => {
                 binds.push(B::I(*id));
-                conds.push(format!("app_id = ${}", binds.len()));
+                conds.push(format!(
+                    "app_id IN (SELECT id FROM apps WHERE id = ${n} OR account_id = ${n})",
+                    n = binds.len()
+                ));
             }
             None => {}
         }

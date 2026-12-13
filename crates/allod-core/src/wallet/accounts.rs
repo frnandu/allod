@@ -210,8 +210,9 @@ impl Wallet {
 
     /// Closes an account (SPEC §10). With `sweep`, its balance first moves to Main in the
     /// same DB transaction; without it, the account must be empty. Refused while one of
-    /// its payments is in flight or a hold invoice is accepted. Its active offers are
-    /// disabled. Returns the sweep transfer, if there was one.
+    /// its payments is in flight or a hold invoice is accepted. Every connection of the
+    /// account is revoked and its active offers are disabled. Returns the sweep transfer,
+    /// if there was one.
     pub async fn close_account(&self, app_id: i64, sweep: bool) -> Result<Option<Tx>, WalletError> {
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
@@ -227,7 +228,8 @@ impl Wallet {
             return Err(WalletError::BadRequest("this account is already closed".into()));
         }
         let busy: i64 = sqlx::query(
-            "SELECT COUNT(*) FROM transactions WHERE app_id = $1 AND \
+            "SELECT COUNT(*) FROM transactions \
+             WHERE app_id IN (SELECT id FROM apps WHERE account_id = $1) AND \
              ((direction = 'outgoing' AND state = 'PENDING') OR state IN ('ACCEPTED', 'CANCELING'))",
         )
         .bind(app_id)
@@ -258,18 +260,31 @@ impl Wallet {
         } else {
             None
         };
-        // A closed account gives its Lightning address username back (SPEC §12).
+        // Closing revokes every connection of the account. A closed account gives its
+        // Lightning address username back (SPEC §12).
+        let members: Vec<i64> =
+            sqlx::query_scalar("SELECT id FROM apps WHERE account_id = $1 AND closed_at IS NULL")
+                .bind(app_id)
+                .fetch_all(&mut *dbtx)
+                .await?;
         sqlx::query(
-            "UPDATE apps SET closed_at = $1, updated_at = $1, lud16_username = NULL WHERE id = $2",
+            "UPDATE apps SET closed_at = $1, updated_at = $1, lud16_username = NULL \
+             WHERE account_id = $2 AND closed_at IS NULL",
         )
         .bind(t)
         .bind(app_id)
         .execute(&mut *dbtx)
         .await?;
-        sqlx::query("UPDATE offers SET state = 'disabled' WHERE app_id = $1 AND state = 'active'")
-            .bind(app_id)
-            .execute(&mut *dbtx)
-            .await?;
+        for id in members {
+            crate::apps::AppService::forget_devices(&mut dbtx, id).await?;
+        }
+        sqlx::query(
+            "UPDATE offers SET state = 'disabled' WHERE state = 'active' \
+             AND app_id IN (SELECT id FROM apps WHERE account_id = $1)",
+        )
+        .bind(app_id)
+        .execute(&mut *dbtx)
+        .await?;
         dbtx.commit().await?;
         Ok(swept.map(|(out, inc)| {
             self.notify(&out);

@@ -8,7 +8,7 @@ export const SCOPES: { id: string; label: string; hint: string }[] = [
   { id: "list_transactions", label: "Read history", hint: "List its transactions" },
   { id: "get_info", label: "Read node info", hint: "Node alias, public key and network" },
   { id: "notifications", label: "Payment notifications", hint: "Be told when payments arrive or leave" },
-  { id: "sign_message", label: "Sign messages", hint: "Sign with the node key (not for isolated connections)" },
+  { id: "sign_message", label: "Sign messages", hint: "Sign with the node key (not inside an account)" },
 ];
 
 export type Preset = "receive" | "full" | "custom";

@@ -2855,6 +2855,42 @@ describe("android app", () => {
 });
 
 describe("connections", () => {
+  it("filters connections by wallet in one tap, with each wallet's picture, name and count", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const conn = (id: number, name: string, account_id: number | null, account_name: string | null) => ({
+      id, name, account_id, account_name, kind: "connection", description: "", app_pubkey: "aa".repeat(32),
+      wallet_pubkey: "bb".repeat(32), max_amount_msat: 0, budget_renewal: "monthly", expires_at: null, metadata: {},
+      relay_urls: null, created_at: 1, last_used_at: null, scopes: [], budget: null, balance_msat: account_id ? 1000 : null,
+    });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/apps": () => [conn(1, "Damus", null, null), conn(2, "Primal", null, null), conn(3, "Till", 5, "Kids")],
+      "/api/accounts": () => ({ items: [{ ...conn(5, "Kids", 5, "Kids"), kind: "account", app_pubkey: "cc".repeat(32), closed_at: null, lud16_username: null }], total: 1 }),
+    });
+    renderAt("/connections");
+    // Folded away until the filter button opens it.
+    const toolbar = await screen.findByRole("toolbar", { name: "List tools" });
+    const toggle = within(toolbar).getByRole("button", { name: "Filters" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("group", { name: "Filter by account:" })).toBeNull();
+    fireEvent.click(toggle);
+    const group = await screen.findByRole("group", { name: "Filter by account:" });
+    const all = within(group).getByRole("button", { name: /All/ });
+    const kids = within(group).getByRole("button", { name: /Kids/ });
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+    expect(all.textContent).toContain("3");
+    expect(within(group).getByRole("button", { name: /Main/ }).textContent).toContain("2");
+    fireEvent.click(kids);
+    await waitFor(() => expect(screen.queryByText("Damus")).toBeNull());
+    expect(kids.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Till")).toBeTruthy();
+    // Tapping the chosen wallet again shows every connection.
+    fireEvent.click(kids);
+    expect(await screen.findByText("Damus")).toBeTruthy();
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("creates a link with a quick budget, its renewal and an expiry", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let created = "";
@@ -2880,11 +2916,17 @@ describe("connections", () => {
     fireEvent.click(screen.getByRole("button", { name: "No limit" }));
     expect(await screen.findByText("No budget")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "1,000" }));
-    fireEvent.click(screen.getByRole("switch", { name: "Isolated balance" }));
-    fireEvent.click(screen.getByRole("button", { name: /Create connection/ }));
+    // A balance of its own: a new account, named inline, on the same screen.
+    fireEvent.change(screen.getByRole("combobox", { name: "Balance" }), { target: { value: "new" } });
+    const create = screen.getByRole("button", { name: /Create connection/ });
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "New account name" }), { target: { value: "Till" } });
+    expect(screen.getByRole("checkbox", { name: /Sign messages/ })).toHaveProperty("disabled", true);
+    fireEvent.click(create);
     await waitFor(() => expect(created).not.toBe(""));
     const body = JSON.parse(created);
-    expect(body).toMatchObject({ name: "Shop", max_amount_msat: 1_000_000, budget_renewal: "weekly", isolated: true });
+    expect(body).toMatchObject({ name: "Shop", max_amount_msat: 1_000_000, budget_renewal: "weekly", new_account: { name: "Till" } });
+    expect(body.scopes).not.toContain("sign_message");
     expect(body.expires_at - Math.floor(Date.now() / 1000)).toBeGreaterThan(29 * 86400);
   });
 
@@ -3055,7 +3097,7 @@ describe("connections", () => {
       kind: "connection",
       app_pubkey: "aa".repeat(32),
       wallet_pubkey: "bb".repeat(32),
-      isolated: false,
+      account_id: null,
       max_amount_msat: 0,
       budget_renewal: "monthly",
       expires_at: null,
@@ -3093,7 +3135,7 @@ describe("connections", () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const app = {
       id: 7, name: "Allod for Android", description: "", kind: "connection", app_pubkey: "aa".repeat(32),
-      wallet_pubkey: "bb".repeat(32), isolated: false, max_amount_msat: 0, budget_renewal: "monthly",
+      wallet_pubkey: "bb".repeat(32), account_id: null, max_amount_msat: 0, budget_renewal: "monthly",
       expires_at: null, metadata: {}, relay_urls: null, created_at: 1, last_used_at: null,
       closed_at: null as number | null, scopes: ["superuser", "get_balance"], budget: null, balance_msat: null,
       requests: [],
@@ -3130,7 +3172,7 @@ describe("connection push devices", () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const app = {
       id: 7, name: "Allod PoC", description: "", kind: "connection", app_pubkey: "aa".repeat(32),
-      wallet_pubkey: "bb".repeat(32), isolated: false, max_amount_msat: 0, budget_renewal: "monthly",
+      wallet_pubkey: "bb".repeat(32), account_id: null, max_amount_msat: 0, budget_renewal: "monthly",
       expires_at: null, metadata: {}, relay_urls: null, created_at: 1, last_used_at: null,
       scopes: ["notifications", "get_balance"], budget: null, balance_msat: null, requests: [],
     };
@@ -3342,7 +3384,7 @@ describe("accounts", () => {
     kind: "account",
     app_pubkey: "cc".repeat(32),
     wallet_pubkey: "dd".repeat(32),
-    isolated: true,
+    account_id: 5,
     max_amount_msat: 0,
     budget_renewal: "never",
     expires_at: null,
@@ -3407,6 +3449,54 @@ describe("accounts", () => {
     expect(identity.textContent).toContain("⚡");
     expect(document.querySelector('img[src="/nostr.png"]')).not.toBeNull();
     await waitFor(() => expect(document.querySelector('img[src="https://example.org/kid.png"]')).not.toBeNull());
+  });
+
+  it("lists accounts an app made under that app, after the owner's", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const made = { ...account, id: 8, name: "Alby Go wallet", created_by_app_id: 3, created_by_name: "Alby Go", balance_msat: 0 };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/accounts": () => ({ items: [made, account], total: 2 }),
+      "/api/accounts/summary": () => ({ count: 2, total_balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+    });
+    renderAt("/accounts");
+    const heading = await screen.findByRole("heading", { name: "Created by Alby Go" });
+    const kids = screen.getByText("Kids");
+    // The owner's account comes first, the app's after its heading.
+    expect(kids.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(heading.compareDocumentPosition(screen.getByText("Alby Go wallet")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("lists an account's connections and adds one with the balance fixed to it", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let created = "";
+    const till = { ...account, id: 9, kind: "connection", name: "Till", account_name: "Kids", budget: null };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/accounts": () => ({ items: [account], total: 1 }),
+      "/api/accounts/5": () => ({ ...account, connections: [till, account] }),
+      "/api/accounts/5/statement": () => ({ items: [], total: 0, balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+      "/api/apps": (init) => {
+        created = String(init?.body);
+        return { app: { ...till, id: 10, name: "Phone" }, pairing_uri: "nostr+walletconnect://aa?relay=wss%3A%2F%2Fr.example&secret=ff" };
+      },
+    });
+    renderAt("/accounts/5");
+    expect(await screen.findByText("Till")).toBeTruthy();
+    expect(screen.getByText("Kids (made with the account)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: /Add/ }));
+    expect(await screen.findByText(/use the account Kids/)).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Balance" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Paste an app's link" })).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText(/e.g. Damus/), { target: { value: "Phone" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create connection/ }));
+    await waitFor(() => expect(created).not.toBe(""));
+    expect(JSON.parse(created)).toMatchObject({ name: "Phone", account_id: 5 });
+    expect(await screen.findByRole("link", { name: "Done, back to the account" })).toBeTruthy();
   });
 
   it("shows every Main Lightning address without a count suffix", async () => {
@@ -4236,6 +4326,80 @@ describe("accounts", () => {
     expect(screen.getByText("Lightning address:")).toBeTruthy();
   });
 
+  it("creates an account for a Nostr profile and gives that person the new NIP-05 name", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const person = "ab".repeat(32);
+    let identityProfile: Record<string, string> = { pubkey: person, name: "Kid", picture: "https://nostr.example/kid.png", nip05: "kid@primal.example", lud16: "kid@wallet.example" };
+    let nipBody = "";
+    let linked = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/domains": () => ({ domains: [{ id: 2, name: "example.org", served: true, addresses: [] }] }),
+      "/api/nip05": (init) => {
+        if (init?.method === "POST") nipBody = String(init.body);
+        return { names: [] };
+      },
+      "/api/nostr/identity": () => ({ pubkey: person, npub: nip19.npubEncode(person), profile: identityProfile }),
+      "/api/apps/icon-preview": () => ({ data_url: "data:image/png;base64,AAAA" }),
+      "/api/accounts": () => ({ account: { ...account, id: 5, name: "Kids" }, pairing_uri: "nostr+walletconnect://test", bip353: null }),
+      "/api/accounts/5/nostr": (init) => {
+        linked = String(init?.body);
+        return { ...account, nostr_pubkey: person };
+      },
+    });
+    renderAt("/accounts/new");
+    fireEvent.change(await screen.findByPlaceholderText("e.g. Kids, Phone, Shop"), { target: { value: "Kids" } });
+    fireEvent.change(screen.getByLabelText("Nostr profile"), { target: { value: "kid@primal.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Look up" }));
+    expect(await screen.findByText(/Their profile: kid@primal.example · ⚡ kid@wallet.example/)).toBeTruthy();
+    // Their picture, fetched by the node.
+    await waitFor(() => expect(document.querySelector('img[src^="data:image/png"]')).toBeTruthy());
+    // What their profile already has is not offered again.
+    expect(screen.getByText(/already has a Nostr name \(kid@primal.example\) and a Lightning address \(kid@wallet.example\)/)).toBeTruthy();
+    expect(screen.queryByLabelText("Nostr name (NIP-05) choice")).toBeNull();
+    expect(screen.queryByLabelText("Add Lightning address")).toBeNull();
+    // A profile without them: both offered, optional; a new NIP-05 name is for that person.
+    identityProfile = { pubkey: person, name: "Kid" };
+    fireEvent.click(screen.getByRole("button", { name: "Look up" }));
+    fireEvent.change(await screen.findByLabelText("Nostr name (NIP-05) choice"), { target: { value: "new" } });
+    expect(screen.getByLabelText("Add Lightning address")).toBeTruthy();
+    expect(screen.getAllByText("(optional)").length).toBe(3);
+    expect((screen.getByPlaceholderText("npub1…") as HTMLInputElement).value).toBe(nip19.npubEncode(person));
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    await waitFor(() => expect(JSON.parse(linked)).toEqual({ nostr: person }));
+    await waitFor(() => expect(JSON.parse(nipBody).npub).toBe(nip19.npubEncode(person)));
+  });
+
+  it("shows the names a linked profile uses and offers Allod's instead", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const kid = "ee".repeat(32);
+    const linkedAccount = { ...account, nostr_pubkey: kid, nostr_icon: null };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/accounts": () => ({ items: [linkedAccount], total: 1 }),
+      "/api/accounts/5": () => linkedAccount,
+      "/api/accounts/5/statement": () => ({ items: [], total: 0, balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+      "/api/nip05": () => ({ names: [] }),
+      "/api/domains": () => ({ domains: [{ id: 2, name: "example.org", served: true, addresses: [{ id: 8, domain_id: 2, username: "pay", address: "pay@example.org", target: "5", lnurl_enabled: true, bip353: true }] }] }),
+      "/api/profiles": () => [{ pubkey: kid, name: "Kid", nip05: "Kiddo@primal.example", lud16: "kid@wallet.example" }],
+    });
+    renderAt("/accounts/5");
+    fireEvent.click(await screen.findByRole("button", { name: "Nostr profile Kid" }));
+    const dialog = await screen.findByRole("dialog", { name: "Nostr profile" });
+    const names = within(dialog).getByRole("group", { name: "Names in their profile" });
+    expect(within(names).getByText("Kiddo@primal.example")).toBeTruthy();
+    expect(within(names).getByText("kid@wallet.example")).toBeTruthy();
+    // The account has a Lightning address from Allod: the person is asked to use it.
+    expect(within(names).getByText("pay@example.org")).toBeTruthy();
+    // No NIP-05 name from Allod yet: one is offered, for that person, named as they are elsewhere.
+    fireEvent.click(within(names).getByRole("button", { name: "Use a Nostr name from Allod" }));
+    const add = await screen.findByRole("dialog", { name: "Add a Nostr name (NIP-05)" });
+    expect((within(add).getByPlaceholderText("alice") as HTMLInputElement).value).toBe("kiddo");
+    expect(within(add).getByDisplayValue(nip19.npubEncode(kid))).toBeTruthy();
+  });
+
   it("shows identity pills on account header and can unlink them", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     let nipPatch = "";
@@ -4313,6 +4477,109 @@ describe("accounts", () => {
     fireEvent.click(within(again).getByRole("button", { name: "Use the Nostr profile picture of kid@example.org" }));
     await waitFor(() => expect(JSON.parse(patched)).toEqual({ icon: null }));
     await waitFor(async () => expect((await header()).querySelector("img")?.getAttribute("src")).toBe("https://nostr.example/kid.png"));
+  });
+
+  it("links an account to a Nostr profile and shows the picture the node kept", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const kid = "ee".repeat(32);
+    const kept = `/api/avatars/${"e1".repeat(32)}.png`;
+    let current: typeof account & { nostr_pubkey?: string | null; nostr_icon?: string | null } = { ...account, nostr_pubkey: null, nostr_icon: null };
+    let looked = "";
+    let linked = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/accounts": () => ({ items: [current], total: 1 }),
+      "/api/accounts/5": () => current,
+      "/api/accounts/5/statement": () => ({ items: [], total: 0, balance_msat: 70_000_000 }),
+      "/api/balances": () => balances,
+      "/api/nip05": () => ({ names: [] }),
+      "/api/profiles": () => [{ pubkey: kid, name: "Kid" }],
+      "/api/nostr/identity": () => {
+        looked = "yes";
+        return { pubkey: kid, npub: nip19.npubEncode(kid), profile: { pubkey: kid, name: "Kid", picture: "https://nostr.example/kid.png" } };
+      },
+      "/api/apps/icon-preview": () => ({ data_url: "data:image/png;base64,AAAA" }),
+      "/api/accounts/5/nostr": (init) => {
+        linked = String(init?.body);
+        current = { ...current, nostr_pubkey: kid, nostr_icon: kept };
+        return current;
+      },
+    });
+    renderAt("/accounts/5");
+    fireEvent.click(await screen.findByRole("button", { name: /Nostr profile/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Nostr profile" });
+    expect(within(dialog).getByText(/apps that use the account do not/)).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Nostr profile"), { target: { value: "kid@nostr.example" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Look up" }));
+    await waitFor(() => expect(looked).toBe("yes"));
+    // The preview comes through the node, never from the profile's site.
+    await waitFor(() => expect(within(dialog).getByText("Kid").closest("div")!.parentElement!.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AAAA"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Link" }));
+    await waitFor(() => expect(JSON.parse(linked)).toEqual({ nostr: kid }));
+    // The account shows the picture the node kept; the chip names the profile.
+    const header = (await screen.findByRole("heading", { name: "Kids" })).parentElement!;
+    await waitFor(() => expect(header.querySelector("img")?.getAttribute("src")).toBe(kept));
+    expect(await screen.findByRole("button", { name: "Nostr profile Kid" })).toBeTruthy();
+  });
+
+  it("shows each payment's account and connection pictures in Activity and its details", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const accountPic = `/api/avatars/${"a1".repeat(32)}.png`;
+    const appPic = `/api/avatars/${"b2".repeat(32)}.png`;
+    const base = { direction: "incoming", payment_type: "bolt11", state: "SETTLED", amount_msat: 1_000_000, fee_msat: 0, labels: [], created_at: 1, updated_at: 1, settled_at: 1, self_payment: false, hold: false, jit: false };
+    const inAccount = {
+      ...base,
+      public_id: "a1",
+      app_id: 9,
+      description: "Pocket money",
+      account: { id: 5, name: "Kids", app_pubkey: "cc".repeat(32), icon: accountPic, nostr_icon: null, nostr_pubkey: null },
+      connection: { id: 9, name: "Kid's phone", icon: appPic },
+    };
+    const onMain = { ...base, public_id: "m1", app_id: 3, description: "Coffee", account: null, connection: { id: 3, name: "Damus", icon: null } };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/transactions": () => ({ items: [inAccount, onMain], total: 2 }),
+      "/api/transactions/a1": () => inAccount,
+      "/api/nip05": () => ({ names: [] }),
+    });
+    renderAt("/activity");
+    const row = (await screen.findByText("Pocket money")).closest("button")!;
+    expect(row.querySelector(`img[src="${accountPic}"]`)).toBeTruthy();
+    expect(row.querySelector(`img[src="${appPic}"]`)).toBeTruthy();
+    expect(within(row).getByText("Kids")).toBeTruthy();
+    // Main has no account picture; a connection without an icon shows none either.
+    const main = screen.getByText("Coffee").closest("button")!;
+    expect(main.querySelector("img")).toBeNull();
+    expect(within(main).queryByText("Damus")).toBeNull();
+
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog", { name: "Pocket money" });
+    expect(within(dialog).getByText("Kids")).toBeTruthy();
+    expect(within(dialog).getByText("Kid's phone")).toBeTruthy();
+    expect(dialog.querySelector(`img[src="${accountPic}"]`)).toBeTruthy();
+    expect(dialog.querySelector(`img[src="${appPic}"]`)).toBeTruthy();
+  });
+
+  it("suggests topping up the account of the contact being paid", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const carol = "cc".repeat(32);
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/settings": () => ({ fiat_currency: "none", fiat_sources: [] }),
+      "/api/accounts": () => ({ items: [{ ...account, name: "Carol's", nostr_pubkey: carol }], total: 1 }),
+      "/api/contacts": () => ({ discovering: false, contacts: [
+        { pubkey: carol, name: "Carol", lud16: "carol@pay.example", pay_target: "carol@pay.example", targets: [{ kind: "lightning_address", value: "carol@pay.example", source: "profile" }] },
+      ] }),
+      "/api/payments/decode": () => ({ kind: "lnurl", amount_msat: null, description: "Carol", min_msat: 1000, max_msat: 1000000, comment_allowed: 0, network_ok: true, is_expired: false, self_payment: false }),
+    });
+    renderAt("/send");
+    const input = await screen.findByPlaceholderText(/contact's name/);
+    fireEvent.change(input, { target: { value: "car" } });
+    await screen.findByRole("option", { name: /Carol/ });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const top = await screen.findByRole("link", { name: "Top it up from Main instead" });
+    expect(top.getAttribute("href")).toBe("/accounts/5?move=topup");
   });
 
   it("closes a funded account only after typing its name and signing the sweep", async () => {

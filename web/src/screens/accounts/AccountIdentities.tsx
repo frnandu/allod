@@ -8,6 +8,7 @@ import { Input } from "../../components/ui/input";
 import { DOMAINS_KEY, PUBLIC_NAME_KEY, domains as domainApi, fetcher, nip05, publicName, type Account, type DomainAddress, type DomainEntry, type Domains, type Nip05Name, type PublicName } from "../../lib/api";
 import { suggestIdentityUsername } from "../../lib/identityUsername";
 import { NameDialog } from "../settings/Nip05";
+import { AccountNostrChip } from "./AccountNostr";
 
 type Address =
   | { kind: "own"; address: string; own: DomainAddress; domain: DomainEntry }
@@ -28,6 +29,8 @@ export function AccountIdentities({ account }: { account: Account }) {
   const [managingAddress, setManagingAddress] = useState<Address | null>(null);
   const [editingAddress, setEditingAddress] = useState<Address | null>(null);
   const [removingAddress, setRemovingAddress] = useState<Address | null>(null);
+  // A username to suggest: the one the linked Nostr profile uses elsewhere.
+  const [preferred, setPreferred] = useState<string | undefined>(undefined);
   const target = String(account.id);
   const name = names.data?.names.find((n) => n.account_id === account.id);
   const addresses: Address[] = [
@@ -46,6 +49,13 @@ export function AccountIdentities({ account }: { account: Account }) {
 
   return <>
     <div className="ml-auto flex flex-wrap items-center justify-end gap-2 text-xs">
+      <AccountNostrChip
+        account={account}
+        allodName={name ? `${name.username}@${name.domain}` : null}
+        allodAddresses={addresses.map((a) => a.address)}
+        onGetName={served.length ? (preferred) => { setPreferred(preferred); setEditingName(true); } : undefined}
+        onGetAddress={domains.data?.domains.length ? (preferred) => { setPreferred(preferred); setAddingAddress(true); } : undefined}
+      />
       {name ? <button type="button" className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 font-mono hover:border-accent" onClick={() => setManagingName(true)} aria-label={`Manage NIP-05 ${name.username}@${name.domain}`}><NostrIcon size={30} />{name.username}@{name.domain}</button>
         : account.closed_at == null && <button type="button" className="inline-flex items-center gap-1 rounded-full border border-dashed border-line px-3 py-1 hover:border-accent" onClick={() => setEditingName(true)}><span>+</span><NostrIcon size={30} />Nostr name (NIP-05)</button>}
       {addresses.map((address) => <button key={`${address.kind}-${address.address}`} type="button" className="rounded-full border border-line bg-surface px-3 py-1.5 font-mono hover:border-accent" onClick={() => setManagingAddress(address)} aria-label={`Manage Lightning address ${address.address}`}>⚡ {address.address}</button>)}
@@ -53,13 +63,13 @@ export function AccountIdentities({ account }: { account: Account }) {
     </div>
     {managingName && name && <ManageIdentity title={`${name.username}@${name.domain}`} onClose={() => setManagingName(false)} onEdit={() => { setManagingName(false); setEditingName(true); }} onRemove={() => { setManagingName(false); setRemovingName(true); }} />}
     {managingAddress && <ManageIdentity title={managingAddress.address} onClose={() => setManagingAddress(null)} onEdit={managingAddress.kind === "twelve" || managingAddress.kind === "clank" ? undefined : () => { setEditingAddress(managingAddress); setManagingAddress(null); }} onRemove={() => { setRemovingAddress(managingAddress); setManagingAddress(null); }} />}
-    {editingName && <NameDialog entry={name} names={names.data?.names ?? []} domains={served} accounts={[account]} fixedAccountId={account.id} onClose={() => setEditingName(false)} onDone={() => { refresh(); setEditingName(false); }} />}
+    {editingName && <NameDialog entry={name} names={names.data?.names ?? []} domains={served} accounts={[account]} fixedAccountId={account.id} preferredUsername={preferred} onClose={() => { setEditingName(false); setPreferred(undefined); }} onDone={() => { refresh(); setEditingName(false); }} />}
     {removingName && name && <IdentityRemoval title={`Remove ${name.username}@${name.domain}?`} disassociate="Keep Nostr name (NIP-05), unlink account" remove="Delete Nostr name (NIP-05) entirely" onClose={() => setRemovingName(false)} onAction={async (all) => {
       if (all) await nip05.remove(name.id); else await nip05.setAccount(name.id, null);
       refresh(); setRemovingName(false);
     }} />}
     {editingAddress && <AddressEditor address={editingAddress} domains={domains.data?.domains ?? []} onClose={() => setEditingAddress(null)} onDone={() => { refresh(); setEditingAddress(null); }} />}
-    {addingAddress && <AddAddress account={account} domains={domains.data?.domains ?? []} onClose={() => setAddingAddress(false)} onDone={() => { refresh(); setAddingAddress(false); }} />}
+    {addingAddress && <AddAddress account={account} preferred={preferred} domains={domains.data?.domains ?? []} onClose={() => { setAddingAddress(false); setPreferred(undefined); }} onDone={() => { refresh(); setAddingAddress(false); }} />}
     {removingAddress && <IdentityRemoval title={`Remove ${removingAddress.address}?`}
       disassociate={removingAddress.kind === "own" || removingAddress.kind === "zeus" ? "Keep address, move payments to Main" : undefined}
       remove={removingAddress.kind === "twelve" || removingAddress.kind === "clank" ? "Forget address in Allod" : "Delete address entirely"}
@@ -87,14 +97,14 @@ function ManageIdentity({ title, onClose, onEdit, onRemove }: { title: string; o
   </div></Modal>;
 }
 
-function AddAddress({ account, domains, onClose, onDone }: { account: Account; domains: DomainEntry[]; onClose: () => void; onDone: () => void }) {
+function AddAddress({ account, preferred, domains, onClose, onDone }: { account: Account; preferred?: string; domains: DomainEntry[]; onClose: () => void; onDone: () => void }) {
   const [domainId, setDomainId] = useState(domains[0]?.id ?? 0);
   const [username, setUsername] = useState("");
   const [usernameEdited, setUsernameEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const domain = domains.find((d) => d.id === domainId);
-  const usernameValue = usernameEdited ? username : suggestIdentityUsername(account.name, domain?.addresses.map((a) => a.username) ?? []);
+  const usernameValue = usernameEdited ? username : suggestIdentityUsername(preferred || account.name, domain?.addresses.map((a) => a.username) ?? []);
   return <Modal open onClose={onClose} title="Add Lightning address"><div className="space-y-4">
     {domains.length ? <>
       <Field label="Your domain"><select className="h-10 w-full rounded-lg border border-line bg-surface px-3 text-sm" value={domainId} onChange={(e) => setDomainId(Number(e.target.value))}>{domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>

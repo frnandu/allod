@@ -403,6 +403,7 @@ async fn serve(config: Config) -> Result<()> {
     };
     let _ = state.contacts.set(std::sync::Arc::new(contacts));
     spawn_contacts_prefetch(&state);
+    spawn_account_pictures_refresh(&state);
     spawn_standby_probe(&state);
     spawn_wallet(&config, &state).await?;
 
@@ -614,6 +615,21 @@ fn spawn_standby_probe(state: &AppState) {
                 tracing::warn!(%error, "the Bitcoin node is unreachable; the built-in node is offered in the UI");
             }
             warned = suggested;
+            tokio::time::sleep(EVERY).await;
+        }
+    });
+}
+
+/// Fetches again, once a day, the profile pictures of accounts linked to a Nostr
+/// identity, so a changed profile picture shows. Starts ten minutes after launch.
+fn spawn_account_pictures_refresh(state: &AppState) {
+    const FIRST_RUN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(FIRST_RUN).await;
+        loop {
+            allod_api::refresh_nostr_pictures(&state).await;
             tokio::time::sleep(EVERY).await;
         }
     });

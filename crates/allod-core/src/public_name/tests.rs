@@ -640,8 +640,12 @@ async fn zeus_pay_address_for_main() {
 
     // A receive-only connection on Main.
     let app = apps.get(e.connection_id).await.unwrap();
-    assert!(!app.isolated, "invoices credit Main");
-    assert!(app.own_rows_only(), "ZEUS Pay sees only its own invoices");
+    assert!(!app.in_account(), "invoices credit Main");
+    assert_eq!(
+        app.visibility(),
+        crate::apps::Visibility::Own,
+        "ZEUS Pay sees only its own invoices"
+    );
     let mut scopes = app.scopes.clone();
     scopes.sort();
     assert_eq!(scopes, ["get_info", "lookup_invoice", "make_invoice"]);
@@ -1052,12 +1056,16 @@ async fn an_alby_address_is_linked_only_when_it_asks_this_node() {
     assert_eq!(svc.view()["alby"][0]["connection_id"].as_i64(), Some(conn));
     assert_eq!(svc.view()["alby"][0]["target"], "main");
     let app = apps.get(conn).await.unwrap();
-    assert!(!app.isolated, "invoices credit Main");
+    assert!(!app.in_account(), "invoices credit Main");
     assert_eq!(app.credit_account(), None);
     let mut scopes = app.scopes.clone();
     scopes.sort();
     assert_eq!(scopes, ["get_info", "list_transactions", "lookup_invoice", "make_invoice"]);
-    assert!(app.own_rows_only(), "Alby sees only its own invoices, not Main's history");
+    assert_eq!(
+        app.visibility(),
+        crate::apps::Visibility::Own,
+        "Alby sees only its own invoices, not Main's history"
+    );
     // Asking again for this one replaces the key, keeps the connection.
     let (same, again) = svc.alby_connection(None, Some(conn)).await.unwrap();
     assert_eq!(same, conn);

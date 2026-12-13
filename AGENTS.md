@@ -181,15 +181,38 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   `external`), never touching Main's ledger. The order is followed until Magma reports the
   channel open and linked to it.
   Sizes stop at 15M sats: LDK refuses inbound channels above 2^24 − 1 sats.
-- **Accounts**: isolated sub-wallets (Alby Hub style) on one double-entry ledger, each with its
-  own statement, budget-free top-up/withdraw, and its own NWC connections, NIP-05 names and
-  Lightning addresses. An account's picture is, first found: its own `icon` (uploaded with
+- **Accounts**: separate balances (Alby Hub style sub-wallets) on one double-entry ledger, each
+  with its own statement, budget-free top-up/withdraw, NIP-05 names and Lightning addresses.
+  A wallet (Main or an account) holds the balance; a connection is a key with permissions,
+  budget, expiry and relays, and belongs to exactly one wallet (`apps.account_id`, `NULL` =
+  Main, an account row's is its own id; migration `0035` replaced `apps.isolated`). Several
+  connections can share an account: they see its whole history and each keeps its own budget;
+  revoking one leaves the account alone, closing the account revokes them all. An account
+  made on the Accounts page has its own key as its first connection (so do older ones); one
+  made with a connection (New connection's Balance → New account…, NWC `create_connection`
+  or an NWC-08 request with `isolated`) holds none (`wallet_pubkey IS NULL`). A connection
+  inside an account can only make connections in that account or new accounts, never on
+  Main, and never signs with the node key. The Accounts page groups accounts an app made
+  under that app.
+  An account's picture is, first found: its own `icon` (uploaded with
   `PUT /api/apps/{id}/avatar`, or an https link given to `PATCH /api/apps/{id}` that Allod
   fetches once; kept as `{data_dir}/avatars/<sha256>.<ext>` and served without a session
-  at `/api/avatars/…`), the Nostr profile picture of its NIP-05 name, a pattern from its
-  key. Its own picture
+  at `/api/avatars/…`), the picture of the Nostr profile it is linked to, the Nostr profile
+  picture of its NIP-05 name, a pattern from its key. Its own picture
   never changes that Nostr profile; removing it brings the profile picture back. An
   uploaded file goes when no connection or account shows it anymore.
+  An account can be linked to the Nostr identity of the person it is for
+  (`PUT /api/accounts/{id}/nostr`: an npub, nprofile, hex key or NIP-05 address on any
+  domain, looked up from the node, own domains from their own names; migration `0036`,
+  `apps.nostr_pubkey`). Owner only: apps never see it. The node fetches that profile's
+  picture like an app icon and keeps it (`nostr_icon`, from `nostr_icon_from`), again
+  once a day (`refresh_nostr_pictures`) so a new profile picture shows. The link also
+  names the person in Activity (payments from or to that key), offers a free top-up of
+  the account when Send pays them, and prefills the npub of a NIP-05 name made for the
+  account (New account takes one too). The link dialog shows the NIP-05 name and Lightning
+  address the profile states and offers the account's own from Allod instead (Allod cannot
+  edit the profile: the person puts them in it). `GET /api/nostr/identity?q=` previews what
+  an input names.
 - **Public names**: NIP-05, Lightning addresses and BIP-353 names on domains the owner brings
   (with DNSSEC; DNS managed at deSEC or Njalla, domains bought through Njalla, a gateway
   rented at LNVPS or Sovereign Hybrid Compute when the node has no public address), and

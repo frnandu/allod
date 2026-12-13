@@ -28,6 +28,7 @@ pub struct UriArgs {
     /// Budget in sats (0 = none).
     #[arg(long, default_value_t = 100_000)]
     pub budget_sats: i64,
+    /// Give the connection a new, empty account of its own (named after it).
     #[arg(long)]
     pub isolated: bool,
 }
@@ -38,11 +39,12 @@ pub async fn uri(a: UriArgs) -> Result<()> {
     let keys = Keys::parse(a.owner_secret.as_deref().unwrap_or(DEV_OWNER_SECRET_HEX))?;
     let token = login(&http, base, &keys).await?;
     let scopes: Vec<&str> = a.scopes.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let new_account = a.isolated.then(|| json!({"name": a.name}));
     let resp = http
         .post(format!("{base}/api/apps"))
         .bearer_auth(token)
         .json(&json!({
-            "name": a.name, "scopes": scopes, "isolated": a.isolated,
+            "name": a.name, "scopes": scopes, "new_account": new_account,
             "max_amount_msat": a.budget_sats * 1000, "budget_renewal": "monthly",
         }))
         .send()

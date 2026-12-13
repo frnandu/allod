@@ -3,6 +3,9 @@ import type { Tx } from "../lib/api";
 import { ago } from "../lib/format";
 import { cn } from "../lib/utils";
 import { Amount } from "./Amount";
+import { AppIcon } from "../screens/connections/AppIcon";
+import { useLinkedAccount } from "../lib/account";
+import { AccountAvatar, accountPicture } from "./AccountAvatar";
 import { Avatar, personLabel, useProfile } from "./Person";
 import { Badge } from "./ui/badge";
 
@@ -16,12 +19,33 @@ export function stateTone(state: Tx["state"]) {
   return state === "SETTLED" ? "ok" : state === "FAILED" || state === "CANCELED" || state === "EXPIRED" ? "danger" : "warn";
 }
 
+/** Which account (not Main) and connection a payment belongs to: the account's picture and
+ * name, and the connection's icon, smaller, when it has one. */
+export function TxWallet({ tx }: { tx: Tx }) {
+  const { account, connection } = tx;
+  const appIcon = connection?.icon;
+  if (!account && !appIcon) return null;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1" title={[account?.name, connection?.name].filter(Boolean).join(" · ")}>
+      {account && (
+        <>
+          <AccountAvatar {...accountPicture(account)} size={16} />
+          <span className="max-w-28 truncate">{account.name}</span>
+        </>
+      )}
+      {appIcon && <AppIcon icon={appIcon} className="size-3.5" size={9} />}
+    </span>
+  );
+}
+
 export function TxRow({ tx, onClick }: { tx: Tx; onClick?: () => void }) {
   const incoming = tx.direction === "incoming";
   const Icon = tx.payment_type === "internal" ? ArrowsLeftRight : incoming ? ArrowDownLeft : ArrowUpRight;
   const cp = tx.counterparty;
   const profile = useProfile(cp?.pubkey);
-  const who = personLabel(cp, profile);
+  // The person an account on this node is for: named by the account.
+  const theirAccount = useLinkedAccount(cp?.pubkey);
+  const who = personLabel(cp, profile) ?? theirAccount?.name ?? null;
   const title = who ? `${incoming ? "From" : "To"} ${who}` : txTitle(tx);
   const sub = cp?.comment ?? (who && tx.description ? tx.description : null);
   return (
@@ -55,6 +79,8 @@ export function TxRow({ tx, onClick }: { tx: Tx; onClick?: () => void }) {
           {cp?.source === "zap" ? <span>Zap</span> : tx.payment_type === "bolt12" ? <span>Offer</span> : tx.payment_type === "internal" ? <span>Internal</span> : <Lightning size={12} />}
           <span>{ago(tx.settled_at ?? tx.created_at)}</span>
           {tx.self_payment && tx.payment_type !== "internal" && <span>· internal</span>}
+          {theirAccount && <Badge tone="accent">{theirAccount.name}</Badge>}
+          <TxWallet tx={tx} />
         </span>
       </span>
       <span className="flex flex-col items-end gap-1">

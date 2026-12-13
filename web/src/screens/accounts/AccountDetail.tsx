@@ -1,9 +1,9 @@
-import { ArrowDownLeft, ArrowLeft, ArrowUpRight } from "@phosphor-icons/react";
+import { ArrowDownLeft, ArrowLeft, ArrowUpRight, Plug, Plus } from "@phosphor-icons/react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import useSWR, { mutate } from "swr";
 import { Amount } from "../../components/Amount";
-import { AccountAvatar, useAccountNostr } from "../../components/AccountAvatar";
+import { AccountAvatar, accountPicture, useAccountNostr } from "../../components/AccountAvatar";
 import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -15,9 +15,8 @@ import { PictureDialog } from "../../components/PictureDialog";
 import { ago, dateTime, msatAmount, parseSats, sats, unitLabel } from "../../lib/format";
 import { restoreSigner } from "../../lib/signer";
 import { cn } from "../../lib/utils";
-import { SecretLink, SetupTips } from "./shared";
 import { AccountIdentities } from "./AccountIdentities";
-import { linkLud16 } from "../../lib/pairing";
+import { BudgetBar } from "../connections/BudgetBar";
 
 const PAGE = 25;
 
@@ -33,14 +32,14 @@ function errText(e: unknown): string {
 export function AccountDetail() {
   const { id } = useParams();
   const { data: a, error, mutate: reload } = useSWR<Account>(`/api/accounts/${id}`, fetcher, { refreshInterval: 15000 });
-  const [move, setMove] = useState<"topup" | "withdraw" | null>(null);
+  // `?move=topup` (from Send, paying the person the account is for) opens the top-up.
+  const [params] = useSearchParams();
+  const [move, setMove] = useState<"topup" | "withdraw" | null>(params.get("move") === "topup" ? "topup" : null);
   const [renaming, setRenaming] = useState(false);
   const [picturing, setPicturing] = useState(false);
   const nostr = useAccountNostr(id ? Number(id) : null);
   const nip05 = nostr.name ? `${nostr.name.username}@${nostr.name.domain}` : null;
-  const [regenerating, setRegenerating] = useState(false);
   const [closing, setClosing] = useState(false);
-  const [uri, setUri] = useState<string | null>(null);
 
   if (error) return <p className="text-sm text-muted">{String(error.message)}</p>;
   if (!a) return <p className="text-sm text-muted">Loading…</p>;
@@ -51,7 +50,7 @@ export function AccountDetail() {
       <Link to="/accounts" className="inline-flex items-center gap-1 text-sm text-muted"><ArrowLeft size={14} /> Accounts</Link>
       <section className="v-hero rounded-[var(--radius-card)] border border-line p-6 sm:p-8">
         <div className="flex flex-wrap items-center gap-3">
-          <AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={36} />
+          <AccountAvatar {...accountPicture(a)} size={36} />
           <h1 className="text-2xl font-semibold">{a.name}</h1>
           {closed && <Badge tone="warn">closed {dateTime(a.closed_at)}</Badge>}
           <AccountIdentities account={a} />
@@ -83,35 +82,7 @@ export function AccountDetail() {
 
       {!closed && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Card>
-            <CardHeader>
-              <CardTitle>Connection</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm">
-              {uri ? (
-                <>
-                  <SecretLink value={uri} />
-                  {linkLud16(uri) && (
-                  <p className="text-sm text-muted">Includes the Lightning address {linkLud16(uri)}: the wallet app can show it and receive to it.</p>
-                )}
-                  <SetupTips />
-                </>
-              ) : (
-                <>
-                  <p className="text-muted">
-                    The connection link was shown when the account was created. A new link replaces it: the wallet using the old
-                    one stops working, and the balance stays.
-                  </p>
-                  <Button variant="secondary" onClick={() => setRegenerating(true)}>
-                    Create a new link
-                  </Button>
-                </>
-              )}
-              <p className="text-xs text-muted">
-                Wallet key <span className="font-mono">{a.wallet_pubkey?.slice(0, 12)}…</span>
-              </p>
-            </CardContent>
-          </Card>
+          <AccountConnections account={a} />
           <Card>
             <CardHeader>
               <CardTitle>Manage</CardTitle>
@@ -139,8 +110,14 @@ export function AccountDetail() {
         <PictureDialog
           app={a}
           title="Account picture"
-          preview={<AccountAvatar accountId={a.id} seed={a.app_pubkey} icon={a.icon} size={56} />}
-          fallback={nostr.picture && nip05 ? { label: `The Nostr profile picture of ${nip05}`, note: `Shown in Allod instead of the Nostr profile picture of ${nip05}. That profile does not change.`, restore: `Use the Nostr profile picture of ${nip05}` } : null}
+          preview={<AccountAvatar {...accountPicture(a)} size={56} />}
+          fallback={
+            a.nostr_icon
+              ? { label: "The picture of its linked Nostr profile", note: "Shown in Allod instead of the picture of its linked Nostr profile. That profile does not change.", restore: "Use the picture of its Nostr profile" }
+              : nostr.picture && nip05
+                ? { label: `The Nostr profile picture of ${nip05}`, note: `Shown in Allod instead of the Nostr profile picture of ${nip05}. That profile does not change.`, restore: `Use the Nostr profile picture of ${nip05}` }
+                : null
+          }
           onClose={() => setPicturing(false)}
           onDone={() => {
             void reload();
@@ -148,22 +125,51 @@ export function AccountDetail() {
           }}
         />
       )}
-      {regenerating && (
-        <TypedConfirm
-          title="Replace the connection link?"
-          name={a.name}
-          action="Create a new link"
-          onClose={() => setRegenerating(false)}
-          body="The wallet app using the current link stops working at once. The balance and history stay with the account."
-          run={async () => {
-            const r = await api.post<{ pairing_uri: string }>(`/api/apps/${a.id}/regenerate`, {});
-            setUri(r.pairing_uri);
-            void reload();
-          }}
-        />
-      )}
       {closing && <CloseAccount account={a} onClose={() => setClosing(false)} />}
     </div>
+  );
+}
+
+/** The apps that use the account: each its own key, permissions and budget, all sharing the
+ * account's balance and history. */
+function AccountConnections({ account }: { account: Account }) {
+  const connections = account.connections ?? [];
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between">
+        <CardTitle>Connections</CardTitle>
+        <Link
+          to={`/connections/new?account=${account.id}`}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-sm hover:bg-surface-2"
+        >
+          <Plus size={14} weight="bold" /> Add
+        </Link>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        <p className="text-muted">
+          Apps that use this account. They share its balance and history; each has its own permissions and budget, and revoking
+          one leaves the others and the balance alone.
+        </p>
+        {connections.length ? (
+          <div className="divide-y divide-line rounded-xl border border-line">
+            {connections.map((c) => (
+              <Link key={c.id} to={`/connections/${c.id}`} className="grid gap-2 p-3 hover:bg-surface-2 sm:grid-cols-[1fr_160px]">
+                <span className="flex min-w-0 items-start gap-2">
+                  <Plug size={16} className="mt-0.5 shrink-0 text-accent" />
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{c.id === account.id ? `${c.name} (made with the account)` : c.name}</span>
+                    <span className="block text-xs text-muted">{c.last_used_at ? `Used ${ago(c.last_used_at)}` : "Never used"}</span>
+                  </span>
+                </span>
+                <BudgetBar budget={c.budget} />
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <Empty>No connection uses this account yet. Add one and paste its link into a wallet app.</Empty>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -379,8 +385,8 @@ function CloseAccount({ account, onClose }: { account: Account; onClose: () => v
       onClose={onClose}
       body={
         funded
-          ? `The account still holds ${msatAmount(account.balance_msat)}. They move to Main, and your Nostr signer is asked to confirm. The connection stops working; the history stays.`
-          : "The connection stops working and the account disappears from the list. Its history stays in Activity."
+          ? `The account still holds ${msatAmount(account.balance_msat)}. They move to Main, and your Nostr signer is asked to confirm. All its connections stop working; the history stays.`
+          : "All its connections stop working and the account disappears from the list. Its history stays in Activity."
       }
       run={async () => {
         let signer = null;
