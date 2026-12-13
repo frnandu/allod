@@ -139,8 +139,37 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
+#[cfg(test)]
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The scan objects, `raw(<script hex>)` per check, written straight into the request
+/// body: no string is kept per channel.
+struct Descriptors<'a>(&'a [Check]);
+
+impl Serialize for Descriptors<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|c| RawDescriptor(c.script_pubkey.as_bytes())))
+    }
+}
+
+struct RawDescriptor<'a>(&'a [u8]);
+
+impl Serialize for RawDescriptor<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl std::fmt::Display for RawDescriptor<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("raw(")?;
+        for b in self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        f.write_str(")")
+    }
 }
 
 #[derive(Serialize)]
@@ -284,21 +313,17 @@ impl Bitcoind {
         {
             tracing::info!("aborted a UTXO scan left running from a previous start");
         }
-        let objects: Vec<String> = checks
-            .iter()
-            .map(|c| format!("raw({})", hex_encode(c.script_pubkey.as_bytes())))
-            .collect();
-        let request_bytes: usize = objects.iter().map(|o| o.len() + 3).sum();
+        // `raw(<hex>)` plus quotes and comma per check.
+        let request_bytes: usize = checks.iter().map(|c| c.script_pubkey.len() * 2 + 8).sum();
         tracing::info!(
-            descriptors = objects.len(),
+            descriptors = checks.len(),
             request_kib = request_bytes / 1024,
             "sending scantxoutset to bitcoind: one pass over the whole UTXO set, matching every funding script"
         );
         let result: ScanReply = self
-            .call("scantxoutset", ("start", &objects), Duration::from_secs(4 * 3600))
+            .call("scantxoutset", ("start", Descriptors(checks)), Duration::from_secs(4 * 3600))
             .await?
             .unwrap_or_default();
-        drop(objects);
         if !result.success {
             return Err("scantxoutset did not complete".to_string());
         }
@@ -347,6 +372,15 @@ mod tests {
         assert_eq!(reply.unspents.len(), 1);
         assert_eq!(reply.unspents[0].script_pubkey, "0020bb");
         assert_eq!(btc_to_sats(reply.unspents[0].amount), 5_000_000);
+    }
+
+    #[test]
+    fn scan_objects_are_raw_descriptors() {
+        let script = funding_script(&key(1), &key(2)).unwrap();
+        let checks = vec![Check { scid: 1, script_pubkey: script.clone() }; 2];
+        let json = serde_json::to_string(&("start", Descriptors(&checks))).unwrap();
+        let raw = format!("\"raw({})\"", hex_encode(script.as_bytes()));
+        assert_eq!(json, format!("[\"start\",[{raw},{raw}]]"));
     }
 
     #[test]
