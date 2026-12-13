@@ -29,9 +29,9 @@ clippy:
 # (ERR_PNPM_BAD_PM_VERSION: "Corepack invoked pnpm with this version").
 
 # Unit tests (Rust + web). With cargo-nextest installed the Rust tests run side by side,
-# as in CI (nextest skips doctests, hence `--doc`).
+# as in CI (nextest skips doctests; there are none).
 test: web-install
-    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace && cargo test --workspace --doc; else cargo test --workspace; fi
+    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace; else cargo test --workspace; fi
     cd web && corepack pnpm test
 
 web-install:

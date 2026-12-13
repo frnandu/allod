@@ -35,9 +35,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-nextest }
       # nextest runs every test of every binary side by side (cargo test runs the
-      # binaries one after another); it skips doctests, hence the second step.
+      # binaries one after another). It skips doctests: there are none, and
+      # `cargo test --doc` would rebuild the libraries for nothing (25 s). Add that step
+      # back with the first doctest.
       - run: cargo nextest run --workspace --locked --profile ci
-      - run: cargo test --workspace --locked --doc
 
   deny:
     runs-on: ubuntu-24.04
