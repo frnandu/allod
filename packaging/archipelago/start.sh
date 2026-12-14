@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 077
 
-mkdir -p /data/{allod,ldk,gossip,bitcoin,handoff,control} /data/allod/secrets
+mkdir -p /data/{allod,ldk,gossip,bitcoin,handoff,control,tunnel,caddy,tor,tor-control} /data/allod/secrets
+mkdir -p /data/tunnel/routes
 mkdir -p /tmp/nginx
 chmod 700 /data/allod/secrets
 
@@ -126,7 +127,36 @@ check_signer() {
   esac
 }
 
+# Own domains through a gateway. Restarted on their own: neither may stop the wallet.
+caddy_loop() {
+  while true; do
+    XDG_DATA_HOME=/data/caddy XDG_CONFIG_HOME=/tmp/caddy \
+      caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+    local child=$!
+    trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
+    wait "$child" || true
+    sleep 5
+  done
+}
+
+# Tor: the SOCKS proxy for onion peers and, while Settings > Lightning > Connectivity has
+# Tor on, the node's onion service (the Compose stack's tor-proxy service).
+tor_loop() {
+  while true; do
+    TOR_DATA=/data/tor TOR_SOCKS=127.0.0.1:9050 TOR_CONTROL_DIR=/data/tor-control \
+      TOR_WEB_TARGET=none TOR_LIGHTNING_TARGET=none TOR_NODE_TARGET=127.0.0.1:9735 \
+      /usr/local/bin/tor-entrypoint.sh &
+    local child=$!
+    trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
+    wait "$child" || true
+    sleep 5
+  done
+}
+
 bitcoin_loop & children+=("$!")
+tor_loop & children+=("$!")
+caddy_loop & children+=("$!")
+/usr/local/bin/archy-allod-tunnel & children+=("$!")
 # The allod-gossip image's malloc settings (images/allod.Dockerfile): this image does not
 # inherit its ENV, and they would not suit the other services.
 MALLOC_ARENA_MAX=1 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \

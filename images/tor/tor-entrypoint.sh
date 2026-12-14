@@ -9,6 +9,10 @@
 # stays when the service is turned off, so the address is the same next time. torrc is
 # re-rendered every few seconds (the target's IP can change when ldk-server is
 # recreated), and tor reloads it on SIGHUP.
+#
+# TOR_DATA (default /var/lib/tor) holds tor's state and the onion keys; TOR_SOCKS
+# (default 0.0.0.0:9050) is the SOCKS port. The Archipelago image runs this script inside
+# its one container with both changed (packaging/archipelago/start.sh).
 set -euo pipefail
 log() { echo "[tor-entrypoint] $*" >&2; }
 
@@ -24,25 +28,27 @@ resolve() { # host:port [tries] -> ip:port
 
 CONTROL=${TOR_CONTROL_DIR:-}
 NODE_TARGET=${TOR_NODE_TARGET:-ldk-server:9735}
-NODE_DIR=/var/lib/tor/services/lightning-node
+DATA=${TOR_DATA:-/var/lib/tor}
+NODE_DIR=$DATA/services/lightning-node
 TORRC=/tmp/torrc
 
 # The fixed part, resolved once.
 STATIC=/tmp/torrc.static
 {
-  echo "DataDirectory /var/lib/tor/data"
-  echo "SocksPort 0.0.0.0:9050"
+  echo "DataDirectory $DATA/data"
+  echo "SocksPort ${TOR_SOCKS:-0.0.0.0:9050}"
+  echo "SocksPolicy accept 127.0.0.0/8"
   echo "SocksPolicy accept 10.0.0.0/8"
   echo "SocksPolicy accept 172.16.0.0/12"
   echo "SocksPolicy accept 192.168.0.0/16"
   echo "SocksPolicy reject *"
   echo "Log notice stdout"
   if [ "${TOR_WEB_TARGET:-allod:8029}" != none ]; then
-    echo "HiddenServiceDir /var/lib/tor/services/allod"
+    echo "HiddenServiceDir $DATA/services/allod"
     echo "HiddenServicePort 80 $(resolve "${TOR_WEB_TARGET:-allod:8029}")"
   fi
   if [ "${TOR_LIGHTNING_TARGET:-ldk-server:9735}" != none ]; then
-    echo "HiddenServiceDir /var/lib/tor/services/lightning"
+    echo "HiddenServiceDir $DATA/services/lightning"
     echo "HiddenServicePort ${TOR_LIGHTNING_PORT:-9735} $(resolve "${TOR_LIGHTNING_TARGET:-ldk-server:9735}")"
   fi
 } >"$STATIC"
@@ -77,15 +83,15 @@ publish_onion() {
   fi
 }
 
-mkdir -p /var/lib/tor/data /var/lib/tor/services && chmod 0700 /var/lib/tor/data /var/lib/tor/services
+mkdir -p "$DATA/data" "$DATA/services" && chmod 0700 "$DATA/data" "$DATA/services"
 render >"$TORRC"
 
 if [ "${TOR_WEB_TARGET:-allod:8029}" != none ]; then
   ( for _ in $(seq 1 120); do
-      if [ -s /var/lib/tor/services/allod/hostname ]; then
-        log "web UI onion: http://$(cat /var/lib/tor/services/allod/hostname)"
-        [ -s /var/lib/tor/services/lightning/hostname ] && \
-          log "lightning onion: $(cat /var/lib/tor/services/lightning/hostname):${TOR_LIGHTNING_PORT:-9735}"
+      if [ -s "$DATA/services/allod/hostname" ]; then
+        log "web UI onion: http://$(cat "$DATA/services/allod/hostname")"
+        [ -s "$DATA/services/lightning/hostname" ] && \
+          log "lightning onion: $(cat "$DATA/services/lightning/hostname"):${TOR_LIGHTNING_PORT:-9735}"
         break
       fi
       sleep 2
@@ -96,7 +102,12 @@ fi
 
 tor -f "$TORRC" &
 tor_pid=$!
-trap 'kill -TERM "$tor_pid" 2>/dev/null; wait "$tor_pid"; exit 0' TERM INT
+# However this script ends, its tor goes with it: a tor left behind keeps the SOCKS port,
+# and every later start (the Archipelago image restarts this script) fails on it.
+set -o errtrace
+trap 'log "stopped at line $LINENO: $BASH_COMMAND"' ERR
+trap 'kill -TERM "$tor_pid" 2>/dev/null; wait "$tor_pid" 2>/dev/null' EXIT
+trap 'exit 0' TERM INT
 while sleep 5; do
   kill -0 "$tor_pid" 2>/dev/null || { wait "$tor_pid"; exit $?; }
   render >"$TORRC.new"

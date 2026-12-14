@@ -103,6 +103,7 @@ jobs:
       ldk: ${{ needs.images.outputs.allod-ldk-server }}
       gossip: ${{ needs.images.outputs.allod-gossip }}
       bitcoind: ${{ needs.images.outputs.allod-bitcoind }}
+      tor: ${{ needs.images.outputs.allod-tor }}
 
   # The `nightly` pre-release: same assets as a release, replaced by every run on the default
   # branch, scheduled or manual. A manual run without the arm64 input publishes amd64-only

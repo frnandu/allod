@@ -42,4 +42,26 @@ done
 [ "${checked:-}" = 1 ] || fail "start.sh did not confirm the signer"
 [ "${bitcoin:-}" = 1 ] || fail "bundled bitcoind did not use /data/bitcoin"
 [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || fail "container stopped"
+# The gateway tunnel, with throwaway keys and no reachable gateway: wireproxy accepts the
+# configuration Allod writes, and status.json names the peer the way Allod looks it up.
+peer=$(head -c 32 /dev/urandom | base64)
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:uid=1000,gid=1000 -e TUNNEL_DIR=/tmp/t -e TUNNEL_INTERVAL_SECS=1 \
+  -e KEY="$(head -c 32 /dev/urandom | base64)" -e PEER="$peer" --entrypoint bash "$image" -c '
+    mkdir -p /tmp/t
+    printf "[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/24\n\n[Peer]\nPublicKey = %s\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 10.9.0.1/32\n" \
+      "$KEY" "$PEER" >/tmp/t/wg0.conf
+    archy-allod-tunnel &
+    for _ in $(seq 30); do grep -qF "\"$PEER\"" /tmp/t/status.json 2>/dev/null && exit 0; sleep 1; done
+    exit 1' || fail "gateway tunnel did not report its peer"
+caddy=$(docker exec "$name" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
+  || fail "Caddyfile is invalid: $(tail -n 3 <<<"$caddy")"
+# Tor: asked for the node's onion service the way Allod asks (a file in the control
+# directory), tor publishes its address. Keys are made locally: no Tor network needed.
+docker exec "$name" touch /data/tor-control/lightning
+for _ in $(seq 60); do
+  onion=$(docker exec "$name" cat /data/tor-control/lightning.onion 2>/dev/null) && [ -n "$onion" ] && break
+  sleep 1
+done
+[[ ${onion:-} =~ ^[a-z2-7]{56}\.onion$ ]] || fail "tor did not publish the node's onion address: ${onion:-none}"
 echo "archipelago image ok"

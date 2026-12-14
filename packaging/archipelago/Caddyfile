@@ -1,0 +1,30 @@
+# HTTPS for own domains (SPEC §12.1), reached only through a gateway tunnel: the gateway
+# passes TLS through and Caddy ends it here, with certificates on demand. LNURL and NIP-05
+# reach Allod; the web UI and API stay behind Archipelago's login.
+{
+	admin off
+	http_port 8088
+	https_port 8443
+	auto_https disable_redirects
+	on_demand_tls {
+		ask http://127.0.0.1:18029/api/internal/tls-ask
+	}
+}
+
+https:// {
+	bind 127.0.0.1
+	tls {
+		on_demand
+	}
+	handle /.well-known/allod-reach {
+		respond "ok" 200
+	}
+	@identity path /.well-known/lnurlp/* /lnurlp/* /.well-known/nostr.json
+	handle @identity {
+		encode zstd gzip
+		reverse_proxy 127.0.0.1:18029
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
