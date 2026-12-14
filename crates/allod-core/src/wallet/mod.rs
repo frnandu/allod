@@ -1703,33 +1703,87 @@ impl Wallet {
             return self.settle_internal_hold(&tx, &pre).await;
         }
         let ln_id = tx.ln_payment_id.clone().unwrap_or(hash);
-        let amount = tx.claimable_amount_msat.unwrap_or(tx.amount_msat);
-        self.node.bolt11_claim_for_id(&ln_id, &pre).await?;
-        let t = now();
-        let _g = self.write_lock.lock().await;
-        let mut dbtx = self.begin().await?;
-        if store::transition(&mut dbtx, tx.id, &["ACCEPTED"], "SETTLED", t).await? {
-            sqlx::query("UPDATE transactions SET preimage = $1, amount_msat = $2 WHERE id = $3")
-                .bind(&pre)
-                .bind(amount)
-                .bind(tx.id)
-                .execute(&mut *dbtx)
-                .await?;
-            let code = Self::wallet_code(&mut dbtx, tx.app_id).await?;
-            ledger::post(
-                &mut dbtx,
-                "receive_settle",
-                Some(tx.id),
-                "hold invoice settled",
-                &[(ledger::EXTERNAL, -amount), (&code, amount)],
-                t,
-            )
-            .await?;
+        // ldk-node's `claim_for_id` only checks that the payment is known and that the
+        // preimage matches. It returns Ok when there is nothing left to claim: HTLCs
+        // failed back at the claim deadline (which leaves the node's record pending)
+        // or by a concurrent cancel. So the hold is credited only with what the node
+        // reports as received, never on the strength of the claim call.
+        match self.node.payment(&ln_id).await? {
+            Some(p) if p.status == LnStatus::Succeeded => {
+                self.apply_inbound(&p).await?;
+                return self.settled_hold(tx.id, &pre).await;
+            }
+            Some(p) if p.status == LnStatus::Pending => {}
+            Some(_) => {
+                self.hold_failed_by_node(tx.id).await?;
+                return Err(WalletError::BadRequest(
+                    "the node already failed this hold invoice's payment".into(),
+                ));
+            }
+            None => {
+                return Err(WalletError::PaymentFailed(
+                    "the node has no payment for this hold invoice".into(),
+                ));
+            }
         }
-        let out = store::by_id(&mut dbtx, tx.id).await?.ok_or(WalletError::NotFound)?;
-        dbtx.commit().await?;
+        if let Some(deadline) = tx.settle_deadline {
+            let height = i64::from(self.node.node_info().await?.summary.block_height);
+            if height >= deadline {
+                return Err(WalletError::BadRequest(
+                    "hold invoice is past its settle deadline".into(),
+                ));
+            }
+        }
+        self.node.bolt11_claim_for_id(&ln_id, &pre).await?;
+        let until = tokio::time::Instant::now() + self.cfg.sync_timeout;
+        loop {
+            if let Ok(Some(p)) = self.node.payment(&ln_id).await {
+                match p.status {
+                    LnStatus::Succeeded => {
+                        self.apply_inbound(&p).await?;
+                        break;
+                    }
+                    LnStatus::Failed => {
+                        self.hold_failed_by_node(tx.id).await?;
+                        break;
+                    }
+                    LnStatus::Pending => {}
+                }
+            }
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(self.cfg.poll_interval).await;
+        }
+        self.settled_hold(tx.id, &pre).await
+    }
+
+    /// The result of settling an external hold: SETTLED once the node reported the
+    /// payment received; still ACCEPTED while it has not (its `PaymentReceived` event
+    /// or reconciliation credits it later), any other state when it was canceled.
+    async fn settled_hold(&self, tx_id: i64, preimage: &str) -> Result<Tx, WalletError> {
+        let out = {
+            let _g = self.write_lock.lock().await;
+            let mut c = self.conn().await?;
+            sqlx::query(
+                "UPDATE transactions SET preimage = COALESCE(preimage, $1) \
+                 WHERE id = $2 AND state = 'SETTLED'",
+            )
+            .bind(preimage)
+            .bind(tx_id)
+            .execute(&mut *c)
+            .await?;
+            store::by_id(&mut c, tx_id).await?.ok_or(WalletError::NotFound)?
+        };
         self.notify(&out);
-        Ok(out)
+        match out.state.as_str() {
+            "SETTLED" => Ok(out),
+            "ACCEPTED" => Err(WalletError::PaymentFailed(
+                "the node has not confirmed receiving this payment yet; it is credited once it does"
+                    .into(),
+            )),
+            other => Err(WalletError::BadRequest(format!("hold invoice is {other}"))),
+        }
     }
 
     /// Cancels a hold invoice owned by `app_id`.

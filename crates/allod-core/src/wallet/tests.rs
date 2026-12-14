@@ -992,6 +992,95 @@ async fn hold_invoice_lifecycle_and_ownership() {
     assert_healthy(&t).await;
 }
 
+/// ldk-node's `claim_for_id` returns Ok even when there is nothing to claim. A hold
+/// whose HTLC the node failed back on its own is never credited, here with no settle
+/// deadline known, as after reconciliation recovered the HTLC.
+#[tokio::test]
+async fn hold_settle_credits_only_what_the_node_received() {
+    let t = setup().await;
+    t.wallet.start();
+    let owner = add_account(&t, "hold-gone").await;
+    let preimage = "21".repeat(32);
+    let hash = sha256_hex(&hex::decode(&preimage).unwrap());
+    let tx = t
+        .wallet
+        .create_hold_invoice(
+            InvoiceRequest { app_id: Some(owner), amount_msat: Some(40_000), ..Default::default() },
+            &hash,
+        )
+        .await
+        .unwrap();
+    t.node.hold_htlc(&hash, 40_000, 500);
+    for _ in 0..100 {
+        if t.wallet.transaction(&tx.public_id).await.unwrap().state == "ACCEPTED" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sqlx::query("UPDATE transactions SET settle_deadline = NULL WHERE id = $1")
+        .bind(tx.id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    t.node.release_held_htlc(&hash);
+
+    let error = t.wallet.settle_hold(Some(owner), &preimage).await.unwrap_err();
+    assert!(error.to_string().contains("not confirmed"), "{error}");
+    assert_eq!(t.wallet.transaction(&tx.public_id).await.unwrap().state, "ACCEPTED");
+    assert_eq!(t.wallet.balance(Some(owner)).await.unwrap(), 0);
+    assert_healthy(&t).await;
+}
+
+/// A hold the node already failed (a cancel that won the race, or failed outside
+/// Allod) is never settled, and one past its settle deadline is refused before the
+/// claim.
+#[tokio::test]
+async fn hold_settle_refuses_failed_and_late_htlcs() {
+    let t = setup().await;
+    t.wallet.start();
+    let owner = add_account(&t, "hold-late").await;
+    let mut held = Vec::new();
+    for seed in [0x31_u8, 0x32] {
+        let preimage = format!("{seed:02x}").repeat(32);
+        let hash = sha256_hex(&hex::decode(&preimage).unwrap());
+        let tx = t
+            .wallet
+            .create_hold_invoice(
+                InvoiceRequest {
+                    app_id: Some(owner),
+                    amount_msat: Some(40_000),
+                    ..Default::default()
+                },
+                &hash,
+            )
+            .await
+            .unwrap();
+        t.node.hold_htlc(&hash, 40_000, 500);
+        for _ in 0..100 {
+            if t.wallet.transaction(&tx.public_id).await.unwrap().state == "ACCEPTED" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        held.push((tx, preimage, hash));
+    }
+
+    let (failed, preimage, hash) = &held[0];
+    t.node.fail_inbound(hash, false);
+    let error = t.wallet.settle_hold(Some(owner), preimage).await.unwrap_err();
+    assert!(error.to_string().contains("already failed"), "{error}");
+    assert_eq!(t.wallet.transaction(&failed.public_id).await.unwrap().state, "CANCELED");
+
+    let (late, preimage, _) = &held[1];
+    *t.node.height.lock().unwrap() = 497;
+    let error = t.wallet.settle_hold(Some(owner), preimage).await.unwrap_err();
+    assert!(error.to_string().contains("settle deadline"), "{error}");
+    assert_eq!(t.wallet.transaction(&late.public_id).await.unwrap().state, "ACCEPTED");
+    assert!(t.node.claimed().is_empty(), "nothing is claimed after the deadline");
+    assert_eq!(t.wallet.balance(Some(owner)).await.unwrap(), 0);
+    assert_healthy(&t).await;
+}
+
 #[tokio::test]
 async fn underpaid_hold_invoice_is_failed_back() {
     let t = setup().await;

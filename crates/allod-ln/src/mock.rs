@@ -40,6 +40,8 @@ struct State {
     failed: Vec<String>,
     /// JIT-channel invoices: hash -> max LSP fee limit.
     jit_invoices: Vec<String>,
+    /// Held HTLCs the node failed back on its own without updating its record.
+    released_htlcs: std::collections::HashSet<String>,
 }
 
 /// Blocks one mock balance RPC after taking its snapshot.
@@ -244,6 +246,13 @@ impl MockBackend {
             claimable_amount_msat: amount_msat,
         });
         p
+    }
+
+    /// LDK fails a held HTLC back at its claim deadline. ldk-node leaves its payment
+    /// record pending and emits nothing; a later claim finds nothing to claim yet
+    /// returns Ok, like ldk-node's `claim_for_id`.
+    pub fn release_held_htlc(&self, payment_hash: &str) {
+        self.state.lock().unwrap().released_htlcs.insert(payment_hash.to_string());
     }
 
     /// The node fails a held incoming HTLC on its own (deadline reached, or failed
@@ -651,7 +660,8 @@ impl LightningBackend for MockBackend {
         }
         let mut s = self.state.lock().unwrap();
         s.claimed.push((payment_id.into(), preimage.into()));
-        if let Some(p) = s.payments.get_mut(payment_id) {
+        let released = s.released_htlcs.contains(payment_id);
+        if let Some(p) = s.payments.get_mut(payment_id).filter(|_| !released) {
             p.status = LnStatus::Succeeded;
         }
         Ok(())
