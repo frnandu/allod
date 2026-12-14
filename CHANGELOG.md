@@ -7,6 +7,18 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.7.2
+
+- A settled hold invoice is credited only with what the node actually received, never on the
+  settle call alone
+- One outgoing payment per BOLT11 payment hash: a second invoice for the same hash is refused
+  while the first is pending or paid, so its reserve cannot be released early
+- Node → Channels: a switch sizes each channel's bar by its capacity
+- Tor no longer stays running after its service script exits, which could keep the onion
+  service from coming back
+- Archipelago: gateway tunnel and HTTPS for your own domains
+- Archipelago: Tor for Lightning connectivity (onion service and onion peers)
+
 ## 0.7.1
 
 - umbrelOS: after the owner replaces Umbrel's Bitcoin app with the other one on the same
