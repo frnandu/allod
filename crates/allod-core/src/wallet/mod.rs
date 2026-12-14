@@ -1703,33 +1703,87 @@ impl Wallet {
             return self.settle_internal_hold(&tx, &pre).await;
         }
         let ln_id = tx.ln_payment_id.clone().unwrap_or(hash);
-        let amount = tx.claimable_amount_msat.unwrap_or(tx.amount_msat);
-        self.node.bolt11_claim_for_id(&ln_id, &pre).await?;
-        let t = now();
-        let _g = self.write_lock.lock().await;
-        let mut dbtx = self.begin().await?;
-        if store::transition(&mut dbtx, tx.id, &["ACCEPTED"], "SETTLED", t).await? {
-            sqlx::query("UPDATE transactions SET preimage = $1, amount_msat = $2 WHERE id = $3")
-                .bind(&pre)
-                .bind(amount)
-                .bind(tx.id)
-                .execute(&mut *dbtx)
-                .await?;
-            let code = Self::wallet_code(&mut dbtx, tx.app_id).await?;
-            ledger::post(
-                &mut dbtx,
-                "receive_settle",
-                Some(tx.id),
-                "hold invoice settled",
-                &[(ledger::EXTERNAL, -amount), (&code, amount)],
-                t,
-            )
-            .await?;
+        // ldk-node's `claim_for_id` only checks that the payment is known and that the
+        // preimage matches. It returns Ok when there is nothing left to claim: HTLCs
+        // failed back at the claim deadline (which leaves the node's record pending)
+        // or by a concurrent cancel. So the hold is credited only with what the node
+        // reports as received, never on the strength of the claim call.
+        match self.node.payment(&ln_id).await? {
+            Some(p) if p.status == LnStatus::Succeeded => {
+                self.apply_inbound(&p).await?;
+                return self.settled_hold(tx.id, &pre).await;
+            }
+            Some(p) if p.status == LnStatus::Pending => {}
+            Some(_) => {
+                self.hold_failed_by_node(tx.id).await?;
+                return Err(WalletError::BadRequest(
+                    "the node already failed this hold invoice's payment".into(),
+                ));
+            }
+            None => {
+                return Err(WalletError::PaymentFailed(
+                    "the node has no payment for this hold invoice".into(),
+                ));
+            }
         }
-        let out = store::by_id(&mut dbtx, tx.id).await?.ok_or(WalletError::NotFound)?;
-        dbtx.commit().await?;
+        if let Some(deadline) = tx.settle_deadline {
+            let height = i64::from(self.node.node_info().await?.summary.block_height);
+            if height >= deadline {
+                return Err(WalletError::BadRequest(
+                    "hold invoice is past its settle deadline".into(),
+                ));
+            }
+        }
+        self.node.bolt11_claim_for_id(&ln_id, &pre).await?;
+        let until = tokio::time::Instant::now() + self.cfg.sync_timeout;
+        loop {
+            if let Ok(Some(p)) = self.node.payment(&ln_id).await {
+                match p.status {
+                    LnStatus::Succeeded => {
+                        self.apply_inbound(&p).await?;
+                        break;
+                    }
+                    LnStatus::Failed => {
+                        self.hold_failed_by_node(tx.id).await?;
+                        break;
+                    }
+                    LnStatus::Pending => {}
+                }
+            }
+            if tokio::time::Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(self.cfg.poll_interval).await;
+        }
+        self.settled_hold(tx.id, &pre).await
+    }
+
+    /// The result of settling an external hold: SETTLED once the node reported the
+    /// payment received; still ACCEPTED while it has not (its `PaymentReceived` event
+    /// or reconciliation credits it later), any other state when it was canceled.
+    async fn settled_hold(&self, tx_id: i64, preimage: &str) -> Result<Tx, WalletError> {
+        let out = {
+            let _g = self.write_lock.lock().await;
+            let mut c = self.conn().await?;
+            sqlx::query(
+                "UPDATE transactions SET preimage = COALESCE(preimage, $1) \
+                 WHERE id = $2 AND state = 'SETTLED'",
+            )
+            .bind(preimage)
+            .bind(tx_id)
+            .execute(&mut *c)
+            .await?;
+            store::by_id(&mut c, tx_id).await?.ok_or(WalletError::NotFound)?
+        };
         self.notify(&out);
-        Ok(out)
+        match out.state.as_str() {
+            "SETTLED" => Ok(out),
+            "ACCEPTED" => Err(WalletError::PaymentFailed(
+                "the node has not confirmed receiving this payment yet; it is credited once it does"
+                    .into(),
+            )),
+            other => Err(WalletError::BadRequest(format!("hold invoice is {other}"))),
+        }
     }
 
     /// Cancels a hold invoice owned by `app_id`.
@@ -1922,24 +1976,28 @@ impl Wallet {
             }
         }
 
-        // A BOLT11 retry reuses its payment hash. Snapshot the backend record from
-        // the previous attempt so stale FAILED records/events cannot release this
-        // attempt's reserve (SPEC §7.2).
+        // A BOLT11 retry reuses its payment hash, and so may a different invoice: the
+        // backend keys payments by hash and keeps one record per hash, which the next
+        // send overwrites. Attempts are therefore counted per hash, whatever the
+        // invoice, and the backend record of the previous one is snapshotted so its
+        // stale FAILED record/event cannot release this attempt's reserve (SPEC §7.2).
         let previous = {
             let mut c = self.conn().await?;
             sqlx::query_as::<_, Tx>(&format!(
                 "SELECT {} FROM transactions WHERE direction = 'outgoing' AND payment_type = 'bolt11' \
-                 AND payment_request = $1 ORDER BY id DESC LIMIT 1",
+                 AND self_payment = FALSE AND payment_hash = $1 ORDER BY attempt_number DESC, id DESC LIMIT 1",
                 store::TX_COLUMNS
             ))
-            .bind(inv)
+            .bind(&d.payment_hash)
             .fetch_optional(&mut *c)
             .await?
         };
         let (attempt_number, attempt_baseline_updated_at) = match previous.as_ref() {
             Some(old) if old.state == "FAILED" => match self.node.payment(&d.payment_hash).await? {
                 Some(p) if p.status == LnStatus::Succeeded => {
-                    self.apply_outgoing_success(&p, None, Some(old.id)).await?;
+                    // The hash was paid, possibly through another invoice: book it on
+                    // the row whose secret it carries.
+                    self.apply_outgoing_success(&p, None, None).await?;
                     return Err(WalletError::AlreadyPaid);
                 }
                 Some(p) if p.status == LnStatus::Pending => return Err(WalletError::InProgress),
@@ -2218,11 +2276,17 @@ impl Wallet {
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
         if let Some(inv) = invoice {
+            // One outgoing BOLT11 payment per payment hash at a time, whatever the
+            // invoice: two invoices can share a hash, the backend keeps one record per
+            // hash, and a failure event of the earlier payment would otherwise be
+            // taken for the later one, releasing a reserve still in flight.
             let live: Option<String> = sqlx::query(
                 "SELECT state FROM transactions WHERE direction = 'outgoing' AND payment_type = 'bolt11' \
-                 AND payment_request = $1 AND state IN ('PENDING', 'SETTLED') LIMIT 1",
+                 AND (payment_request = $1 OR payment_hash = $2) AND state IN ('PENDING', 'SETTLED') \
+                 ORDER BY CASE WHEN state = 'SETTLED' THEN 0 ELSE 1 END LIMIT 1",
             )
             .bind(inv)
+            .bind(new.payment_hash.as_deref())
             .fetch_optional(&mut *dbtx)
             .await?
             .map(|r| r.get(0));
@@ -2954,6 +3018,21 @@ impl Wallet {
                 if payment.direction == allod_ln::types::Direction::Outbound =>
             {
                 self.apply_outgoing_success(&payment, bolt12_invoice, None).await
+            }
+            LnEvent::PaymentFailed { payment, .. }
+                if payment.direction == allod_ln::types::Direction::Outbound
+                    && payment.status != LnStatus::Failed =>
+            {
+                // ldk-server attaches the payment record as it is when it publishes the
+                // event, not when the payment failed. A record that no longer says
+                // FAILED belongs to a newer send with the same hash (or a success), so
+                // this failure is stale and must not touch the in-flight attempt.
+                tracing::warn!(
+                    payment_id = %payment.id,
+                    status = ?payment.status,
+                    "ignored outgoing failure event whose payment record is no longer failed"
+                );
+                Ok(())
             }
             LnEvent::PaymentFailed { payment, reason }
                 if payment.direction == allod_ln::types::Direction::Outbound =>
