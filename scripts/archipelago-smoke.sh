@@ -54,6 +54,6 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
     archy-allod-tunnel &
     for _ in $(seq 30); do grep -qF "\"$PEER\"" /tmp/t/status.json 2>/dev/null && exit 0; sleep 1; done
     exit 1' || fail "gateway tunnel did not report its peer"
-docker exec "$name" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 \
-  || fail "Caddyfile is invalid"
+caddy=$(docker exec "$name" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
+  || fail "Caddyfile is invalid: $(tail -n 3 <<<"$caddy")"
 echo "archipelago image ok"

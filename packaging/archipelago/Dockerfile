@@ -13,6 +13,9 @@ FROM ${LDK_IMAGE} AS ldk
 FROM ${GOSSIP_IMAGE} AS gossip
 FROM ${BITCOIN_IMAGE} AS bitcoin
 FROM ${CADDY_IMAGE} AS caddy
+# The image's caddy carries cap_net_bind_service as a file capability, which a container
+# without capabilities and with no-new-privileges cannot exec. A plain copy has none.
+RUN cp /usr/bin/caddy /usr/local/bin/caddy-plain
 
 FROM ${DEBIAN_IMAGE}
 RUN apt-get update \
@@ -32,7 +35,7 @@ COPY --from=ldk /usr/local/share/allod/ldk-versions.json /usr/local/share/allod/
 COPY --from=gossip /usr/local/bin/allod-gossip /usr/local/bin/allod-gossip
 COPY --from=bitcoin /usr/local/bin/bitcoind /usr/local/bin/bitcoin-cli /usr/local/bin/
 COPY --from=bitcoin /usr/local/bin/bitcoind-entrypoint.sh /usr/local/bin/assumeutxo.sh /usr/local/bin/sync-tuning.sh /usr/local/bin/prune-size.sh /usr/local/bin/sync-status.sh /usr/local/bin/
-COPY --from=caddy /usr/bin/caddy /usr/local/bin/caddy
+COPY --from=caddy /usr/local/bin/caddy-plain /usr/local/bin/caddy
 # Userspace WireGuard for the gateway tunnel (tunnel.sh): needs no capability.
 ARG TARGETARCH
 ARG WIREPROXY_VERSION=1.1.3
