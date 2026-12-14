@@ -102,7 +102,12 @@ fi
 
 tor -f "$TORRC" &
 tor_pid=$!
-trap 'kill -TERM "$tor_pid" 2>/dev/null; wait "$tor_pid"; exit 0' TERM INT
+# However this script ends, its tor goes with it: a tor left behind keeps the SOCKS port,
+# and every later start (the Archipelago image restarts this script) fails on it.
+set -o errtrace
+trap 'log "stopped at line $LINENO: $BASH_COMMAND"' ERR
+trap 'kill -TERM "$tor_pid" 2>/dev/null; wait "$tor_pid" 2>/dev/null' EXIT
+trap 'exit 0' TERM INT
 while sleep 5; do
   kill -0 "$tor_pid" 2>/dev/null || { wait "$tor_pid"; exit $?; }
   render >"$TORRC.new"
