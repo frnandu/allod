@@ -3282,3 +3282,100 @@ async fn channel_fundings_keep_the_opening_and_each_splice() {
         Some("out")
     );
 }
+
+/// Two invoices can share a payment hash, and the backend keeps one record per hash. A
+/// second invoice for a hash still in flight is refused, so a failure of the first
+/// payment can never be taken for the second.
+#[tokio::test]
+async fn bolt11_other_invoice_for_in_flight_hash_is_refused() {
+    let t = setup().await;
+    let acct = add_account(&t, "same-hash-pending").await;
+    t.wallet.transfer(None, Some(acct), 100_000, "fund".into()).await.unwrap();
+    let hash = sha256_hex(&[196; 32]);
+    let pay = |invoice: String| PayRequest {
+        app_id: Some(acct),
+        payment: invoice,
+        max_fee_msat: Some(0),
+        ..Default::default()
+    };
+
+    *t.node.send.lock().unwrap() = SendBehaviour::Hang;
+    let first = t.wallet.pay(pay(MockBackend::make_invoice(Some(10_000), &hash))).await.unwrap();
+    assert_eq!(first.state, "PENDING");
+    // The node fails it; the wallet has not heard yet.
+    t.node.complete(&hash, false, 0);
+
+    let error =
+        t.wallet.pay(pay(MockBackend::make_invoice(Some(90_000), &hash))).await.unwrap_err();
+    assert!(matches!(error, WalletError::InProgress), "{error}");
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM transactions WHERE direction = 'outgoing' AND payment_hash = $1",
+    )
+    .bind(&hash)
+    .fetch_one(&t.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 1);
+    assert_eq!(t.wallet.balance(Some(acct)).await.unwrap(), 90_000);
+    assert_healthy(&t).await;
+}
+
+/// ldk-server attaches the payment record as it is when it publishes an event. When a
+/// new invoice with the hash of a failed payment is sent before the failure is
+/// published, the event carries the new send's record. Neither that event nor one with
+/// the old record may release the payment in flight.
+#[tokio::test]
+async fn stale_failure_of_same_hash_other_invoice_keeps_in_flight_reserve() {
+    let t = setup().await;
+    *t.node.outgoing_timestamp.lock().unwrap() = Some(197);
+    let acct = add_account(&t, "same-hash-failed").await;
+    t.wallet.transfer(None, Some(acct), 100_000, "fund".into()).await.unwrap();
+    let hash = sha256_hex(&[197; 32]);
+    let pay = |invoice: String| PayRequest {
+        app_id: Some(acct),
+        payment: invoice,
+        max_fee_msat: Some(0),
+        ..Default::default()
+    };
+
+    *t.node.send.lock().unwrap() = SendBehaviour::Fail;
+    let first = t.wallet.pay(pay(MockBackend::make_invoice(Some(10_000), &hash))).await.unwrap();
+    assert_eq!(first.state, "FAILED");
+    let old_record = t.node.payment(&hash).await.unwrap().unwrap();
+
+    *t.node.send.lock().unwrap() = SendBehaviour::Hang;
+    let second = t.wallet.pay(pay(MockBackend::make_invoice(Some(90_000), &hash))).await.unwrap();
+    assert_eq!(second.state, "PENDING");
+    assert_eq!(second.attempt_number, 2, "attempts are counted per hash");
+    assert_eq!(t.wallet.balance(Some(acct)).await.unwrap(), 10_000);
+
+    t.wallet.start();
+    // Published after the second send: the record is the second payment's, still pending.
+    let overwritten = t.node.payment(&hash).await.unwrap().unwrap();
+    assert_eq!(overwritten.status, LnStatus::Pending);
+    t.node.emit(LnEvent::PaymentFailed {
+        payment: overwritten,
+        reason: Some("failure of the first payment".into()),
+    });
+    // Published before it, delivered late: the first payment's record.
+    t.node.emit(LnEvent::PaymentFailed {
+        payment: old_record,
+        reason: Some("failure of the first payment".into()),
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(t.wallet.transaction(&second.public_id).await.unwrap().state, "PENDING");
+    assert_eq!(t.wallet.balance(Some(acct)).await.unwrap(), 10_000);
+
+    *t.node.lightning_sat.lock().unwrap() = 999_910;
+    t.node.complete(&hash, true, 0);
+    for _ in 0..100 {
+        if t.wallet.transaction(&second.public_id).await.unwrap().state == "SETTLED" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(t.wallet.transaction(&second.public_id).await.unwrap().state, "SETTLED");
+    assert_eq!(t.wallet.transaction(&first.public_id).await.unwrap().state, "FAILED");
+    assert_eq!(t.wallet.balance(Some(acct)).await.unwrap(), 10_000);
+    assert_healthy(&t).await;
+}

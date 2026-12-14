@@ -1922,24 +1922,28 @@ impl Wallet {
             }
         }
 
-        // A BOLT11 retry reuses its payment hash. Snapshot the backend record from
-        // the previous attempt so stale FAILED records/events cannot release this
-        // attempt's reserve (SPEC §7.2).
+        // A BOLT11 retry reuses its payment hash, and so may a different invoice: the
+        // backend keys payments by hash and keeps one record per hash, which the next
+        // send overwrites. Attempts are therefore counted per hash, whatever the
+        // invoice, and the backend record of the previous one is snapshotted so its
+        // stale FAILED record/event cannot release this attempt's reserve (SPEC §7.2).
         let previous = {
             let mut c = self.conn().await?;
             sqlx::query_as::<_, Tx>(&format!(
                 "SELECT {} FROM transactions WHERE direction = 'outgoing' AND payment_type = 'bolt11' \
-                 AND payment_request = $1 ORDER BY id DESC LIMIT 1",
+                 AND self_payment = FALSE AND payment_hash = $1 ORDER BY attempt_number DESC, id DESC LIMIT 1",
                 store::TX_COLUMNS
             ))
-            .bind(inv)
+            .bind(&d.payment_hash)
             .fetch_optional(&mut *c)
             .await?
         };
         let (attempt_number, attempt_baseline_updated_at) = match previous.as_ref() {
             Some(old) if old.state == "FAILED" => match self.node.payment(&d.payment_hash).await? {
                 Some(p) if p.status == LnStatus::Succeeded => {
-                    self.apply_outgoing_success(&p, None, Some(old.id)).await?;
+                    // The hash was paid, possibly through another invoice: book it on
+                    // the row whose secret it carries.
+                    self.apply_outgoing_success(&p, None, None).await?;
                     return Err(WalletError::AlreadyPaid);
                 }
                 Some(p) if p.status == LnStatus::Pending => return Err(WalletError::InProgress),
@@ -2218,11 +2222,17 @@ impl Wallet {
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
         if let Some(inv) = invoice {
+            // One outgoing BOLT11 payment per payment hash at a time, whatever the
+            // invoice: two invoices can share a hash, the backend keeps one record per
+            // hash, and a failure event of the earlier payment would otherwise be
+            // taken for the later one, releasing a reserve still in flight.
             let live: Option<String> = sqlx::query(
                 "SELECT state FROM transactions WHERE direction = 'outgoing' AND payment_type = 'bolt11' \
-                 AND payment_request = $1 AND state IN ('PENDING', 'SETTLED') LIMIT 1",
+                 AND (payment_request = $1 OR payment_hash = $2) AND state IN ('PENDING', 'SETTLED') \
+                 ORDER BY CASE WHEN state = 'SETTLED' THEN 0 ELSE 1 END LIMIT 1",
             )
             .bind(inv)
+            .bind(new.payment_hash.as_deref())
             .fetch_optional(&mut *dbtx)
             .await?
             .map(|r| r.get(0));
@@ -2954,6 +2964,21 @@ impl Wallet {
                 if payment.direction == allod_ln::types::Direction::Outbound =>
             {
                 self.apply_outgoing_success(&payment, bolt12_invoice, None).await
+            }
+            LnEvent::PaymentFailed { payment, .. }
+                if payment.direction == allod_ln::types::Direction::Outbound
+                    && payment.status != LnStatus::Failed =>
+            {
+                // ldk-server attaches the payment record as it is when it publishes the
+                // event, not when the payment failed. A record that no longer says
+                // FAILED belongs to a newer send with the same hash (or a success), so
+                // this failure is stale and must not touch the in-flight attempt.
+                tracing::warn!(
+                    payment_id = %payment.id,
+                    status = ?payment.status,
+                    "ignored outgoing failure event whose payment record is no longer failed"
+                );
+                Ok(())
             }
             LnEvent::PaymentFailed { payment, reason }
                 if payment.direction == allod_ln::types::Direction::Outbound =>

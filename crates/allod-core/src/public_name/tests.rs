@@ -90,8 +90,11 @@ async fn clank_register(
             m.clank_challenges += 1;
             m.clank_challenges
         };
-        let invoice =
-            allod_ln::mock::MockBackend::make_invoice(Some(999_000), &format!("{challenge:064x}"));
+        // Its own hash space: twelve.cash's mock checkout invoices count from 1 too.
+        let invoice = allod_ln::mock::MockBackend::make_invoice(
+            Some(999_000),
+            &format!("c1a{challenge:061x}"),
+        );
         return (
             StatusCode::PAYMENT_REQUIRED,
             Json(json!({"error": {"code": "payment_required"}, "macaroon": format!("mac-{user}"),
