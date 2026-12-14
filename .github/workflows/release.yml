@@ -95,6 +95,7 @@ jobs:
       ldk: ${{ needs.images.outputs.allod-ldk-server }}
       gossip: ${{ needs.images.outputs.allod-gossip }}
       bitcoind: ${{ needs.images.outputs.allod-bitcoind }}
+      tor: ${{ needs.images.outputs.allod-tor }}
 
   bundle:
     needs: [meta, images, archipelago]

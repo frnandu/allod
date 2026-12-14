@@ -7,11 +7,13 @@ ARG ALLOD_IMAGE
 ARG LDK_IMAGE
 ARG GOSSIP_IMAGE
 ARG BITCOIN_IMAGE
+ARG TOR_IMAGE
 ARG CADDY_IMAGE=caddy:2.11.7-alpine
 FROM ${ALLOD_IMAGE} AS allod
 FROM ${LDK_IMAGE} AS ldk
 FROM ${GOSSIP_IMAGE} AS gossip
 FROM ${BITCOIN_IMAGE} AS bitcoin
+FROM ${TOR_IMAGE} AS tor
 FROM ${CADDY_IMAGE} AS caddy
 # The image's caddy carries cap_net_bind_service as a file capability, which a container
 # without capabilities and with no-new-privileges cannot exec. A plain copy has none.
@@ -19,7 +21,7 @@ RUN cp /usr/bin/caddy /usr/local/bin/caddy-plain
 
 FROM ${DEBIAN_IMAGE}
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash ca-certificates curl jq nginx openssl tini \
+ && apt-get install -y --no-install-recommends bash ca-certificates curl jq nginx openssl tini tor \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 1000 allod \
  && useradd -u 1000 -g 1000 -M -d /data -s /usr/sbin/nologin allod \
@@ -48,6 +50,7 @@ RUN case "${TARGETARCH:-amd64}" in \
  && echo "$sum  /tmp/wireproxy.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/wireproxy.tar.gz -C /usr/local/bin wireproxy \
  && rm /tmp/wireproxy.tar.gz
+COPY --from=tor /usr/local/bin/tor-entrypoint.sh /usr/local/bin/tor-entrypoint.sh
 COPY start.sh /usr/local/bin/archy-allod-start
 COPY tunnel.sh /usr/local/bin/archy-allod-tunnel
 COPY Caddyfile /etc/caddy/Caddyfile
@@ -64,6 +67,8 @@ ENV ALLOD_PLATFORM=archipelago ALLOD_MODE=managed ALLOD_NETWORK=bitcoin \
     ALLOD_GOSSIP_SIDECAR_URL=http://127.0.0.1:8090/status \
     ALLOD_LIGHTNING_HOST_PORT=9738 \
     ALLOD_TUNNEL_DIR=/data/tunnel TUNNEL_DIR=/data/tunnel \
+    ALLOD_TOR_DIR=/data/tor-control ALLOD_TOR_PROXY=127.0.0.1:9050 \
+    LDK_TOR_PROXY=127.0.0.1:9050 ALLOD_GOSSIP_TOR_PROXY=127.0.0.1:9050 \
     LDK_NETWORK=bitcoin LDK_LISTEN=0.0.0.0:9735 \
     LDK_GRPC_ADDRESS=127.0.0.1:3536 LDK_TLS_HOSTS=localhost,127.0.0.1 \
     LDK_RGS_URL=http://127.0.0.1:8090/snapshot LDK_SEED_HANDOFF=true \

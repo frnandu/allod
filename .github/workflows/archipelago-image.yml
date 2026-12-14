@@ -16,6 +16,7 @@ on:
       ldk: { description: allod-ldk-server image by digest, type: string, required: true }
       gossip: { description: allod-gossip image by digest, type: string, required: true }
       bitcoind: { description: allod-bitcoind image by digest, type: string, required: true }
+      tor: { description: allod-tor image by digest, type: string, required: true }
     secrets:
       DOCKERHUB_TOKEN: { required: true }
 
@@ -58,6 +59,7 @@ jobs:
             LDK_IMAGE=${{ inputs.ldk }}
             GOSSIP_IMAGE=${{ inputs.gossip }}
             BITCOIN_IMAGE=${{ inputs.bitcoind }}
+            TOR_IMAGE=${{ inputs.tor }}
             ALLOD_BUILD_VERSION=${{ steps.meta.outputs.version }}
       - name: Smoke test
         run: scripts/archipelago-smoke.sh localhost/archy-allod:smoke
@@ -76,6 +78,7 @@ jobs:
             LDK_IMAGE=${{ inputs.ldk }}
             GOSSIP_IMAGE=${{ inputs.gossip }}
             BITCOIN_IMAGE=${{ inputs.bitcoind }}
+            TOR_IMAGE=${{ inputs.tor }}
             ALLOD_BUILD_VERSION=${{ steps.meta.outputs.version }}
       - uses: sigstore/cosign-installer@v3
       - run: cosign sign --yes "$IMAGE@${{ steps.build.outputs.digest }}"

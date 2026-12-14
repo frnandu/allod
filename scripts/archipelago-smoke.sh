@@ -56,4 +56,12 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
     exit 1' || fail "gateway tunnel did not report its peer"
 caddy=$(docker exec "$name" caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) \
   || fail "Caddyfile is invalid: $(tail -n 3 <<<"$caddy")"
+# Tor: asked for the node's onion service the way Allod asks (a file in the control
+# directory), tor publishes its address. Keys are made locally: no Tor network needed.
+docker exec "$name" touch /data/tor-control/lightning
+for _ in $(seq 60); do
+  onion=$(docker exec "$name" cat /data/tor-control/lightning.onion 2>/dev/null) && [ -n "$onion" ] && break
+  sleep 1
+done
+[[ ${onion:-} =~ ^[a-z2-7]{56}\.onion$ ]] || fail "tor did not publish the node's onion address: ${onion:-none}"
 echo "archipelago image ok"

@@ -14,6 +14,7 @@ for target in allod gossip; do
     -t "localhost/allod-src-$target:dev" .
 done
 docker build -f images/bitcoind.Dockerfile -t localhost/allod-src-bitcoind:dev .
+docker build -f images/tor.Dockerfile -t localhost/allod-src-tor:dev .
 docker build -f images/ldk-server.Dockerfile --build-arg "LDK_BINARIES=docker.io/allodme/allod-ldk-server:ldk-$rev" \
   -t localhost/allod-src-ldk:dev .
 docker build \
@@ -21,6 +22,7 @@ docker build \
   --build-arg LDK_IMAGE=localhost/allod-src-ldk:dev \
   --build-arg GOSSIP_IMAGE=localhost/allod-src-gossip:dev \
   --build-arg BITCOIN_IMAGE=localhost/allod-src-bitcoind:dev \
+  --build-arg TOR_IMAGE=localhost/allod-src-tor:dev \
   --build-arg "ALLOD_BUILD_VERSION=$version" \
   -t "$tag" packaging/archipelago
 echo "built $tag"
