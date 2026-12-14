@@ -9,6 +9,7 @@ one build. Nothing in Archipelago's own source has to change.
 | `manifest.yml` | App definition; version and image are filled in per release |
 | `Dockerfile`, `start.sh` | The image and its process supervisor |
 | `nginx.conf`, `signer-rewrite.conf` | Serves the UI and Archipelago's NIP-07 provider |
+| `tunnel.sh`, `Caddyfile` | Gateway tunnel (userspace WireGuard) and HTTPS for own domains |
 | `sideload.sh` | Stages a locally built image on a test node |
 
 ## Wallet data
@@ -67,8 +68,9 @@ to have it picked.
 - 8199: the UI, `auth: gated`: Archipelago's login comes first, then Allod's own sign-in. The
   gate passes Allod's `Authorization` header on. It removes `X-Frame-Options` and
   `frame-ancestors`, so do not turn the gate off for a wallet. REST API clients need an
-  Archipelago app token; NWC is not affected. The image has no tunnel or Tor service, so
-  Lightning addresses on an own domain are not served from here.
+  Archipelago app token; NWC is not affected. The image has no Tor service.
+  Lightning addresses on an own domain are served through a gateway only: `tunnel.sh`
+  connects out to it and Caddy ends TLS in the container, so no extra port is published.
 - 9738: Lightning.
 
 ## Test on a node

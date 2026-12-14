@@ -7,10 +7,12 @@ ARG ALLOD_IMAGE
 ARG LDK_IMAGE
 ARG GOSSIP_IMAGE
 ARG BITCOIN_IMAGE
+ARG CADDY_IMAGE=caddy:2.11.7-alpine
 FROM ${ALLOD_IMAGE} AS allod
 FROM ${LDK_IMAGE} AS ldk
 FROM ${GOSSIP_IMAGE} AS gossip
 FROM ${BITCOIN_IMAGE} AS bitcoin
+FROM ${CADDY_IMAGE} AS caddy
 
 FROM ${DEBIAN_IMAGE}
 RUN apt-get update \
@@ -30,11 +32,26 @@ COPY --from=ldk /usr/local/share/allod/ldk-versions.json /usr/local/share/allod/
 COPY --from=gossip /usr/local/bin/allod-gossip /usr/local/bin/allod-gossip
 COPY --from=bitcoin /usr/local/bin/bitcoind /usr/local/bin/bitcoin-cli /usr/local/bin/
 COPY --from=bitcoin /usr/local/bin/bitcoind-entrypoint.sh /usr/local/bin/assumeutxo.sh /usr/local/bin/sync-tuning.sh /usr/local/bin/prune-size.sh /usr/local/bin/sync-status.sh /usr/local/bin/
+COPY --from=caddy /usr/bin/caddy /usr/local/bin/caddy
+# Userspace WireGuard for the gateway tunnel (tunnel.sh): needs no capability.
+ARG TARGETARCH
+ARG WIREPROXY_VERSION=1.1.3
+RUN case "${TARGETARCH:-amd64}" in \
+      amd64) sum=e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c ;; \
+      arm64) sum=370e00bd2167960d1ecd1c3c1439715bbaa94a0a110a2040468670c9af6021b6 ;; \
+      *) echo "no wireproxy for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/wireproxy.tar.gz "https://github.com/windtf/wireproxy/releases/download/v${WIREPROXY_VERSION}/wireproxy_linux_${TARGETARCH:-amd64}.tar.gz" \
+ && echo "$sum  /tmp/wireproxy.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/wireproxy.tar.gz -C /usr/local/bin wireproxy \
+ && rm /tmp/wireproxy.tar.gz
 COPY start.sh /usr/local/bin/archy-allod-start
+COPY tunnel.sh /usr/local/bin/archy-allod-tunnel
+COPY Caddyfile /etc/caddy/Caddyfile
 COPY nginx.conf signer-rewrite.conf /etc/nginx/
 # bitcoind's entrypoint must take its data directory from BITCOIN_DATA_DIR: this container
 # keeps every service's data under /data.
-RUN chmod 0755 /usr/local/bin/archy-allod-start \
+RUN chmod 0755 /usr/local/bin/archy-allod-start /usr/local/bin/archy-allod-tunnel \
  && grep -q 'BITCOIN_DATA_DIR' /usr/local/bin/bitcoind-entrypoint.sh
 USER 1000:1000
 ENV ALLOD_PLATFORM=archipelago ALLOD_MODE=managed ALLOD_NETWORK=bitcoin \
@@ -43,6 +60,7 @@ ENV ALLOD_PLATFORM=archipelago ALLOD_MODE=managed ALLOD_NETWORK=bitcoin \
     ALLOD_LDK_SERVER_ADDRESS=127.0.0.1:3536 \
     ALLOD_GOSSIP_SIDECAR_URL=http://127.0.0.1:8090/status \
     ALLOD_LIGHTNING_HOST_PORT=9738 \
+    ALLOD_TUNNEL_DIR=/data/tunnel TUNNEL_DIR=/data/tunnel \
     LDK_NETWORK=bitcoin LDK_LISTEN=0.0.0.0:9735 \
     LDK_GRPC_ADDRESS=127.0.0.1:3536 LDK_TLS_HOSTS=localhost,127.0.0.1 \
     LDK_RGS_URL=http://127.0.0.1:8090/snapshot LDK_SEED_HANDOFF=true \
