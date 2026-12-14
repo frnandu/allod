@@ -21,7 +21,7 @@ services:
       APP_PORT: 8029
 
   bitcoind:
-    image: docker.io/allodme/allod-bitcoind:0.7.1@sha256:bfa3b9eca054e59b0e2289a6c8ddde61e46db8327a0e17e9ba2b2c783696e574
+    image: docker.io/allodme/allod-bitcoind:0.7.2@sha256:bfa3b9eca054e59b0e2289a6c8ddde61e46db8327a0e17e9ba2b2c783696e574
     restart: on-failure
     # Standby: wait for Allod's start file (allod-core standby_bitcoind::ENABLED)
     # before running the image's own entrypoint.
@@ -70,7 +70,7 @@ services:
       - ${APP_DATA_DIR}/data/bitcoind-control:/control
 
   gossip:
-    image: docker.io/allodme/allod-gossip:0.7.1@sha256:ac788ecf177b03c7e5fc33f933c5041cdf9b0d5914395630b66cf4b8a490c03d
+    image: docker.io/allodme/allod-gossip:0.7.2@sha256:ac788ecf177b03c7e5fc33f933c5041cdf9b0d5914395630b66cf4b8a490c03d
     restart: on-failure
     stop_grace_period: 30s
     # BOLT 10 seeds answer with SRV records, which many home routers fail to resolve.
@@ -91,7 +91,7 @@ services:
       - ${APP_DATA_DIR}/data/gossip:/data
 
   ldk-server:
-    image: docker.io/allodme/allod-ldk-server:0.7.1@sha256:734f45fca9938a6e588962e9a1fcd1a351f4f0fac1ad0b54ac4f09784fc9982b
+    image: docker.io/allodme/allod-ldk-server:0.7.2@sha256:98f08a3af592c59eb6324b882d2699a57c5cc616953a5ada498aacadf005613d
     restart: on-failure
     stop_grace_period: 1m
     depends_on:
@@ -138,7 +138,7 @@ services:
       - ${APP_DATA_DIR}/data/handoff:/handoff
 
   allod:
-    image: docker.io/allodme/allod:0.7.1@sha256:8d4ee1f5afaab071733fb6ab3b5b012b181b6d4a55b722a2eb1f4898b8bdb931
+    image: docker.io/allodme/allod:0.7.2@sha256:d99b392e0f0599c17fcb43873b257927af412060f66096877080f626fae185d7
     restart: on-failure
     depends_on:
       ldk-server: { condition: service_started }
@@ -185,7 +185,7 @@ services:
   # data/tor-control/lightning.onion. Runs as the app's user (1000), which owns the
   # Umbrel data directories, instead of the image's debian-tor.
   tor-proxy:
-    image: docker.io/allodme/allod-tor:0.7.1@sha256:71d76ad3b1df8867a43fdfba241dff0a4ca8cd7fdfcc9bfdbd363e08fd2cfdf1
+    image: docker.io/allodme/allod-tor:0.7.2@sha256:6c8be9b06c74d94aeb3720604b7c889fe253ca06a5492a9e6f81595e2c1418c9
     restart: on-failure
     user: "1000:1000"
     environment:
@@ -248,7 +248,7 @@ services:
   # network namespace only (no host networking); the host kernel's WireGuard module does
   # the rest.
   tunnel:
-    image: docker.io/allodme/allod-tunnel:0.7.1@sha256:f9b8a2a0dc701e82a5537782436d46142cf52efb149589ec933d96c8bc7daa07
+    image: docker.io/allodme/allod-tunnel:0.7.2@sha256:f9b8a2a0dc701e82a5537782436d46142cf52efb149589ec933d96c8bc7daa07
     restart: on-failure
     cap_add: [NET_ADMIN]
     environment:

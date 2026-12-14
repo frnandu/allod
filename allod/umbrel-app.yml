@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: bitcoin
 name: Allod
-version: "0.7.1"
+version: "0.7.2"
 tagline: Lightning wallet service with Nostr Wallet Connect and sub-wallets
 icon: https://raw.githubusercontent.com/frnandu/allod/master/web/public/favicon.svg
 description: >-
@@ -24,8 +24,15 @@ description: >-
   creates your node and its 12-word recovery phrase. Write the phrase down: it restores
   on-chain funds only. Lightning channel state is not in the phrase.
 releaseNotes: >-
-  - umbrelOS: after the owner replaces Umbrel's Bitcoin app with the other one on the same
-  network, Allod uses the new app's node instead of losing its connection to Bitcoin
+  - A settled hold invoice is credited only with what the node actually received, never on the
+  settle call alone
+  - One outgoing payment per BOLT11 payment hash: a second invoice for the same hash is refused
+  while the first is pending or paid, so its reserve cannot be released early
+  - Node → Channels: a switch sizes each channel's bar by its capacity
+  - Tor no longer stays running after its service script exits, which could keep the onion
+  service from coming back
+  - Archipelago: gateway tunnel and HTTPS for your own domains
+  - Archipelago: Tor for Lightning connectivity (onion service and onion peers)
 
 developer: Allod
 website: https://allod.me
