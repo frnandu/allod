@@ -429,6 +429,7 @@ Settings that matter most in a deployment:
 | `ALLOD_LOG`, `ALLOD_LOG_FORMAT` | tracing filter (default `info`) and `text`/`json` |
 | `BITCOIN_PRUNE`, `BITCOIN_DBCACHE`, `BITCOIN_MEMORY_LIMIT`, `BITCOIN_SYNC_TUNING` | bundled bitcoind sizing (`BITCOIN_PRUNE=auto` sizes to the disk) |
 | `LDK_LSPS2_LSP`, `LDK_LSPS2_LSP_TOKEN` | LSPs for just-in-time receive channels (comma-separated, tokens in the same order); empty disables |
+| `LDK_PAYMENT_RETRY_TIMEOUT_SECS`, `LDK_PAYMENT_RETRY_ATTEMPTS` | Bundled ldk-server retries outbound payments over other routes for 45 seconds by default. Set only one option. Zero attempts disables retries. |
 | `LITESTREAM_*` | `backup` profile replication of the SQLite databases |
 
 - `ALLOD_MODE=managed` (bundle with ldk-server) or `standalone` (an ldk-server you run

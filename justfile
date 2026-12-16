@@ -220,6 +220,7 @@ test-images:
     images/ldk-server/test-credential-argv.sh
     images/ldk-server/test-restore-fence.sh
     images/ldk-server/test-lsps2.sh
+    images/ldk-server/test-payment-retry.sh
     images/ldk-server/test-electrum.sh
     images/ldk-server/test-announce.sh
     # Release reuse hashes: fails when a Dockerfile COPYs a file git does not track.

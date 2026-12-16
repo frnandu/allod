@@ -11,6 +11,8 @@ source /usr/local/lib/allod/ldk-lsps2.sh
 source /usr/local/lib/allod/ldk-announce.sh
 # shellcheck source=images/ldk-server/ldk-electrum.sh
 source /usr/local/lib/allod/ldk-electrum.sh
+# shellcheck source=images/ldk-server/ldk-payment-retry.sh
+source /usr/local/lib/allod/ldk-payment-retry.sh
 
 log() { echo "[ldk-entrypoint] $*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -25,6 +27,7 @@ SEED_HANDOFF=${LDK_SEED_HANDOFF:-true}
 # balance. See SPEC §2.3.2. Operators can restore a safety margin by setting this.
 ANCHOR_RESERVE=${LDK_ANCHOR_PER_CHANNEL_RESERVE_SATS:-0}
 case "$ANCHOR_RESERVE" in ''|*[!0-9]*) die "LDK_ANCHOR_PER_CHANNEL_RESERVE_SATS must be a non-negative integer" ;; esac
+retry_setting=$(payment_retry_setting)
 # Space-separated directories that receive tls.crt and admin.macaroon after start.
 CREDENTIALS_DIRS=${LDK_CREDENTIALS_DIRS:-$HANDOFF}
 
@@ -485,6 +488,7 @@ mkdir -p "$DATA"
   # Optional: without an alias the node stays private (ldk-node announces no channels).
   [ -n "$ALIAS" ] && echo "alias = $(toml_str "$ALIAS")"
   echo "anchor_per_channel_reserve_sats = $ANCHOR_RESERVE"
+  echo "$retry_setting"
   [ "$GOSSIP" = rgs ] && echo "rgs_server_url = $(toml_str "$RGS_URL")"
   [ -n "${LDK_PATHFINDING_SCORES_URL+x}" ] && echo "pathfinding_scores_source_url = $(toml_str "$LDK_PATHFINDING_SCORES_URL")"
   echo

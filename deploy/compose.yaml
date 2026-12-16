@@ -128,6 +128,9 @@ services:
       # 0 accepts inbound anchor channels without an on-chain balance per channel.
       # Raise it to keep a fee-bump safety margin (UI warns when it is below 25k/channel).
       LDK_ANCHOR_PER_CHANNEL_RESERVE_SATS: ${LDK_ANCHOR_PER_CHANNEL_RESERVE_SATS:-0}
+      # The image defaults to 45 seconds only when neither retry option is set.
+      LDK_PAYMENT_RETRY_TIMEOUT_SECS: ${LDK_PAYMENT_RETRY_TIMEOUT_SECS:-}
+      LDK_PAYMENT_RETRY_ATTEMPTS: ${LDK_PAYMENT_RETRY_ATTEMPTS:-}
       LDK_GRPC_ADDRESS: 0.0.0.0:3536
       LDK_TLS_HOSTS: ldk-server
       # rgs (default) takes the graph from the local gossip sidecar; set LDK_RGS_URL for
