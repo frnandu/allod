@@ -481,6 +481,7 @@ impl LightningBackend for LdkServerBackend {
                 channel_config: config,
                 announce_channel: req.announce,
                 disable_counterparty_reserve: false,
+                fee_rate_sat_per_vb: None,
             }),
         )
         .await?;
@@ -556,6 +557,7 @@ impl LightningBackend for LdkServerBackend {
                 user_channel_id: user_channel_id.into(),
                 counterparty_node_id: counterparty.into(),
                 amount: Some(amount),
+                min_fee_rate_sat_per_vb: None,
             }),
         )
         .await?;
@@ -575,7 +577,8 @@ impl LightningBackend for LdkServerBackend {
                 user_channel_id: user_channel_id.into(),
                 counterparty_node_id: counterparty.into(),
                 address,
-                splice_amount_sats: amount_sat,
+                amount: Some(splice_out_request::Amount::SpliceAmountSats(amount_sat)),
+                min_fee_rate_sat_per_vb: None,
             }),
         )
         .await?;
@@ -592,6 +595,7 @@ impl LightningBackend for LdkServerBackend {
             self.client.bump_channel_funding_fee(BumpChannelFundingFeeRequest {
                 user_channel_id: user_channel_id.into(),
                 counterparty_node_id: counterparty.into(),
+                min_fee_rate_sat_per_vb: None,
             }),
         )
         .await?;
@@ -794,6 +798,7 @@ impl LightningBackend for LdkServerBackend {
                 description: Some(description(desc)),
                 expiry_secs,
                 payment_hash: payment_hash.into(),
+                min_final_cltv_expiry_delta: None,
             }),
         )
         .await?;
