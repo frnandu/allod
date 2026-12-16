@@ -163,6 +163,12 @@ Chain modes (`ALLOD_CHAIN`): `bundled` (pruned Bitcoin Core in the stack, defaul
 `bundled-rest`, `external-bitcoind`, `esplora` (`electrum` stacks move to Esplora: ldk-node
 no longer has an Electrum client).
 
+The bundled ldk-server retries failed Lightning routes for 45 seconds by default.
+To change this, set `LDK_PAYMENT_RETRY_TIMEOUT_SECS` in `deploy/.env`. To limit the
+number of retries instead, set only `LDK_PAYMENT_RETRY_ATTEMPTS` (`0` disables retries).
+Apply changes with `docker compose up -d ldk-server` from `deploy/`. The limit controls
+when LDK stops trying new routes. A payment already in flight can still settle.
+
 ## Lightning addresses and prisms
 
 An address on a domain you bring (`you@yourdomain`, BIP-353 and/or LNURL) can be a
