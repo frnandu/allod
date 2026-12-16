@@ -703,6 +703,28 @@ impl Wallet {
         Ok(ledger::balance(&mut c, &code).await?.max(0))
     }
 
+    /// Balance exposed to NWC for a connection. Main must be limited to funds that
+    /// channels can currently send; account balances are already isolated ledger funds.
+    pub async fn nwc_balance(&self, app_id: i64) -> Result<i64, WalletError> {
+        let mut c = self.conn().await?;
+        let code = Self::wallet_code(&mut c, Some(app_id)).await?;
+        if code != ledger::MAIN {
+            return Ok(ledger::balance(&mut c, &code).await?.max(0));
+        }
+        drop(c);
+
+        let outbound_msat: u64 = self
+            .node
+            .list_channels()
+            .await?
+            .into_iter()
+            .filter(|channel| channel.is_usable)
+            .map(|channel| channel.outbound_capacity_msat)
+            .sum();
+        let allocation = self.allocation().await?;
+        Ok(i64::try_from(allocation.main_spendable_msat(outbound_msat)).unwrap_or(i64::MAX))
+    }
+
     /// LNURL verification is scoped to the exact served address; a colliding
     /// invoice owned by another account must not shadow it.
     pub async fn incoming_lnurl_by_hash(
