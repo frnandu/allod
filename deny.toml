@@ -50,11 +50,9 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Pinned by commit in Cargo.toml: ldk-server (its client crate) and rust-lightning at the
-# commit the pinned ldk-node uses (the gossip sidecar's RGS snapshots must match it).
+# Pinned by commit in Cargo.toml: ldk-server (its client crate).
 allow-git = [
     "https://github.com/lightningdevkit/ldk-server.git",
-    # Until lightningdevkit/ldk-server#337 (BOLT12 JIT) is merged.
-    "https://github.com/frnandu/ldk-server.git",
-    "https://github.com/lightningdevkit/rust-lightning",
+    # Until lightningdevkit/ldk-server#338 (LDK Node v0.8.0-rc.1) is merged.
+    "https://github.com/tnull/ldk-server.git",
 ]

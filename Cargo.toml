@@ -22,15 +22,14 @@ allod-lnurl = { path = "crates/allod-lnurl" }
 allod-api = { path = "crates/allod-api", default-features = false }
 
 # ldk-server (pinned, see SPEC §0 / §2.2): the frnandu fork, upstream main plus
-# lightningdevkit/ldk-server#337 (BOLT12 JIT, global LSP fee limit), until it is merged.
-ldk-server-client = { git = "https://github.com/frnandu/ldk-server.git", rev = "b59aecc213801a5ee28a2ecfd862487eade7450d" }
-# rust-lightning at the commit the pinned ldk-node uses, so the gossip sidecar's RGS
-# snapshots match the parser ldk-node runs.
-lightning = { git = "https://github.com/lightningdevkit/rust-lightning", rev = "d7a980641c6325ddda5072a0f470ef8392676cf5", features = ["std"] }
-lightning-net-tokio = { git = "https://github.com/lightningdevkit/rust-lightning", rev = "d7a980641c6325ddda5072a0f470ef8392676cf5" }
+# lightningdevkit/ldk-server#338 (LDK Node v0.8.0-rc.1), until it is merged.
+ldk-server-client = { git = "https://github.com/tnull/ldk-server.git", rev = "e5a539676f7a7203a0df377c945cc506bbbbb8aa" }
+# Match ldk-node v0.8.0-rc.1's LDK release so gossip snapshots use its parser format.
+lightning = { version = "0.3.0-rc5", features = ["std"] }
+lightning-net-tokio = "0.3.0-rc5"
 hickory-resolver = "0.26"
 dnssec-prover = { version = "0.6.10", features = ["tokio", "validation"] }
-lightning-rapid-gossip-sync = { git = "https://github.com/lightningdevkit/rust-lightning", rev = "d7a980641c6325ddda5072a0f470ef8392676cf5" }
+lightning-rapid-gossip-sync = "0.3.0-rc5"
 
 # runtime / web
 tokio = { version = "1.47", features = ["full"] }
