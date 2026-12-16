@@ -187,6 +187,14 @@ pub struct Allocation {
     pub pending_out_msat: i64,
 }
 
+impl Allocation {
+    /// Main's ledger balance limited to usable outbound capacity left after covering accounts.
+    pub fn main_spendable_msat(&self, outbound_msat: u64) -> u64 {
+        let for_main = outbound_msat.saturating_sub(self.accounts_total_msat.max(0) as u64);
+        for_main.min(self.main_msat.max(0) as u64)
+    }
+}
+
 /// Preview of a payment string for the Send screen.
 #[derive(Debug, Clone, Serialize)]
 pub struct Decoded {

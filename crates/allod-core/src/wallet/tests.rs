@@ -127,6 +127,20 @@ async fn reconcile_books_node_balance_to_main() {
     assert_healthy(&t).await;
 }
 
+#[test]
+fn main_spendable_is_limited_by_ledger_and_account_coverage() {
+    let allocation = Allocation {
+        main_msat: 5_000_000,
+        accounts_total_msat: 2_000_000,
+        pending_out_msat: 500_000,
+    };
+    assert_eq!(allocation.main_spendable_msat(6_000_000), 4_000_000);
+    assert_eq!(allocation.main_spendable_msat(8_000_000), 5_000_000);
+    assert_eq!(allocation.main_spendable_msat(1_000_000), 0);
+    let overdrawn = Allocation { main_msat: -1_000, ..allocation };
+    assert_eq!(overdrawn.main_spendable_msat(8_000_000), 0);
+}
+
 #[tokio::test]
 async fn reconcile_discards_balance_snapshot_after_concurrent_settlement() {
     let t = setup().await;

@@ -43,6 +43,11 @@ async fn node_channels_and_peers() {
     let ucid = opened["user_channel_id"].as_str().unwrap().to_string();
     let (_, list) = h.req("GET", "/api/channels", None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["outbound_capacity_msat"], 50_000_000);
+    assert_eq!(list[0]["is_channel_ready"], false);
+    let (s, balances) = h.req("GET", "/api/balances", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(balances["main_spendable_msat"], 0);
 
     let (s, _) = h
         .req(
@@ -100,7 +105,7 @@ async fn onchain_validation_and_balances() {
     let (s, b) = h.req("GET", "/api/balances", None).await;
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(b["lightning"]["total_msat"], 1_000_000_000u64);
-    assert_eq!(b["main_spendable_msat"], 1_000_000_000i64);
+    assert_eq!(b["main_spendable_msat"], 0);
     assert_eq!(b["accounts_total_msat"], 0);
     assert_eq!(
         (
@@ -138,6 +143,7 @@ async fn onchain_validation_and_balances() {
         counterparty_cltv_expiry_delta: None,
     });
     let (_, b) = h.req("GET", "/api/balances", None).await;
+    assert_eq!(b["main_spendable_msat"], 5_000_000);
     assert_eq!(b["lightning"]["reserve_msat"], 1_000_000);
     assert_eq!(b["lightning"]["counterparty_reserve_msat"], 1_000_000);
     let (_, ch) = h.req("GET", "/api/channels", None).await;

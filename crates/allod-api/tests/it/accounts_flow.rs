@@ -116,7 +116,7 @@ async fn create_fund_and_statement() {
     let (_, sum) = h.req("GET", "/api/accounts/summary", None).await;
     assert_eq!(sum, json!({"count": 1, "total_balance_msat": 200_000}));
     let (_, b) = h.req("GET", "/api/balances", None).await;
-    assert_eq!(b["main_spendable_msat"], 1_000_000_000i64 - 200_000);
+    assert_eq!(b["main_spendable_msat"], 0, "the node has no usable channels");
     assert_eq!(b["accounts_total_msat"], 200_000);
 
     // Statement: newest first with the running balance.
@@ -254,8 +254,9 @@ async fn closing_an_account() {
 
     let (_, list) = h.req("GET", "/api/accounts", None).await;
     assert_eq!(list["total"], 0, "closed accounts without funds are not listed");
-    let (_, b) = h.req("GET", "/api/balances", None).await;
-    assert_eq!(b["main_spendable_msat"], 1_000_000_000i64);
+    let (s, main) = h.req("GET", "/api/accounts/main/statement", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(main["balance_msat"], 1_000_000_000i64);
     // History and statement stay with the closed account.
     let (_, st) = h.req("GET", &format!("/api/accounts/{id}/statement"), None).await;
     assert_eq!(st["total"], 2);

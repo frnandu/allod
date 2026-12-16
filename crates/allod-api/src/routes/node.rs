@@ -240,7 +240,7 @@ pub async fn balances(State(state): State<AppState>, _auth: Auth) -> Result<Json
             "pending_from_closures_sat": pending,
         },
         "accounts_total_msat": allocation.as_ref().map(|a| a.accounts_total_msat),
-        "main_spendable_msat": allocation.as_ref().map(|a| a.main_msat),
+        "main_spendable_msat": allocation.as_ref().map(|a| a.main_spendable_msat(spendable)),
         "in_flight_msat": allocation.as_ref().map(|a| a.pending_out_msat),
     })))
 }
