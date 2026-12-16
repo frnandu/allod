@@ -41,7 +41,8 @@ async fn e2e_07_accounts() -> Result<()> {
     let s = Stack::connect().await?;
     let (a_id, a) = account(&s, "e2e 7 A").await?;
     let (b_id, b) = account(&s, "e2e 7 B").await?;
-    let main_before = s.get("/api/balances").await?["main_spendable_msat"].as_i64().unwrap();
+    let main_before =
+        s.get("/api/accounts/main/statement").await?["balance_msat"].as_i64().unwrap();
     s.post(&format!("/api/accounts/{a_id}/topup"), json!({"amount_msat": 50_000_000})).await?;
     assert_eq!(balance(&a).await?, 50_000_000);
     assert_eq!(balance(&b).await?, 0);
@@ -103,7 +104,7 @@ async fn e2e_07_accounts() -> Result<()> {
     let closed: Value = resp.json().await?;
     assert_eq!(closed["sweep"]["amount_msat"], 20_000_000);
 
-    let main_after = s.get("/api/balances").await?["main_spendable_msat"].as_i64().unwrap();
+    let main_after = s.get("/api/accounts/main/statement").await?["balance_msat"].as_i64().unwrap();
     // Reconciliation may move Main by unrelated node activity; the accounts gave back
     // everything they took.
     assert!((main_after - main_before).abs() < 1_000, "{main_before} -> {main_after}");

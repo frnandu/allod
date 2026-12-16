@@ -279,7 +279,7 @@ describe("gate", () => {
       lightning: { total_msat: 6_000_000, spendable_msat: 5_000_000, receivable_msat: 5_000_000, reserve_msat: 1_000_000, counterparty_reserve_msat: 1_000_000 },
       onchain: { total_sat: 0, spendable_sat: 0, reserved_sat: 0, pending_from_closures_sat: 0 },
       accounts_total_msat: 0,
-      main_spendable_msat: 6_000_000,
+      main_spendable_msat: 5_000_000,
       in_flight_msat: 0,
     };
     mockApi({
@@ -308,6 +308,8 @@ describe("gate", () => {
     });
     renderAt("/");
     expect(await screen.findByText(/Locked as channel reserve/)).toBeTruthy();
+    expect(screen.getAllByText("5,000")).toHaveLength(2); // Main and Can receive
+    expect(screen.queryByText("6,000")).toBeNull();
     cleanup();
     renderAt("/node/channels");
     // One row: who, type, status, capacity, and what it can send and receive.
