@@ -149,8 +149,7 @@ pub async fn get_info(
 }
 
 pub async fn get_balance(app: &App, wallet: &Wallet) -> HandlerResult {
-    let id = Some(app.id);
-    let balance = wallet.app_balance(id).await.map_err(nwc_error_from)?;
+    let balance = wallet.nwc_balance(app.id).await.map_err(nwc_error_from)?;
     Ok(json!({"balance": balance}))
 }
 
