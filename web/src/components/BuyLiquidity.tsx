@@ -376,6 +376,8 @@ function OrderTerms({ order, waiting, channel }: { order: LiquidityOrder; waitin
     order.fee_rate_cap_ppm != null && `${order.fee_rate_cap_ppm.toLocaleString()} ppm`,
     order.base_fee_cap_sat != null && `${satAmount(order.base_fee_cap_sat)} base fee`,
   ].filter(Boolean);
+  const peer = channel?.counterparty_node_id ?? order.seller_pubkey;
+  const peerAlias = channel?.alias ?? order.seller_alias;
   return (
     <dl className="space-y-1.5 rounded-xl border border-line p-3" aria-label="Order terms">
       <Row label={channel ? "Channel capacity" : order.state === "open" ? "Channel capacity" : "Inbound"}>
@@ -393,7 +395,7 @@ function OrderTerms({ order, waiting, channel }: { order: LiquidityOrder; waitin
       <Row label="Price">{dollars(order.usd_cents)}</Row>
       {order.order_id && <Row label="Magma order"><span className="font-mono text-xs">{order.order_id}</span></Row>}
       {order.provider_status && <Row label="Magma status">{PROGRESS[order.provider_status] ?? order.provider_status}</Row>}
-      {order.seller_pubkey && <Row label="Channel peer"><NodeLabel pubkey={order.seller_pubkey} alias={channel?.alias ?? order.seller_alias} /></Row>}
+      {peer && <Row label="Channel peer"><span className="flex items-center gap-2"><strong>{peerAlias ?? "Unknown alias"}</strong><NodeLabel pubkey={peer} alias={null} /></span></Row>}
       {order.user_channel_id && <Row label="Channel"><Link className="text-accent underline" to={`/node/channels?channel=${encodeURIComponent(order.user_channel_id)}`}>Open channel details</Link></Row>}
       <Row label="Kept open">
         {order.lease_blocks ? leaseText(order.lease_blocks) : <span className="text-muted">the seller&apos;s promise shows shortly</span>}
