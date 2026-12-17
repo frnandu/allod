@@ -17,7 +17,6 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { fetcher, magma, type Channel, type LiquidityOrder } from "../../lib/api";
 import { satAmount } from "../../lib/format";
-import { NodeLabel } from "../../components/NodeLabel";
 
 /** Settings → Lightning → Liquidity → Buy inbound: inbound channels bought at Amboss Magma,
  * and their orders. */
@@ -114,7 +113,7 @@ export function BuyChannel() {
                     <span>{dollars(o.usd_cents)}</span>
                     {o.invoice_sat != null && <span>{satAmount(o.invoice_sat)}</span>}
                     {o.seller_alias && <span>from {o.seller_alias}</span>}
-                    {peer && <span className="flex items-center gap-1"><strong>peer: {peerAlias ?? "Unknown alias"}</strong><NodeLabel pubkey={peer} alias={null} aliasOnly />{o.user_channel_id && <Link className="text-accent underline" to={`/node/channels?channel=${encodeURIComponent(o.user_channel_id)}`} onClick={(e) => e.stopPropagation()}>channel</Link>}</span>}
+                    {peer && <span><strong>peer: {peerAlias ?? "Unknown alias"}</strong> <span className="font-mono">{peer.slice(0, 10)}…{peer.slice(-8)}</span></span>}
                     <span>{o.private ? "private" : "public"}</span>
                     {o.paid_from === "external" && <span>paid from another wallet</span>}
                     {o.lease_ends_at ? (
