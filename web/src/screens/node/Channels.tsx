@@ -1,6 +1,7 @@
 import { ArrowsSplit, CaretDown, DotsThree, PencilSimple, Plus, Spinner } from "@phosphor-icons/react";
 import { NodeLabel } from "../../components/NodeLabel";
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import useSWR from "swr";
 import { AnchorReserveWarning } from "../../components/AnchorReserveWarning";
 import { Alert } from "../../components/ui/alert";
@@ -369,6 +370,7 @@ function ChannelRow({
   onChanged,
   onEditFees,
   barShare,
+  openInitially,
 }: {
   c: Channel;
   /** The bar's width as part of the full one, 0 to 1. */
@@ -378,8 +380,9 @@ function ChannelRow({
   onChanged: () => void;
   /** Public channels only: opens the editor of your routing fee. */
   onEditFees?: () => void;
+  openInitially?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!openInitially);
   const base = c.fee_base_msat ?? 0;
   const ppm = c.fee_ppm ?? 0;
   const detailsId = `channel-${c.user_channel_id}-details`;
@@ -533,6 +536,8 @@ function Totals({ channels }: { channels: Channel[] }) {
 }
 
 export function Channels() {
+  const [params] = useSearchParams();
+  const focusChannel = params.get("channel");
   const { data, mutate } = useSWR<Channel[]>("/api/channels", fetcher, { refreshInterval: 15000 });
   const { data: node } = useSWR<NodeInfo>("/api/node", fetcher);
   const { data: balances } = useSWR<Balances>("/api/balances", fetcher, { refreshInterval: 30000 });
@@ -572,6 +577,7 @@ export function Channels() {
               network={node?.network}
               onChanged={() => void mutate()}
               onEditFees={c.is_announced ? () => setEditing(c) : undefined}
+              openInitially={c.user_channel_id === focusChannel}
               actions={[
                 ...(canSplice(c)
                   ? [

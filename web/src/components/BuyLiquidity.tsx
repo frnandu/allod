@@ -376,7 +376,7 @@ function OrderTerms({ order, waiting }: { order: LiquidityOrder; waiting: boolea
   ].filter(Boolean);
   return (
     <dl className="space-y-1.5 rounded-xl border border-line p-3" aria-label="Order terms">
-      <Row label="Inbound">
+      <Row label={order.state === "open" ? "Channel capacity" : "Inbound"}>
         {order.size_sat != null ? (
           satAmount(order.size_sat)
         ) : (
@@ -390,7 +390,7 @@ function OrderTerms({ order, waiting }: { order: LiquidityOrder; waiting: boolea
       {order.order_id && <Row label="Magma order"><span className="font-mono text-xs">{order.order_id}</span></Row>}
       {order.provider_status && <Row label="Magma status">{PROGRESS[order.provider_status] ?? order.provider_status}</Row>}
       {order.seller_pubkey && <Row label="Channel peer"><NodeLabel pubkey={order.seller_pubkey} alias={order.seller_alias} /></Row>}
-      {order.user_channel_id && <Row label="Channel ID"><span className="font-mono text-xs">{order.user_channel_id}</span></Row>}
+      {order.user_channel_id && <Row label="Channel"><Link className="text-accent underline" to={`/node/channels?channel=${encodeURIComponent(order.user_channel_id)}`}>Open channel details</Link></Row>}
       <Row label="Kept open">
         {order.lease_blocks ? leaseText(order.lease_blocks) : <span className="text-muted">the seller&apos;s promise shows shortly</span>}
       </Row>

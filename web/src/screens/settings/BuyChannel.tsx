@@ -98,7 +98,7 @@ export function BuyChannel() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 font-medium">
-                      {satAmount(o.size_sat ?? o.est_size_sat)} inbound
+                      {o.state === "open" ? "Channel " : ""}{satAmount(o.size_sat ?? o.est_size_sat)}{o.state === "open" ? " capacity" : " inbound"}
                       <ArrowRight size={16} className="text-muted transition group-hover:translate-x-0.5" />
                     </span>
                     <Badge tone={s.tone}>{s.text}</Badge>
@@ -107,7 +107,7 @@ export function BuyChannel() {
                     <span>{dollars(o.usd_cents)}</span>
                     {o.invoice_sat != null && <span>{satAmount(o.invoice_sat)}</span>}
                     {o.seller_alias && <span>from {o.seller_alias}</span>}
-                    {o.seller_pubkey && <NodeLabel pubkey={o.seller_pubkey} alias={o.seller_alias} aliasOnly />}
+                    {o.seller_pubkey && <span className="flex items-center gap-1"><NodeLabel pubkey={o.seller_pubkey} alias={o.seller_alias} aliasOnly />{o.user_channel_id && <Link className="text-accent underline" to={`/node/channels?channel=${encodeURIComponent(o.user_channel_id)}`} onClick={(e) => e.stopPropagation()}>channel</Link>}</span>}
                     <span>{o.private ? "private" : "public"}</span>
                     {o.paid_from === "external" && <span>paid from another wallet</span>}
                     {o.lease_ends_at ? (
