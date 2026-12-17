@@ -85,6 +85,34 @@ function ProviderLink({ provider, children }: { provider: keyof typeof PROVIDER_
   );
 }
 
+function LnvpsLoginKey() {
+  const [nsec, setNsec] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const hide = () => { if (document.hidden) setNsec(null); };
+    document.addEventListener("visibilitychange", hide);
+    return () => document.removeEventListener("visibilitychange", hide);
+  }, []);
+  async function reveal() {
+    if (!window.confirm("This key controls your LNVPS account and its servers. Reveal it only on a private screen. Import it into a trusted Nostr signer; never paste it into a website or chat.")) return;
+    setBusy(true);
+    setError("");
+    try { setNsec((await api.lnvpsLoginKey()).nsec); }
+    catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  return <div className="mt-2 space-y-2 text-xs">
+    <p className="text-muted">Manage this account at <ProviderLink provider="lnvps">LNVPS dashboard</ProviderLink> with a Nostr signer holding this account key.</p>
+    {nsec ? <div className="flex flex-wrap items-center gap-2">
+      <code className="max-w-full break-all rounded bg-surface-2 p-2">{nsec}</code>
+      <CopyButton value={nsec} label="Copy LNVPS login key" />
+      <Button variant="ghost" size="sm" onClick={() => setNsec(null)}>Hide key</Button>
+    </div> : <Button variant="secondary" size="sm" disabled={busy} onClick={reveal}>Reveal LNVPS login key</Button>}
+    {error && <p className="text-danger">{error}</p>}
+  </div>;
+}
+
 const PROVIDER: Record<GatewayProvider, string> = {
   manual: "Your server",
   lnvps: "LNVPS",
@@ -356,10 +384,13 @@ export function GatewaySettings() {
                 it off; it cannot read payments.
               </p>
               {data.lnvps.account_pubkey && (
-                <p className="mt-1 flex items-center gap-2 text-xs text-muted">
-                  Account key <span className="truncate font-mono">{data.lnvps.account_pubkey}</span>
-                  <CopyButton value={data.lnvps.account_pubkey} />
-                </p>
+                <>
+                  <p className="mt-1 flex items-center gap-2 text-xs text-muted">
+                    Account key <span className="truncate font-mono">{data.lnvps.account_pubkey}</span>
+                    <CopyButton value={data.lnvps.account_pubkey} />
+                  </p>
+                  <LnvpsLoginKey />
+                </>
               )}
             </div>
             <ShcProvider account={data.shc} onChange={update} />

@@ -311,20 +311,22 @@ impl DomainService {
                 out.output.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default()
             ));
         }
-        let _ = sqlx::query("UPDATE gateways SET state = 'setup' WHERE id = $1")
-            .bind(g.id)
-            .execute(&self.pool)
-            .await;
+        // A running gateway's tunnel may reconnect before this script finishes. Keep
+        // its active state during an upgrade; only a new gateway waits for first contact.
+        let _ =
+            sqlx::query("UPDATE gateways SET state = 'setup' WHERE id = $1 AND state != 'active'")
+                .bind(g.id)
+                .execute(&self.pool)
+                .await;
+        self.trigger();
         tracing::info!(gateway = g.id, ip, "gateway set up; payments can go through it");
         Ok(host_key.map(str::to_string).or(out.host_key))
     }
 
-    /// Lightning goes through this gateway, whose setup predates it: the (idempotent)
-    /// setup should run again so the server passes the port on.
+    /// Upgrade managed gateways whenever the setup script gains a feature. This also
+    /// revokes the last VPN device when an older script lacks peer removal.
     pub(super) async fn needs_setup_again(&self, g: &Gateway, script_version: u32) -> bool {
-        script_version < super::gateway::SCRIPT_VERSION
-            && g.ipv4.is_some()
-            && self.lightning_config().await.ok().flatten().is_some_and(|l| l.gateway_id == g.id)
+        script_version < super::gateway::SCRIPT_VERSION && g.ipv4.is_some()
     }
 
     /// Where Main's payment of a recorded `invoice` stands. A wallet call can fail after

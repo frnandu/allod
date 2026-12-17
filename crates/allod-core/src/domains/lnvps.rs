@@ -508,6 +508,17 @@ impl DomainService {
         json!({ "account_pubkey": pubkey })
     }
 
+    /// Reveal the derived login key only to the authenticated owner, on demand.
+    pub fn lnvps_login_nsec(&self) -> Result<String, DomainError> {
+        let key =
+            self.apps()?.gateway_account_key().map_err(|e| DomainError::Internal(e.to_string()))?;
+        let secret = key.expose_secret_hex();
+        SecretKey::from_hex(secret.as_str())
+            .map_err(|e| DomainError::Internal(e.to_string()))?
+            .to_bech32()
+            .map_err(|e| DomainError::Internal(e.to_string()))
+    }
+
     /// LNVPS wants a verified email before ordering. Allod gives it the account key's
     /// own address (`npub…@uid.ovh`, SPEC §12.8), reads the message from its Nostr
     /// mailbox and follows the verification link. True once verified.
@@ -666,10 +677,7 @@ impl DomainService {
                 }
                 "done" => {
                     if self.needs_setup_again(g, p.script_version).await {
-                        tracing::info!(
-                            gateway = g.id,
-                            "LNVPS: setting the gateway up again for Lightning"
-                        );
+                        tracing::info!(gateway = g.id, "LNVPS: updating the gateway setup");
                         p.run.step = "setup".into();
                         continue;
                     }

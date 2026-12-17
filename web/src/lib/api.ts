@@ -510,6 +510,7 @@ export const api = {
   patch: <T>(path: string, body?: unknown) => send<T>("PATCH", path, body),
   put: <T>(path: string, body?: unknown) => send<T>("PUT", path, body),
   del: <T>(path: string) => send<T>("DELETE", path),
+  vpnConfig: (id: string) => fetchText(`/api/settings/vpn/${encodeURIComponent(id)}/config`),
 };
 
 // ---------------------------------------------------------------- Lightning connectivity (SPEC §12.7.2)
@@ -1751,6 +1752,7 @@ export const domains = {
   payExternally: (id: number, paid: boolean) => api.put<Domains>(`/api/gateways/${id}/pay-externally`, { paid }),
   setupScript: (id: number) => fetchText(`/api/gateways/${id}/setup`),
   lnvpsQuote: () => api.get<LnvpsQuote>("/api/gateways/lnvps/quote"),
+  lnvpsLoginKey: () => api.post<{ nsec: string }>("/api/gateways/lnvps/login-key"),
   lnvpsEmail: (email: string) => api.put<Domains>("/api/gateways/lnvps/email", { email }),
   shcQuote: () => api.get<ShcQuote>("/api/gateways/shc/quote"),
   /** Allod registers an SHC account; the owner accepted SHC's terms. */

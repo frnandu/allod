@@ -19,5 +19,6 @@ pub mod push;
 pub mod settings;
 pub mod setup;
 pub mod tokens;
+pub mod vpn;
 pub mod wallet;
 pub mod zaps;
