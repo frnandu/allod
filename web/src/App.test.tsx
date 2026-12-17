@@ -4621,6 +4621,36 @@ describe("accounts", () => {
     expect(dialog.querySelector(`img[src="${appPic}"]`)).toBeTruthy();
   });
 
+  it("shows the fee as a share of settled outgoing payment amount", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const base = { payment_type: "bolt11", state: "SETTLED", labels: [], created_at: 1, updated_at: 1, self_payment: false, hold: false, jit: false };
+    const paid = { ...base, public_id: "paid", direction: "outgoing", description: "Paid", amount_msat: 2_000_000, fee_msat: 3_000 };
+    const free = { ...base, public_id: "free", direction: "outgoing", description: "Free", amount_msat: 2_000_000, fee_msat: 0 };
+    const received = { ...base, public_id: "received", direction: "incoming", description: "Received", amount_msat: 2_000_000, fee_msat: 0 };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/transactions": () => ({ items: [paid, free, received], total: 3 }),
+      "/api/transactions/paid": () => paid,
+      "/api/transactions/free": () => free,
+      "/api/transactions/received": () => received,
+    });
+    renderAt("/activity");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Paid/ }));
+    let dialog = await screen.findByRole("dialog", { name: "Paid" });
+    expect(await within(dialog).findByText("3 sats (0.15%)")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Free/ }));
+    dialog = await screen.findByRole("dialog", { name: "Free" });
+    expect(await within(dialog).findByText("0 sats (0.00%)")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Received/ }));
+    dialog = await screen.findByRole("dialog", { name: "Received" });
+    expect(within(dialog).queryByText("Fee")).toBeNull();
+  });
+
   it("suggests topping up the account of the contact being paid", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const carol = "cc".repeat(32);

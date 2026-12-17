@@ -35,6 +35,15 @@ function zapStatus(tx: Tx): string | null {
   return theirs ? "Published by the recipient's service (not checked by Allod)" : "Not published yet";
 }
 
+function paidFee(tx: Tx): string | null {
+  if (tx.direction !== "outgoing") return null;
+  const amount = msatAmount(tx.fee_msat);
+  if (tx.state !== "SETTLED" || tx.amount_msat <= 0) return amount;
+  const percent = (tx.fee_msat / tx.amount_msat) * 100;
+  const share = percent > 0 && percent < 0.01 ? "<0.01" : percent.toFixed(2);
+  return `${amount} (${share}%)`;
+}
+
 export function TxDetail({ id, onClose }: { id: string | null; onClose: () => void }) {
   const { data: tx, mutate } = useSWR<Tx>(id ? `/api/transactions/${id}` : null, fetcher);
   const cp = tx?.counterparty;
@@ -75,7 +84,7 @@ export function TxDetail({ id, onClose }: { id: string | null; onClose: () => vo
             <Row k="Type" v={`${tx.payment_type}${tx.hold ? " (hold)" : ""}${tx.jit ? " (just-in-time)" : ""}${tx.self_payment ? " · internal" : ""}`} />
             <Row k="Zap receipt" v={zapStatus(tx)} />
             <Row k="Zap event" v={tx.zap?.receipt ? nip19.noteEncode(tx.zap.receipt) : null} copy />
-            <Row k="Fee" v={tx.direction === "outgoing" ? `${msatAmount(tx.fee_msat)}` : null} />
+            <Row k="Fee" v={paidFee(tx)} />
             <Row k="Created" v={dateTime(tx.created_at)} />
             <Row k="Settled" v={tx.settled_at ? dateTime(tx.settled_at) : null} />
             <Row k="Expires" v={tx.state === "PENDING" && tx.expires_at ? dateTime(tx.expires_at) : null} />
