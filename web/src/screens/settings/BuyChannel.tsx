@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router";
 import {
   BuyLiquidityButton,
@@ -15,6 +16,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { magma, type LiquidityOrder } from "../../lib/api";
 import { satAmount } from "../../lib/format";
+import { NodeLabel } from "../../components/NodeLabel";
 
 /** Settings → Lightning → Liquidity → Buy inbound: inbound channels bought at Amboss Magma,
  * and their orders. */
@@ -86,15 +88,26 @@ export function BuyChannel() {
             {data.orders.map((o) => {
               const s = stateLabel(o);
               return (
-                <div key={o.id} role="listitem" className="space-y-1 rounded-lg border border-line p-3 text-sm">
+                <div
+                  key={o.id}
+                  role="listitem"
+                  tabIndex={0}
+                  onClick={() => setPaying(o)}
+                  onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setPaying(o))}
+                  className="group cursor-pointer space-y-1 rounded-lg border border-line p-3 text-sm transition hover:border-accent focus-visible:outline-2 focus-visible:outline-accent"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium">{satAmount(o.size_sat ?? o.est_size_sat)} inbound</span>
+                    <span className="flex items-center gap-2 font-medium">
+                      {satAmount(o.size_sat ?? o.est_size_sat)} inbound
+                      <ArrowRight size={16} className="text-muted transition group-hover:translate-x-0.5" />
+                    </span>
                     <Badge tone={s.tone}>{s.text}</Badge>
                   </div>
                   <div className="flex flex-wrap gap-x-3 text-xs text-muted">
                     <span>{dollars(o.usd_cents)}</span>
                     {o.invoice_sat != null && <span>{satAmount(o.invoice_sat)}</span>}
                     {o.seller_alias && <span>from {o.seller_alias}</span>}
+                    {o.seller_pubkey && <NodeLabel pubkey={o.seller_pubkey} alias={o.seller_alias} aliasOnly />}
                     <span>{o.private ? "private" : "public"}</span>
                     {o.paid_from === "external" && <span>paid from another wallet</span>}
                     {o.lease_ends_at ? (
@@ -106,21 +119,11 @@ export function BuyChannel() {
                   {o.error && <p className="text-xs text-danger">{o.error}</p>}
                   {o.state === "awaiting_payment" && (
                     <div className="flex justify-end gap-2">
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPaying(o)}>
-                        Details
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancel(o)}>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={(e) => { e.stopPropagation(); void cancel(o); }}>
                         Cancel
                       </Button>
-                      <Button size="sm" disabled={busy} onClick={() => setPaying(o)}>
+                      <Button size="sm" disabled={busy} onClick={(e) => { e.stopPropagation(); setPaying(o); }}>
                         Pay
-                      </Button>
-                    </div>
-                  )}
-                  {o.state !== "awaiting_payment" && (
-                    <div className="flex justify-end">
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPaying(o)}>
-                        Details
                       </Button>
                     </div>
                   )}
