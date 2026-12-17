@@ -499,6 +499,25 @@ describe("gate", () => {
     expect(posts[2]).toEqual({ path: "bump", body: { counterparty: "03" + "cd".repeat(32) } });
   });
 
+  it("shows a channel waiting for cooperative close as closing", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/fiat/rate": () => ({ currency: "EUR", btc_price: 90_000 }),
+      "/api/node": () => ({ pubkey: "02ab".repeat(16), network: "bitcoin", block_height: 1, version: "v", listening_addresses: [], announcement_addresses: [], node_uris: [], capabilities: {} }),
+      "/api/balances": () => ({ lightning: { total_msat: 0, spendable_msat: 0, receivable_msat: 0 }, onchain: { total_sat: 0, spendable_sat: 0, reserved_sat: 0, pending_from_closures_sat: 0 }, accounts_total_msat: 0, main_spendable_msat: 0, in_flight_msat: 0 }),
+      "/api/channels": () => [{
+        channel_id: "aa".repeat(32), user_channel_id: "closing", counterparty_node_id: "03" + "bb".repeat(32),
+        capacity_sat: 10_000, outbound_capacity_msat: 0, inbound_capacity_msat: 0, is_outbound: true,
+        is_channel_ready: false, is_usable: false, is_announced: false, confirmations: 9, confirmations_required: 6,
+      }],
+    });
+    renderAt("/node/channels");
+    expect(await screen.findByText("Closing")).toBeTruthy();
+    expect(screen.queryByText("Opening, 9 of 6")).toBeNull();
+  });
+
   it("links on-chain transactions to mempool.space", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const txid = "f0".repeat(32);
