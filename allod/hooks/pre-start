@@ -13,6 +13,10 @@ for dir in tor tor-control tunnel caddy caddy-config; do
 	mkdir -p "${DATA_DIR}/${dir}"
 	chown 1000:1000 "${DATA_DIR}/${dir}" 2> /dev/null || true
 done
+# The tunnel service can have created routes/ as root on an earlier start.
+# Allod writes both domain routes and Lightning ports into this directory.
+mkdir -p "${DATA_DIR}/tunnel/routes"
+chown 1000:1000 "${DATA_DIR}/tunnel/routes" 2> /dev/null || true
 
 if [[ -f "${CHAIN_FILE}" ]] || [[ -z "${APP_ALLOD_CHAIN_SOURCE:-}" ]] || [[ -z "${APP_ALLOD_NETWORK:-}" ]]; then
 	exit 0
