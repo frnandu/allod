@@ -1068,6 +1068,36 @@ describe("fee estimates", () => {
     await waitFor(() => expect(posts).toEqual([{ pubkey: "02bb", address: "b.example:9735", persist: true }]));
   });
 
+  it("confirms peer disconnection and warns about its open channels", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let deletes = 0;
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/node": () => node,
+      "/api/peers": () => [{ node_id: "02aa", address: "a.example:9735", is_persisted: true, is_connected: true }],
+      "/api/channels": () => [
+        { counterparty_node_id: "02aa" },
+        { counterparty_node_id: "02bb" },
+      ],
+      "/api/peers/02aa": (init) => {
+        if (init?.method === "DELETE") deletes++;
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderAt("/node/peers");
+    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    const dialog = screen.getByRole("dialog", { name: "Disconnect peer" });
+    expect(await within(dialog).findByText("1 open channel with this peer")).toBeTruthy();
+    expect(within(dialog).getByText(/unavailable for payments and routing/)).toBeTruthy();
+    expect(deletes).toBe(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(deletes).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Disconnect peer" })).getByRole("button", { name: "Disconnect peer" }));
+    await waitFor(() => expect(deletes).toBe(1));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Disconnect peer" })).toBeNull());
+  });
+
   it("warns when Bitcoin Core has no peers or is outdated", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     mockApi({
