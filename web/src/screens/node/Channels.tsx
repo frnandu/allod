@@ -138,6 +138,15 @@ function BalanceBar({ c, share }: { c: Channel; share: number }) {
 function status(c: Channel): { dot: string; text: string; pulse: boolean } {
   if (c.is_usable) return { dot: "bg-ok", text: "Active", pulse: false };
   if (c.is_channel_ready) return { dot: "bg-warn", text: "Offline", pulse: false };
+  // LDK clears channel_ready while negotiating cooperative shutdown. Once the
+  // funding transaction has enough confirmations, this is no longer an opening.
+  if (
+    c.confirmations != null &&
+    c.confirmations_required != null &&
+    c.confirmations >= c.confirmations_required
+  ) {
+    return { dot: "bg-warn", text: "Closing", pulse: false };
+  }
   return { dot: "bg-warn", text: `Opening, ${c.confirmations ?? 0} of ${c.confirmations_required ?? 6}`, pulse: true };
 }
 
