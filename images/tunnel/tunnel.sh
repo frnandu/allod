@@ -29,6 +29,8 @@ socat TCP-LISTEN:443,fork,reuseaddr "TCP:$TARGET" &
 # Each gateway's domain list (written by Allod), fetched by shared gateways over the
 # tunnel to keep their routes.
 mkdir -p "$DIR/routes"
+chgrp 1000 "$DIR/routes" 2>/dev/null || true
+chmod 0770 "$DIR/routes" 2>/dev/null || true
 httpd -f -p "${ROUTES_PORT:-8089}" -h "$DIR/routes" &
 
 # A gateway that stops answering while this end keeps sending: a NAT on the way (rootless
