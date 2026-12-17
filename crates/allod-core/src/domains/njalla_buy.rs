@@ -73,6 +73,25 @@ pub fn btc_to_sats(btc: &str) -> Option<u64> {
 }
 
 impl DomainService {
+    pub async fn njalla_token_view(
+        &self,
+        provider_id: i64,
+        reveal: bool,
+    ) -> Result<Value, DomainError> {
+        let provider = store::provider(&self.pool, provider_id)
+            .await?
+            .ok_or_else(|| super::not_found("DNS provider"))?;
+        if provider.kind != "njalla" {
+            return Err(DomainError::BadRequest("provider is not Njalla".into()));
+        }
+        let token = self.secrets.read(&provider_secret(provider_id))?;
+        Ok(json!({
+            "available": token.is_some(),
+            "token": token.as_deref().map(|t| if reveal { t } else { "******" }),
+            "revealed": reveal,
+        }))
+    }
+
     async fn njalla_token(&self, provider_id: i64) -> Result<String, DomainError> {
         let p = store::provider(&self.pool, provider_id)
             .await?

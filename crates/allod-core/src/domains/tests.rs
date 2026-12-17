@@ -4341,11 +4341,12 @@ async fn a_magma_channel_is_ordered_paid_and_linked() {
         5_000_000,
     ));
     t.node.add_channel(channel("magma", SELLER, 5_002_216));
+    // Magma cannot make the purchase successful while Main's hold payment is still pending.
+    // The channel is visible, but payment settlement remains the source of truth.
     let o = follow(&t, id).await;
-    assert_eq!(o["state"], "open");
-    assert_eq!(o["user_channel_id"], "magma");
+    assert_eq!(o["state"], "paid");
+    assert!(o["user_channel_id"].is_null());
     assert_eq!(o["lease_blocks"], 4320);
-    assert!(o["lease_ends_at"].as_i64().unwrap() > now());
     // The payment is the node's to settle: still pending here.
     let tx = t.wallet.transaction(o["payment_tx"].as_str().unwrap()).await.unwrap();
     assert_eq!(tx.state, "PENDING");

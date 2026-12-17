@@ -62,6 +62,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/settings/lightning/detect-ip", post(routes::lightning::detect_ip))
         // inbound channels bought at Amboss Magma
         .route("/api/liquidity/magma", get(routes::liquidity::magma))
+        .route(
+            "/api/liquidity/magma/session",
+            get(routes::liquidity::magma_session).post(routes::liquidity::reveal_magma_session),
+        )
         .route("/api/liquidity/magma/orders", post(routes::liquidity::order))
         .route("/api/liquidity/orders", get(routes::liquidity::orders))
         .route(
@@ -174,6 +178,10 @@ pub fn router(state: AppState) -> Router {
             post(routes::domains::njalla_buy).delete(routes::domains::njalla_buy_cancel),
         )
         .route("/api/dns-providers/njalla/credentials", get(routes::domains::njalla_credentials))
+        .route(
+            "/api/dns-providers/njalla/{id}/token",
+            get(routes::domains::njalla_token).post(routes::domains::reveal_njalla_token),
+        )
         .route(
             "/api/dns-providers/{id}",
             patch(routes::domains::update_provider).delete(routes::domains::remove_provider),

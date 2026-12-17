@@ -880,6 +880,24 @@ pub async fn njalla_credentials(
     Ok(Json(service(&state)?.njalla_credentials().await?))
 }
 
+pub async fn njalla_token(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_owner()?;
+    Ok(Json(service(&state)?.njalla_token_view(id, false).await?))
+}
+
+pub async fn reveal_njalla_token(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_owner()?;
+    Ok(Json(service(&state)?.njalla_token_view(id, true).await?))
+}
+
 #[derive(Deserialize)]
 pub struct NjallaSearchQuery {
     provider_id: i64,

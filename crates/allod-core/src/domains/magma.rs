@@ -571,6 +571,7 @@ struct Order {
     opened_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
+    channel_ids_at_order: Option<String>,
 }
 
 const ORDER_COLS: &str =
@@ -578,7 +579,7 @@ const ORDER_COLS: &str =
     usd_cents, est_size_sat, size_sat, invoice, invoice_sat, payment_tx, paid_from, state, provider_status, \
     seller_pubkey, seller_alias, user_channel_id, lease_blocks, fee_rate_cap_ppm, \
     base_fee_cap_sat, invoice_expires_at, error, next_check_at, paid_at, \
-    opened_at, created_at, updated_at FROM liquidity_orders";
+    opened_at, created_at, updated_at, channel_ids_at_order FROM liquidity_orders";
 
 fn order_row(r: &AnyRow) -> Result<Order, sqlx::Error> {
     Ok(Order {
@@ -608,6 +609,7 @@ fn order_row(r: &AnyRow) -> Result<Order, sqlx::Error> {
         opened_at: r.try_get("opened_at")?,
         created_at: r.try_get("created_at")?,
         updated_at: r.try_get("updated_at")?,
+        channel_ids_at_order: r.try_get("channel_ids_at_order")?,
     })
 }
 
@@ -849,6 +851,16 @@ impl DomainService {
         }))
     }
 
+    /// The anonymous Amboss session key, masked by default and owner-only when revealed.
+    pub fn magma_session(&self, reveal: bool) -> Result<Value, DomainError> {
+        let Some(session) = self.secrets.read(SESSION_SECRET)? else {
+            return Ok(json!({ "available": false, "session": Value::Null }));
+        };
+        Ok(
+            json!({ "available": true, "session": if reveal { json!(session.as_str()) } else { json!("******") }, "revealed": reveal }),
+        )
+    }
+
     pub async fn liquidity_orders(&self) -> Result<Vec<Value>, DomainError> {
         let rows = sqlx::query(&format!("{ORDER_COLS} ORDER BY id DESC LIMIT 50"))
             .fetch_all(&self.pool)
@@ -912,10 +924,22 @@ impl DomainService {
         }
         let idem = random_key();
         let t = now();
+        let channel_ids_at_order = serde_json::to_string(
+            &self
+                .node()
+                .map_err(|e| DomainError::Conflict(e.to_string()))?
+                .list_channels()
+                .await
+                .map_err(|e| DomainError::Conflict(format!("the Lightning node: {e}")))?
+                .into_iter()
+                .map(|c| c.user_channel_id)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|e| DomainError::Conflict(format!("channel snapshot: {e}")))?;
         let id: i64 = sqlx::query(
             "INSERT INTO liquidity_orders (provider, idempotency_key, connection_uri, private, \
-             usd_cents, est_size_sat, state, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'ordering', $7, $7) RETURNING id",
+             usd_cents, est_size_sat, channel_ids_at_order, state, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'ordering', $8, $8) RETURNING id",
         )
         .bind(PROVIDER)
         .bind(&idem)
@@ -923,6 +947,7 @@ impl DomainService {
         .bind(private)
         .bind(usd_cents as i64)
         .bind(est as i64)
+        .bind(channel_ids_at_order)
         .bind(t)
         .fetch_one(&self.pool)
         .await?
@@ -1442,10 +1467,13 @@ impl DomainService {
         let node = self.node().map_err(|e| e.to_string())?;
         // Magma shows no seller (only the order's transaction): the order is open once the
         // node has a new inbound channel of about its size.
+        let payment_settled = external || matches!(&sent, Sent::Yes(tx) if tx.state == "SETTLED");
         if r.seller_pubkey.is_none() && o.seller_pubkey.is_none() && !OPEN_STATES.contains(&status)
         {
-            if let Some(channel) = self.match_channel_by_size(o).await? {
-                return self.opened(o, Some(channel)).await;
+            if payment_settled {
+                if let Some(channel) = self.match_channel_by_size(o).await? {
+                    return self.opened(o, Some(channel)).await;
+                }
             }
             return Ok(CHECK_EVERY_SECS);
         }
@@ -1472,6 +1500,9 @@ impl DomainService {
         let settled = matches!(&sent, Sent::Yes(tx) if tx.state == "SETTLED");
         if channel.is_none() && !settled && !external {
             // Magma says open, but neither the node nor the payment shows it yet.
+            return Ok(CHECK_EVERY_SECS);
+        }
+        if !settled && !external {
             return Ok(CHECK_EVERY_SECS);
         }
         self.opened(o, channel).await
@@ -1529,10 +1560,15 @@ impl DomainService {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
+        let Some(snapshot) = o.channel_ids_at_order.as_deref() else {
+            return Ok(None);
+        };
+        let existing: Vec<String> = serde_json::from_str(snapshot).map_err(|e| e.to_string())?;
         let size = o.size_sat.unwrap_or(o.est_size_sat).max(0) as u64;
         Ok(channels
             .into_iter()
             .filter(|c| !c.is_outbound && !taken.contains(&c.user_channel_id))
+            .filter(|c| !existing.contains(&c.user_channel_id))
             .filter(|c| c.capacity_sat * 2 >= size && c.capacity_sat <= size * 2)
             .min_by_key(|c| c.capacity_sat.abs_diff(size))
             .map(|c| c.user_channel_id))

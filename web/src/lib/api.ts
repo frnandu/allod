@@ -789,6 +789,8 @@ export const magma = {
     api.post<LiquidityOrder>(`${MAGMA}/orders`, body),
   pay: (id: number, amount_sat: number) => api.post<LiquidityOrder>(`/api/liquidity/orders/${id}/pay`, { amount_sat }),
   cancel: (id: number) => api.del<LiquidityOrder>(`/api/liquidity/orders/${id}`),
+  session: () => api.get<{ available: boolean; session: string | null; revealed?: boolean }>("/api/liquidity/magma/session"),
+  revealSession: () => api.post<{ available: boolean; session: string | null; revealed?: boolean }>("/api/liquidity/magma/session"),
 };
 
 /** US cents Magma asks for `size` inbound sats (at least its $5 minimum), as the server
@@ -1710,6 +1712,8 @@ export const domains = {
   njallaBuyCancel: () => api.del<Domains>("/api/njalla/buy"),
   njallaCredentials: () =>
     api.get<{ email: string; password: string | null }>("/api/dns-providers/njalla/credentials"),
+  njallaToken: (id: number) => api.get<{ available: boolean; token: string | null; revealed: boolean }>(`/api/dns-providers/njalla/${id}/token`),
+  revealNjallaToken: (id: number) => api.post<{ available: boolean; token: string | null; revealed: boolean }>(`/api/dns-providers/njalla/${id}/token`),
   addGateway: (
     body:
       | { provider: "manual"; ipv4: string; mode: "dedicated" | "shared"; label?: string }

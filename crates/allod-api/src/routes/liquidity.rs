@@ -29,6 +29,22 @@ pub async fn magma(State(state): State<AppState>, _auth: Auth) -> Result<Json<Va
     Ok(Json(v))
 }
 
+pub async fn magma_session(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_owner()?;
+    Ok(Json(service(&state)?.magma_session(false)?))
+}
+
+pub async fn reveal_magma_session(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Json<Value>, ApiError> {
+    auth.require_owner()?;
+    Ok(Json(service(&state)?.magma_session(true)?))
+}
+
 #[derive(Deserialize)]
 pub struct OrderRequest {
     /// Inbound sats wanted (Magma rounds to its price in US cents).
