@@ -54,6 +54,7 @@ export function BuyChannel() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        <MagmaSession />
         {!data.mainnet ? (
           <Alert tone="info" title="Mainnet only">
             Magma sells channels on mainnet only.
@@ -131,5 +132,34 @@ export function BuyChannel() {
       </CardContent>
       {paying && <BuyLiquidityDialog key={paying.id} order={paying} onClose={() => setPaying(null)} />}
     </Card>
+  );
+}
+
+function MagmaSession() {
+  const [session, setSession] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const reveal = async () => {
+    if (!window.confirm("This reveals Amboss account access. Keep it private and never paste it into chat or logs.")) return;
+    setBusy(true);
+    try {
+      const v = await magma.revealSession();
+      setSession(v.session);
+      setRevealed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="rounded-lg border border-line p-3 text-sm">
+      <p className="font-medium">Magma dashboard session</p>
+      <p className="text-xs text-muted">Use this session key to access the Amboss dashboard account used for purchases.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span className="font-mono text-xs">{session ?? "******"}</span>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void reveal()}>
+          {revealed ? "Reveal again" : "Reveal session"}
+        </Button>
+      </div>
+    </div>
   );
 }

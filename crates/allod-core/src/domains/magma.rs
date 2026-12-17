@@ -851,6 +851,16 @@ impl DomainService {
         }))
     }
 
+    /// The anonymous Amboss session key, masked by default and owner-only when revealed.
+    pub fn magma_session(&self, reveal: bool) -> Result<Value, DomainError> {
+        let Some(session) = self.secrets.read(SESSION_SECRET)? else {
+            return Ok(json!({ "available": false, "session": Value::Null }));
+        };
+        Ok(
+            json!({ "available": true, "session": if reveal { json!(session.as_str()) } else { json!("******") }, "revealed": reveal }),
+        )
+    }
+
     pub async fn liquidity_orders(&self) -> Result<Vec<Value>, DomainError> {
         let rows = sqlx::query(&format!("{ORDER_COLS} ORDER BY id DESC LIMIT 50"))
             .fetch_all(&self.pool)

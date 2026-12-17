@@ -1100,6 +1100,7 @@ function ProviderRow({
           </span>
           {p.error && <span className="block text-xs text-danger">{p.error}</span>}
           {account && <AccountLogin kind={account} />}
+          {p.kind === "njalla" && <NjallaToken id={p.id} />}
         </span>
         <span className="flex gap-1">
           <Button variant="ghost" size="sm" onClick={() => setEditing(!editing)}>
@@ -1147,6 +1148,40 @@ function ProviderRow({
       )}
       {error && <Alert tone="danger" title="DNS provider">{error}</Alert>}
     </div>
+  );
+}
+
+function NjallaToken({ id }: { id: number }) {
+  const [token, setToken] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    setBusy(true);
+    try {
+      const v = revealed ? await api.revealNjallaToken(id) : await api.njallaToken(id);
+      setToken(v.token);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-muted">Login token:</span>
+      <span className="font-mono">{token ?? "******"}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        disabled={busy}
+        onClick={() => {
+          if (!revealed && !window.confirm("This reveals Njalla API access. Keep it private and do not paste it into chat or logs.")) return;
+          setRevealed(true);
+          void load();
+        }}
+      >
+        {revealed ? "Reload token" : "Reveal token"}
+      </Button>
+    </span>
   );
 }
 
