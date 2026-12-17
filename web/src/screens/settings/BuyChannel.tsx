@@ -1,4 +1,5 @@
 import { useState } from "react";
+import useSWR from "swr";
 import { ArrowRight } from "@phosphor-icons/react";
 import { Link } from "react-router";
 import {
@@ -14,7 +15,7 @@ import { Alert } from "../../components/ui/alert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
-import { magma, type LiquidityOrder } from "../../lib/api";
+import { fetcher, magma, type Channel, type LiquidityOrder } from "../../lib/api";
 import { satAmount } from "../../lib/format";
 import { NodeLabel } from "../../components/NodeLabel";
 
@@ -22,6 +23,7 @@ import { NodeLabel } from "../../components/NodeLabel";
  * and their orders. */
 export function BuyChannel() {
   const { data, error, mutate } = useMagma();
+  const { data: channels } = useSWR<Channel[]>("/api/channels", fetcher);
   const [paying, setPaying] = useState<LiquidityOrder | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -98,7 +100,9 @@ export function BuyChannel() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 font-medium">
-                      {o.state === "open" ? "Channel " : ""}{satAmount(o.size_sat ?? o.est_size_sat)}{o.state === "open" ? " capacity" : " inbound"}
+                      {o.state === "open" && channels?.find((c) => c.user_channel_id === o.user_channel_id)
+                        ? "Channel "
+                        : ""}{satAmount(channels?.find((c) => c.user_channel_id === o.user_channel_id)?.capacity_sat ?? o.size_sat ?? o.est_size_sat)}{o.state === "open" ? " capacity" : " inbound"}
                       <ArrowRight size={16} className="text-muted transition group-hover:translate-x-0.5" />
                     </span>
                     <Badge tone={s.tone}>{s.text}</Badge>
@@ -107,7 +111,7 @@ export function BuyChannel() {
                     <span>{dollars(o.usd_cents)}</span>
                     {o.invoice_sat != null && <span>{satAmount(o.invoice_sat)}</span>}
                     {o.seller_alias && <span>from {o.seller_alias}</span>}
-                    {o.seller_pubkey && <span className="flex items-center gap-1"><NodeLabel pubkey={o.seller_pubkey} alias={o.seller_alias} aliasOnly />{o.user_channel_id && <Link className="text-accent underline" to={`/node/channels?channel=${encodeURIComponent(o.user_channel_id)}`} onClick={(e) => e.stopPropagation()}>channel</Link>}</span>}
+                    {o.seller_pubkey && <span className="flex items-center gap-1"><NodeLabel pubkey={o.seller_pubkey} alias={channels?.find((c) => c.user_channel_id === o.user_channel_id)?.alias ?? o.seller_alias} aliasOnly />{o.user_channel_id && <Link className="text-accent underline" to={`/node/channels?channel=${encodeURIComponent(o.user_channel_id)}`} onClick={(e) => e.stopPropagation()}>channel</Link>}</span>}
                     <span>{o.private ? "private" : "public"}</span>
                     {o.paid_from === "external" && <span>paid from another wallet</span>}
                     {o.lease_ends_at ? (

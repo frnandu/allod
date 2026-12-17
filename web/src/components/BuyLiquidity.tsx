@@ -8,7 +8,7 @@ import { Alert } from "./ui/alert";
 import { Button, type ButtonProps } from "./ui/button";
 import { CopyButton, Disclosure, Modal, Tabs } from "./ui/extras";
 import { Input } from "./ui/input";
-import { fetcher, magma, MAGMA, magmaCents, type Balances, type LiquidityOrder, type MagmaView } from "../lib/api";
+import { fetcher, magma, MAGMA, magmaCents, type Balances, type Channel, type LiquidityOrder, type MagmaView } from "../lib/api";
 import { parseSats, satAmount } from "../lib/format";
 import { cn } from "../lib/utils";
 import { NodeLabel } from "./NodeLabel";
@@ -110,6 +110,7 @@ export function BuyLiquidityDialog({
   order?: LiquidityOrder;
 }) {
   const { data, mutate } = useMagma();
+  const { data: channels } = useSWR<Channel[]>("/api/channels", fetcher);
   const [ordered, setOrdered] = useState<LiquidityOrder | null>(start ?? null);
   const [busy, setBusy] = useState(false);
   // The order as the list shows it now: the dialog follows its state.
@@ -119,9 +120,10 @@ export function BuyLiquidityDialog({
       {!data ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : order ? (
-        <PayStep
+      <PayStep
           data={data}
           order={order}
+        channel={channels?.find((c) => c.user_channel_id === order.user_channel_id)}
           busy={busy}
           setBusy={setBusy}
           refresh={() => void mutate()}
@@ -367,7 +369,7 @@ function timeLeft(secs: number) {
 }
 
 /** The order's terms: what is bought, how long the seller keeps it, until when it can be paid. */
-function OrderTerms({ order, waiting }: { order: LiquidityOrder; waiting: boolean }) {
+function OrderTerms({ order, waiting, channel }: { order: LiquidityOrder; waiting: boolean; channel?: Channel }) {
   const now = useNow(waiting && order.invoice_expires_at != null);
   const left = order.invoice_expires_at != null ? order.invoice_expires_at - Math.floor(now / 1000) : null;
   const caps = [
@@ -376,8 +378,10 @@ function OrderTerms({ order, waiting }: { order: LiquidityOrder; waiting: boolea
   ].filter(Boolean);
   return (
     <dl className="space-y-1.5 rounded-xl border border-line p-3" aria-label="Order terms">
-      <Row label={order.state === "open" ? "Channel capacity" : "Inbound"}>
-        {order.size_sat != null ? (
+      <Row label={channel ? "Channel capacity" : order.state === "open" ? "Channel capacity" : "Inbound"}>
+        {channel ? (
+          satAmount(channel.capacity_sat)
+        ) : order.size_sat != null ? (
           satAmount(order.size_sat)
         ) : (
           <>
@@ -389,7 +393,7 @@ function OrderTerms({ order, waiting }: { order: LiquidityOrder; waiting: boolea
       <Row label="Price">{dollars(order.usd_cents)}</Row>
       {order.order_id && <Row label="Magma order"><span className="font-mono text-xs">{order.order_id}</span></Row>}
       {order.provider_status && <Row label="Magma status">{PROGRESS[order.provider_status] ?? order.provider_status}</Row>}
-      {order.seller_pubkey && <Row label="Channel peer"><NodeLabel pubkey={order.seller_pubkey} alias={order.seller_alias} /></Row>}
+      {order.seller_pubkey && <Row label="Channel peer"><NodeLabel pubkey={order.seller_pubkey} alias={channel?.alias ?? order.seller_alias} /></Row>}
       {order.user_channel_id && <Row label="Channel"><Link className="text-accent underline" to={`/node/channels?channel=${encodeURIComponent(order.user_channel_id)}`}>Open channel details</Link></Row>}
       <Row label="Kept open">
         {order.lease_blocks ? leaseText(order.lease_blocks) : <span className="text-muted">the seller&apos;s promise shows shortly</span>}
@@ -421,6 +425,7 @@ const shortInvoice = (i: string) => (i.length > 40 ? `${i.slice(0, 24)}…${i.sl
 function PayStep({
   data,
   order,
+  channel,
   busy,
   setBusy,
   refresh,
@@ -428,6 +433,7 @@ function PayStep({
 }: {
   data: MagmaView;
   order: LiquidityOrder;
+  channel?: Channel;
   busy: boolean;
   setBusy: (b: boolean) => void;
   refresh: () => void;
@@ -462,7 +468,7 @@ function PayStep({
       <div>
         <Amount msat={sats * 1000} big />
       </div>
-      <OrderTerms order={order} waiting={waiting} />
+      <OrderTerms order={order} waiting={waiting} channel={channel} />
       {!waiting ? (
         <Alert tone={s.tone === "danger" ? "danger" : "info"} title={s.text}>
           {order.state === "paying"
