@@ -1,4 +1,4 @@
-import { At, Bell, CurrencyBtc, Globe, IdentificationCard, Key, Lightning, Monitor, ShieldCheck, Warning, WifiHigh, type Icon } from "@phosphor-icons/react";
+import { At, Bell, CurrencyBtc, Globe, IdentificationCard, Key, Lightning, Monitor, ShieldCheck, Warning, WifiHigh, LockKey, type Icon } from "@phosphor-icons/react";
 import { NavLink, Outlet } from "react-router";
 import useSWR from "swr";
 import { fetcher, type InfoResponse, type NetworkStatus } from "../../lib/api";
@@ -25,6 +25,7 @@ export const SETTINGS_SECTIONS: {
   { to: "/settings/domains", label: "Domains", hint: "Your domains and DNS", icon: Globe },
   { to: "/settings/nip05", label: "Nostr names (NIP-05)", hint: "Names on your domains", icon: IdentificationCard },
   { to: "/settings/gateways", label: "Gateways", hint: "Hide your home IP", icon: ShieldCheck },
+  { to: "/settings/vpn", label: "VPN", hint: "WireGuard devices", icon: LockKey },
   { to: "/settings/network", label: "Network", hint: "Wi-Fi", icon: WifiHigh, appliance: true },
 ];
 

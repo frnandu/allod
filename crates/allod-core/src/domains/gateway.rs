@@ -12,6 +12,7 @@ use super::{now, store, Domain, DomainError, DomainService, Gateway};
 
 /// The home end's WireGuard private key (one for all gateways).
 const HOME_KEY: &str = "wireguard_home";
+const VPN_DEVICES_CONFIG: &str = "vpn.devices";
 /// One gateway's tunnel, derived from the gateway's WireGuard public key, so tunnels of
 /// different Allod installations on one server never collide: its id names the
 /// interface (`allod-<id>`), units and files there; its UDP port is never 51820 (a VPN
@@ -66,8 +67,8 @@ const ALLOD_RELAY: &str = include_str!("../../../../deploy/relay/allod-relay");
 /// Port the home tunnel serves each gateway's domain list on (inside the tunnel only).
 pub const ROUTES_PORT: u16 = 8089;
 /// Version of the setup script's features: LNVPS gateways with an older one are set up
-/// again when they need a newer feature (2: Lightning port forwarding).
-pub const SCRIPT_VERSION: u32 = 2;
+/// again when they need a newer feature.
+pub const SCRIPT_VERSION: u32 = 6;
 
 /// Lightning through the gateway (SPEC §12.7.2), in every setup script: a timer asks the
 /// node over the tunnel which public port (if any) to pass on to its Lightning port, so
@@ -162,6 +163,20 @@ fn gateway_secret(id: i64) -> String {
     format!("gateway_{id}_wg")
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VpnDevice {
+    pub id: String,
+    pub name: String,
+    pub gateway_id: i64,
+    pub address: String,
+    pub public_key: String,
+    pub created_at: i64,
+}
+
+fn vpn_secret(id: &str) -> String {
+    format!("vpn_device_{id}")
+}
+
 /// A new WireGuard private key, base64.
 fn new_private_key() -> String {
     let mut secret = [0u8; 32];
@@ -235,6 +250,121 @@ struct TunnelStatus {
 }
 
 impl DomainService {
+    async fn vpn_devices(&self) -> Result<Vec<VpnDevice>, DomainError> {
+        let Some(raw) = self.db.config_get(VPN_DEVICES_CONFIG).await? else {
+            return Ok(Vec::new());
+        };
+        Ok(serde_json::from_str(&raw.value).unwrap_or_default())
+    }
+
+    async fn save_vpn_devices(&self, devices: &[VpnDevice]) -> Result<(), DomainError> {
+        self.db
+            .config_set(
+                VPN_DEVICES_CONFIG,
+                &serde_json::to_string(devices)
+                    .map_err(|e| DomainError::Internal(e.to_string()))?,
+                false,
+            )
+            .await?;
+        if let Some(dir) = &self.cfg.tunnel_dir {
+            let mut by_gateway = std::collections::BTreeMap::<i64, String>::new();
+            for d in devices {
+                by_gateway
+                    .entry(d.gateway_id)
+                    .or_default()
+                    .push_str(&format!("{} {}\n", d.public_key, d.address));
+            }
+            let gateways = store::list_gateways(&self.pool).await?;
+            let routes = dir.join("routes");
+            let _ = std::fs::create_dir_all(&routes);
+            for g in gateways {
+                if let Some(t) = self.tunnel(g.id) {
+                    allod_keys::write_file_with_mode(
+                        &routes.join(format!("{}.vpn", t.id)),
+                        &by_gateway.remove(&g.id).unwrap_or_default(),
+                        0o644,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn vpn_view(&self) -> Result<Value, DomainError> {
+        let gateways = store::list_gateways(&self.pool).await?;
+        let devices = self.vpn_devices().await?;
+        Ok(
+            json!({"available": gateways.iter().any(|g| g.state == "active"), "gateways": gateways.iter().map(|g| json!({"id": g.id, "label": g.label, "state": g.state, "ipv4": g.ipv4, "tunnel": self.tunnel(g.id).map(|t| json!({"gateway_ip": t.gateway_ip, "port": t.port}))})).collect::<Vec<_>>(), "devices": devices}),
+        )
+    }
+
+    pub async fn vpn_add(&self, name: &str, gateway_id: i64) -> Result<Value, DomainError> {
+        let g = store::gateway(&self.pool, gateway_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("gateway".into()))?;
+        check_ready(&g)?;
+        let t = self
+            .tunnel(gateway_id)
+            .ok_or_else(|| DomainError::Internal("bad gateway key".into()))?;
+        let mut devices = self.vpn_devices().await?;
+        let id = hex::encode(rand::random::<[u8; 16]>());
+        let key = new_private_key();
+        let public = public_key(&key).ok_or_else(|| DomainError::Internal("bad VPN key".into()))?;
+        let prefix = t.gateway_ip.rsplit_once('.').map(|(p, _)| p).unwrap_or("10.64.0");
+        let used = devices
+            .iter()
+            .filter_map(|d| d.address.strip_suffix("/32"))
+            .filter_map(|s| s.rsplit_once('.').and_then(|(_, n)| n.parse::<u8>().ok()))
+            .collect::<std::collections::HashSet<_>>();
+        let host = (10..=254)
+            .find(|n| !used.contains(n) && *n != 1 && *n != 2)
+            .ok_or_else(|| DomainError::Conflict("VPN gateway subnet is full".into()))?;
+        let address = format!("{prefix}.{host}/32");
+        self.secrets.write(&vpn_secret(&id), &key)?;
+        devices.push(VpnDevice {
+            id: id.clone(),
+            name: name.trim().to_string(),
+            gateway_id,
+            address: address.clone(),
+            public_key: public,
+            created_at: now(),
+        });
+        self.save_vpn_devices(&devices).await?;
+        self.trigger();
+        Ok(json!({"id": id, "name": name.trim(), "address": address}))
+    }
+
+    pub async fn vpn_config(&self, id: &str) -> Result<String, DomainError> {
+        let d = self
+            .vpn_devices()
+            .await?
+            .into_iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| DomainError::NotFound("VPN device".into()))?;
+        let g = store::gateway(&self.pool, d.gateway_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("gateway".into()))?;
+        let t = self.tunnel(g.id).ok_or_else(|| DomainError::Internal("bad gateway key".into()))?;
+        let key = self
+            .secrets
+            .read(&vpn_secret(id))?
+            .ok_or_else(|| DomainError::Internal("VPN key missing".into()))?;
+        let gateway_public = public_key(&self.gateway_key(g.id)?)
+            .ok_or_else(|| DomainError::Internal("bad gateway key".into()))?;
+        Ok(format!("[Interface]\nPrivateKey = {}\nAddress = {}\nDNS = 1.1.1.1\nMTU = 1280\n\n[Peer]\nPublicKey = {gateway_public}\nEndpoint = {}:{}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n", key.as_str(), d.address, g.ipv4.ok_or_else(|| DomainError::BadRequest("gateway has no public IPv4".into()))?, t.port))
+    }
+
+    pub async fn vpn_remove(&self, id: &str) -> Result<(), DomainError> {
+        let mut devices = self.vpn_devices().await?;
+        if !devices.iter().any(|d| d.id == id) {
+            return Err(DomainError::NotFound("VPN device".into()));
+        }
+        devices.retain(|d| d.id != id);
+        self.secrets.remove(&vpn_secret(id))?;
+        self.save_vpn_devices(&devices).await?;
+        self.trigger();
+        Ok(())
+    }
     /// The home end's private key, made on first use.
     fn home_key(&self) -> Result<String, DomainError> {
         if let Some(k) = self.secrets.read(HOME_KEY)? {
@@ -411,9 +541,13 @@ impl DomainService {
             gateways.iter().filter_map(|g| self.tunnel(g.id)).map(|t| t.id).collect();
         if let Ok(entries) = std::fs::read_dir(&routes) {
             for e in entries.flatten() {
-                // `<id>` (domains) and `<id>.lightning` (Lightning port, SPEC §12.7.2).
+                // `<id>` (domains), `<id>.lightning`, and `<id>.vpn` all belong
+                // to the same gateway. Do not remove live VPN peer lists.
                 let name = e.file_name().to_string_lossy().to_string();
-                let id = name.strip_suffix(".lightning").unwrap_or(&name);
+                let id = name
+                    .strip_suffix(".lightning")
+                    .or_else(|| name.strip_suffix(".vpn"))
+                    .unwrap_or(&name);
                 if !ids.iter().any(|i| i == id) {
                     let _ = std::fs::remove_file(e.path());
                 }
@@ -435,6 +569,27 @@ impl DomainService {
                     errors.push(format!("tunnel: cannot write {}: {e}", file.display()));
                 }
             }
+        }
+        // Recreate peer lists after restarts and older reconciles that removed them.
+        // A gateway with no devices still gets an empty file for reliable refresh.
+        match self.vpn_devices().await {
+            Ok(devices) => {
+                for g in gateways {
+                    let Some(t) = self.tunnel(g.id) else { continue };
+                    let peers: String = devices
+                        .iter()
+                        .filter(|d| d.gateway_id == g.id)
+                        .map(|d| format!("{} {}\n", d.public_key, d.address))
+                        .collect();
+                    let path = routes.join(format!("{}.vpn", t.id));
+                    if std::fs::read_to_string(&path).ok().as_deref() != Some(peers.as_str()) {
+                        if let Err(e) = allod_keys::write_file_with_mode(&path, &peers, 0o644) {
+                            errors.push(format!("tunnel: cannot write {}: {e}", path.display()));
+                        }
+                    }
+                }
+            }
+            Err(e) => errors.push(format!("tunnel: VPN devices: {e}")),
         }
         let status: Option<TunnelStatus> = std::fs::read_to_string(dir.join("status.json"))
             .ok()
@@ -514,6 +669,7 @@ pub fn setup_script(
     domains: &[String],
 ) -> String {
     let (gw, home, ifname, id) = (&t.gateway_ip, &t.home_ip, &t.ifname, &t.id);
+    let public_ip = g.ipv4.as_deref().unwrap_or("0.0.0.0");
     let label = g.label.replace(['\n', '\''], " ");
     let mut s = format!(
         r#"#!/bin/sh
@@ -657,6 +813,8 @@ table ip allod_{id} {{
   chain prerouting {{
     type nat hook prerouting priority dstnat; policy accept;
     iifname != "{ifname}" tcp dport 443 dnat to {home}:443
+    # VPN clients reaching this gateway's public HTTPS address need hairpin NAT.
+    iifname "{ifname}" ip saddr {gw}/24 ip daddr {public_ip} tcp dport 443 dnat to {home}:443
   }}
   chain postrouting {{
     type nat hook postrouting priority srcnat; policy accept;
@@ -699,6 +857,65 @@ echo "Allod gateway ready (dedicated): port 443 -> {home}"
 "#,
         ));
     }
+    // Personal VPN clients are peers on the gateway's existing WireGuard interface.
+    // Allod publishes public keys and addresses over the already-authenticated tunnel.
+    s.push_str(&format!(r#"
+# Personal VPN devices (Settings -> VPN): refresh peers and NAT every minute.
+need curl || apt_get install -y -qq curl >/dev/null
+need iptables || apt_get install -y -qq iptables >/dev/null
+cat >/usr/local/sbin/allod-gateway-vpn-{id} <<'VPN_EOF'
+#!/bin/sh
+set -eu
+peers=$(curl -fsS -m 10 http://{home}:{routes_port}/{id}.vpn) || exit 0  # tunnel down: keep peers
+# Remove devices no longer on Allod's list; preserve the home tunnel peer.
+wg show {ifname} peers | while read -r pub; do
+  [ "$pub" = "{home_pub}" ] && continue
+  printf '%s\n' "$peers" | cut -d' ' -f1 | grep -qxF "$pub" || wg set {ifname} peer "$pub" remove
+done
+while read -r pub addr; do
+  [ -n "$pub" ] && [ -n "$addr" ] || continue
+  wg set {ifname} peer "$pub" allowed-ips "$addr"
+done <<EOF
+$peers
+EOF
+sysctl -qw net.ipv4.ip_forward=1
+# An nft accept in a separate chain does not override Docker/UFW's iptables
+# FORWARD drop. Insert narrow rules ahead of their forwarding chains.
+if command -v iptables >/dev/null 2>&1; then
+  iptables -C FORWARD -i {ifname} -s {gw}/24 -j ACCEPT 2>/dev/null ||
+    iptables -I FORWARD 1 -i {ifname} -s {gw}/24 -j ACCEPT
+  iptables -C FORWARD -o {ifname} -d {gw}/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null ||
+    iptables -I FORWARD 1 -o {ifname} -d {gw}/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+fi
+nft delete table ip allod_{id}_vpn 2>/dev/null || true
+nft -f - <<NFT
+table ip allod_{id}_vpn {{
+  chain postrouting {{ type nat hook postrouting priority srcnat; policy accept; oifname != "{ifname}" ip saddr {gw}/24 masquerade; }}
+  chain forward {{ type filter hook forward priority filter; policy accept; iifname "{ifname}" accept; oifname "{ifname}" ct state established,related accept; }}
+}}
+NFT
+VPN_EOF
+chmod 755 /usr/local/sbin/allod-gateway-vpn-{id}
+cat >/etc/systemd/system/allod-gateway-vpn-{id}.service <<'VPN_EOF'
+[Unit]
+After=network-online.target wg-quick@{ifname}.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/allod-gateway-vpn-{id}
+VPN_EOF
+cat >/etc/systemd/system/allod-gateway-vpn-{id}.timer <<'VPN_EOF'
+[Unit]
+Description=Refresh Allod VPN devices
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+[Install]
+WantedBy=timers.target
+VPN_EOF
+systemctl daemon-reload
+systemctl enable --now allod-gateway-vpn-{id}.timer >/dev/null 2>&1
+/usr/local/sbin/allod-gateway-vpn-{id} || true
+"#, id = id, home = home, home_pub = home_pub, routes_port = ROUTES_PORT, ifname = ifname, gw = gw));
     s.push_str(&lightning_section(t));
     s
 }
@@ -784,6 +1001,11 @@ mod tests {
         assert!(d.contains("PublicKey = HOMEPUB"));
         assert!(d.contains(&format!("AllowedIPs = {home}/32")));
         assert!(d.contains(&format!("dnat to {home}:443")));
+        assert!(d.contains(&format!("iifname \"{}\" ip saddr {gw_ip}/24 ip daddr 203.0.113.10 tcp dport 443 dnat to {home}:443", t.ifname)));
+        assert!(
+            d.contains(&format!("iptables -I FORWARD 1 -i {} -s {gw_ip}/24 -j ACCEPT", t.ifname))
+        );
+        assert!(d.contains(&format!("iptables -I FORWARD 1 -o {} -d {gw_ip}/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", t.ifname)));
         assert!(d.contains(&format!("/etc/wireguard/{}.conf", t.ifname)));
         assert!(d.contains(&format!("table ip allod_{}", t.id)));
         assert!(!d.contains("allod-relay route add"));

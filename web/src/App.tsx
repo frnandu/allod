@@ -22,6 +22,7 @@ import { NotificationSettings } from "./screens/settings/Notifications";
 import { LightningAddressSettings } from "./screens/settings/LightningAddresses";
 import { DomainSettings } from "./screens/settings/Domains";
 import { GatewaySettings } from "./screens/settings/Gateways";
+import { VpnSettings } from "./screens/settings/Vpn";
 import { LightningSettings } from "./screens/settings/Lightning";
 import { SettingsLayout } from "./screens/settings/SettingsLayout";
 import { Channels } from "./screens/node/Channels";
@@ -170,6 +171,7 @@ export const routes: RouteObject[] = [
           { path: "domains", element: <DomainSettings /> },
           { path: "nip05", element: <Nip05Settings /> },
           { path: "gateways", element: <GatewaySettings /> },
+          { path: "vpn", element: <VpnSettings /> },
           { path: "public-name", element: <Navigate to="/settings/lightning-addresses" replace /> },
           { path: "network", element: <NetworkSettings /> },
         ],

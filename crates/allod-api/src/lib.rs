@@ -60,6 +60,9 @@ pub fn router(state: AppState) -> Router {
             get(routes::lightning::liquidity).put(routes::lightning::set_liquidity),
         )
         .route("/api/settings/lightning/detect-ip", post(routes::lightning::detect_ip))
+        .route("/api/settings/vpn", get(routes::vpn::get).post(routes::vpn::add))
+        .route("/api/settings/vpn/{id}", delete(routes::vpn::remove))
+        .route("/api/settings/vpn/{id}/config", get(routes::vpn::config))
         // inbound channels bought at Amboss Magma
         .route("/api/liquidity/magma", get(routes::liquidity::magma))
         .route(
@@ -188,6 +191,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/gateways", post(routes::domains::add_gateway))
         .route("/api/gateways/lnvps/quote", get(routes::domains::lnvps_quote))
+        .route("/api/gateways/lnvps/login-key", post(routes::domains::lnvps_login_key))
         .route("/api/gateways/lnvps/email", put(routes::domains::lnvps_email))
         .route("/api/gateways/shc/quote", get(routes::domains::shc_quote))
         .route(

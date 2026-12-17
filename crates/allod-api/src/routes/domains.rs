@@ -669,6 +669,17 @@ pub async fn lnvps_quote(
     Ok(Json(service(&state)?.lnvps_quote().await?))
 }
 
+/// Owner-only, audited reveal of the LNVPS account's derived Nostr login key.
+pub async fn lnvps_login_key(
+    State(state): State<AppState>,
+    auth: Auth,
+) -> Result<Response, ApiError> {
+    auth.require_owner()?;
+    let nsec = service(&state)?.lnvps_login_nsec()?;
+    audit(&state, "lnvps_login_key_revealed", json!({}), unix_now()).await;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(json!({"nsec": nsec}))).into_response())
+}
+
 #[derive(Deserialize)]
 pub struct PayExternally {
     paid: bool,
