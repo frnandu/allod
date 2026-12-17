@@ -54,7 +54,10 @@ export function stateLabel(o: LiquidityOrder): { text: string; tone: "neutral" |
     case "paying":
       return { text: "Paying…", tone: "accent" };
     case "paid":
-      return { text: `Paid: ${(o.provider_status && PROGRESS[o.provider_status]) || "waiting for the seller"}`, tone: "accent" };
+      return {
+        text: `Payment held — ${(o.provider_status && PROGRESS[o.provider_status]) || "waiting for the channel"}`,
+        tone: "accent",
+      };
     case "open":
       return { text: "Open", tone: "ok" };
     case "failed":
@@ -383,6 +386,8 @@ function OrderTerms({ order, waiting }: { order: LiquidityOrder; waiting: boolea
         )}
       </Row>
       <Row label="Price">{dollars(order.usd_cents)}</Row>
+      {order.order_id && <Row label="Magma order"><span className="font-mono text-xs">{order.order_id}</span></Row>}
+      {order.provider_status && <Row label="Magma status">{PROGRESS[order.provider_status] ?? order.provider_status}</Row>}
       <Row label="Kept open">
         {order.lease_blocks ? leaseText(order.lease_blocks) : <span className="text-muted">the seller&apos;s promise shows shortly</span>}
       </Row>
@@ -460,7 +465,7 @@ function PayStep({
           {order.state === "paying"
             ? "Main is paying the invoice."
             : order.state === "paid"
-              ? `The seller is paid only once the channel is open; if it never opens, ${payer} gets the sats back.`
+              ? `Payment is held by Magma. Your channel is not open yet. Keep waiting while Magma reports the seller's progress; if it never opens, ${payer} gets the sats back.`
               : order.state === "open"
                 ? "Your node can receive over the new channel."
                 : (order.error ?? "")}{" "}

@@ -105,11 +105,21 @@ export function BuyChannel() {
                   {o.error && <p className="text-xs text-danger">{o.error}</p>}
                   {o.state === "awaiting_payment" && (
                     <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPaying(o)}>
+                        Details
+                      </Button>
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void cancel(o)}>
                         Cancel
                       </Button>
                       <Button size="sm" disabled={busy} onClick={() => setPaying(o)}>
                         Pay
+                      </Button>
+                    </div>
+                  )}
+                  {o.state !== "awaiting_payment" && (
+                    <div className="flex justify-end">
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPaying(o)}>
+                        Details
                       </Button>
                     </div>
                   )}
