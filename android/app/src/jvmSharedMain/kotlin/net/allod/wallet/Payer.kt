@@ -18,7 +18,7 @@ data class PaidResult(val amountMsat: Long, val feesMsat: Long?, val preimage: S
 class PaymentOutcomeUnknown(val lookup: PaymentLookup, cause: Throwable) :
     Exception("The wallet did not confirm the payment in time. It may still go through.", cause)
 
-/** What identifies a payment in `list_transactions`: its hash, or the offer it paid. */
+/** What identifies a payment: its hash, or the offer it paid. */
 data class PaymentLookup(val paymentHash: String?, val offer: String?, val startedAt: Long)
 
 /** Which NWC method pays a target with this wallet, or why it cannot. */
@@ -82,26 +82,46 @@ suspend fun payTarget(w: WalletEntry, t: PayTarget, amountMsat: Long?, note: Str
     return PaidResult(paid, fees, result.optString("preimage").ifEmpty { null })
 }
 
+/** Whether `tx` is the payment looked for. */
+fun PaymentLookup.matches(tx: JSONObject): Boolean {
+    if (tx.optString("type") == "incoming") return false
+    val d = tx.optJSONObject("details") ?: JSONObject()
+    val hash = tx.optString("payment_hash").ifEmpty { d.optString("payment_hash") }
+    val paid = d.optString("offer").ifEmpty { tx.optString("offer") }
+    return paymentHash != null && hash.equals(paymentHash, ignoreCase = true) ||
+        offer != null && paid.equals(offer, ignoreCase = true)
+}
+
+/** Whether [findPayment] can find it over this connection. */
+fun PaymentLookup.canFind(w: WalletEntry): Boolean =
+    PaymentKey(paymentHash).canLookUp(w) || w.can("list_transactions")
+
 /**
- * Looks for the payment a timed-out request may have made: an outgoing transaction since it
- * started, with the same payment hash or for the same offer. Null when there is none (yet)
- * or the connection may not list transactions.
+ * Looks for the payment a timed-out request may have made, by its payment hash. A wallet cannot
+ * be asked for the payment of someone else's offer, so that one is looked for among the outgoing
+ * transactions since the request started. Null when there is none (yet) or the connection may
+ * not look.
  */
 suspend fun findPayment(w: WalletEntry, l: PaymentLookup): JSONObject? {
+    val since = l.startedAt - 120
+    val key = PaymentKey(l.paymentHash)
+    if (key.canLookUp(w)) {
+        try {
+            // An earlier attempt at the same invoice says nothing about this one.
+            return lookUp(w, key)?.takeIf { l.matches(it) && it.optLong("created_at") >= since }
+        } catch (e: NwcException) {
+            // Several payments of one invoice: the newest is the one, below.
+            if (e.code != "MULTIPLE_MATCHES") throw e
+        }
+    }
     if (!w.can("list_transactions")) return null
     val client = Wallets.client(w.id) ?: return null
     val page = client.request(
         "list_transactions",
-        JSONObject().put("type", "outgoing").put("from", l.startedAt - 120).put("limit", 50).put("unpaid", true),
+        JSONObject().put("type", "outgoing").put("from", since).put("limit", 50).put("unpaid", true),
     )
     val list = page.optJSONArray("transactions") ?: return null
-    return (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull { tx ->
-        val d = tx.optJSONObject("details") ?: JSONObject()
-        val hash = tx.optString("payment_hash").ifEmpty { d.optString("payment_hash") }
-        val offer = d.optString("offer").ifEmpty { tx.optString("offer") }
-        (l.paymentHash != null && hash.equals(l.paymentHash, ignoreCase = true)) ||
-            (l.offer != null && offer.equals(l.offer, ignoreCase = true))
-    }
+    return (0 until list.length()).map { list.getJSONObject(it) }.firstOrNull(l::matches)
 }
 
 /**

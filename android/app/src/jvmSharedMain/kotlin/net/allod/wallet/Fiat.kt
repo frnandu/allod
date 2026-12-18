@@ -281,6 +281,16 @@ object BalanceView {
     }
 
     val hidden get() = mode.value == Mode.HIDDEN
+
+    /**
+     * `sats` in fiat when that is how the owner looks at the balance, for amounts nobody entered;
+     * else null, as for one too small to be more than zero in fiat.
+     */
+    fun fiat(sats: Long?): String? {
+        val code = Fiat.currency.value
+        if (mode.value != Mode.FIAT || sats == null || code == null) return null
+        return Fiat.formatSats(sats)?.takeIf { it != Fiat.format(0.0, code) }
+    }
 }
 
 /**

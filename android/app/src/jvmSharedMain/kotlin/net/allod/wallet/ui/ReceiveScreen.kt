@@ -1,7 +1,21 @@
 package net.allod.wallet.ui
 
 import androidx.compose.ui.text.font.FontWeight
+import net.allod.wallet.AppLock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.merge
 import net.allod.wallet.pay.Bolt11
+import net.allod.wallet.pay.tapLink
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +69,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -80,7 +96,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import net.allod.wallet.WalletEntry
+import net.allod.wallet.BalanceView
+import net.allod.wallet.Fiat
+import net.allod.wallet.PAYMENT_RECEIVED
+import net.allod.wallet.PaymentKey
 import net.allod.wallet.Wallets
+import net.allod.wallet.arrived
+import net.allod.wallet.lookUp
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import net.allod.wallet.checkMadeInvoice
 import net.allod.wallet.checkMadeOffer
 
@@ -91,8 +115,14 @@ private sealed interface Code {
     data object Invoice : Code
 }
 
+/** How long a tap's payment is awaited over the whole screen: time to enter an amount and confirm. */
+private const val AWAIT_SECONDS = 90L
+
 /** What a code was asked for (`sats` null: any amount), to never show it for anything else. */
 private data class Asked(val code: Code, val sats: Long?, val description: String)
+
+/** A code made here, and what the wallet can be asked about its payment by. */
+private data class Made(val raw: String, val key: PaymentKey)
 
 /** BOLT12 requires a description in an offer with an amount; payers see it. */
 private const val DEFAULT_DESCRIPTION = "Payment"
@@ -120,6 +150,8 @@ fun ReceiveScreen(nav: Nav) {
     val picked = chosen?.takeIf { it in reusable } ?: reusable.firstOrNull()
     var single by remember { mutableStateOf(reusable.isEmpty()) }
     var amount by remember { mutableStateOf<Long?>(null) }
+    // The amount as it was entered, when that was in fiat.
+    var fiat by remember { mutableStateOf<String?>(null) }
     val code: Code = when {
         single || picked == null -> Code.Invoice
         amount == null || picked == Code.Offer -> picked
@@ -127,9 +159,9 @@ fun ReceiveScreen(nav: Nav) {
         else -> Code.Invoice
     }
     var description by remember { mutableStateOf("") }
-    val made = remember { mutableStateMapOf<Asked, String>() }
+    val made = remember { mutableStateMapOf<Asked, Made>() }
     val asked = Asked(code, amount, if (amount == null) "" else description.trim())
-    val raw = made[asked]
+    val raw = made[asked]?.raw
     var making by remember { mutableStateOf(false) }
     var makeError by remember { mutableStateOf<String?>(null) }
     var amountNeeded by remember { mutableStateOf(wallet.id in needAmount) }
@@ -146,9 +178,12 @@ fun ReceiveScreen(nav: Nav) {
             val client = Wallets.client(wallet.id)!!
             made[a] = if (a.code == Code.Offer) {
                 val text = a.description.ifEmpty { DEFAULT_DESCRIPTION }
-                client.makeOffer(a.sats, text).optString("offer").also { checkMadeOffer(wallet, it, a.sats, text) }
+                val r = client.makeOffer(a.sats, text)
+                val offer = r.optString("offer").also { checkMadeOffer(wallet, it, a.sats, text) }
+                Made(offer, PaymentKey(offerId = r.optString("offer_id").ifEmpty { null }))
             } else {
-                client.makeInvoice(a.sats, a.description).optString("invoice").also { checkMadeInvoice(wallet, it, a.sats, a.description) }
+                val invoice = client.makeInvoice(a.sats, a.description).optString("invoice")
+                Made(invoice, PaymentKey(paymentHash = checkMadeInvoice(wallet, invoice, a.sats, a.description).paymentHash))
             }
         } catch (e: CancellationException) {
             throw e
@@ -170,6 +205,7 @@ fun ReceiveScreen(nav: Nav) {
     fun clearAmount() {
         if (amount == null) return
         amount = null
+        fiat = null
         cleared++
     }
     val openInvoice = canInvoice && code == Code.Invoice && amount == null && !amountNeeded
@@ -178,115 +214,198 @@ fun ReceiveScreen(nav: Nav) {
     // Payments that arrive while this screen is open (any of its codes).
     val openedAt = remember { System.currentTimeMillis() / 1000 - 5 }
     var received by remember { mutableStateOf<Long?>(null) }
+    // When another phone last read the code by tap: its payment is likely seconds away.
+    val tappedAt = remember { MutableStateFlow<Long?>(null) }
+    val keptOffer = PaymentKey(offerId = wallet.offerId, isNew = false)
+    val keys by rememberUpdatedState(made.values.map { it.key } + keptOffer)
+    val entry by rememberUpdatedState(wallet)
+    // Whether a payment of the shown code would be noticed here. A name's invoices are made
+    // elsewhere, so only a notification can tell of those.
+    val noticed = wallet.notifies(PAYMENT_RECEIVED) || when {
+        code is Code.Name -> false
+        code == Code.Offer && amount == null -> keptOffer.canLookUp(wallet)
+        else -> (made[asked]?.key ?: if (code == Code.Offer) PaymentKey(offerId = "") else PaymentKey(paymentHash = "")).canLookUp(wallet)
+    }
+    val resumes = remember { MutableStateFlow(0) }
+    LifecycleResumeEffect(Unit) {
+        resumes.value++
+        onPauseOrDispose {}
+    }
 
     LaunchedEffect(wallet.id) {
-        if (!wallet.can("list_transactions")) return@LaunchedEffect
+        // Whether it sends notifications can have changed, or was never asked.
+        launch { Wallets.refreshInfo(wallet.id) }
+        launch {
+            val n = Wallets.notices.first { it.walletId == wallet.id && it.type == PAYMENT_RECEIVED && arrived(it.payment, keys, openedAt) }
+            received = n.payment.optLong("amount") / 1000
+        }
+        // The codes are looked up only while no notification can come: the connection gets none,
+        // or its relays are away. Once after such a gap too (Android also closes the sockets of
+        // an app in the background), as what was sent meanwhile is lost.
+        var gap = false
+        var seen = resumes.value
         while (received == null) {
-            val tx = runCatching {
-                val page = Wallets.client(wallet.id)?.listTransactions(limit = 10, offset = 0, from = openedAt, type = "incoming")
-                val list = page?.optJSONArray("transactions")
-                (0 until (list?.length() ?: 0)).map { list!!.getJSONObject(it) }
-                    .firstOrNull { it.optString("state").let { s -> s == "settled" || s.isEmpty() && it.optLong("settled_at") > 0 } }
-            }.getOrNull()
-            if (tx != null) {
-                received = tx.optLong("amount") / 1000
-                Wallets.paymentEvents.tryEmit(wallet.id)
-                break
+            val listening = entry.notifies(PAYMENT_RECEIVED) && Wallets.existingClient(wallet.id)?.online() == true
+            val resumed = resumes.value
+            if (!listening || gap || resumed != seen) {
+                val answers = keys.filter { it.canLookUp(entry) }.map { key -> runCatching { lookUp(entry, key) } }
+                val tx = answers.firstNotNullOfOrNull { it.getOrNull()?.takeIf { tx -> arrived(tx, keys, openedAt) } }
+                if (tx != null && received == null) {
+                    received = tx.optLong("amount") / 1000
+                    Wallets.paymentEvents.tryEmit(wallet.id)
+                }
+                gap = !listening || answers.any { it.isFailure }
             }
-            // Poll every 4 s, or at once when a push says something arrived.
-            withTimeoutOrNull(4_000) { Wallets.paymentEvents.filter { it == wallet.id }.first() }
+            seen = resumed
+            // Every second for a while after a tap, so the amount arrives here as it leaves the
+            // other phone.
+            val tap = tappedAt.value
+            val soon = tap != null && System.currentTimeMillis() - tap < AWAIT_SECONDS * 1000
+            withTimeoutOrNull(if (soon) 1_000 else 4_000) {
+                merge(resumes.filter { it != resumed }, tappedAt.filter { it != tap }).first()
+            }
         }
     }
 
-    AppScreen("Receive", onBack = nav::back) { padding ->
-        if (received != null) {
-            CenteredColumn(padding) {
-                SuccessMark()
-                Spacer(Modifier.height(24.dp))
-                Text("Received", style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(12.dp))
-                AmountDisplay(received!!, big = false)
-                Spacer(Modifier.height(32.dp))
-                GradientButton(onClick = nav::home, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Done") }
-            }
-            return@AppScreen
+    val animate = animationsEnabled(LocalContext.current)
+    // Another phone has the code: its payment is awaited over the whole screen, unless this
+    // connection cannot see it arrive. The code stays underneath, where that phone may still be
+    // reading it.
+    var awaiting by remember { mutableStateOf(false) }
+    var left by remember { mutableStateOf(AWAIT_SECONDS) }
+    // Waited in vain: said over the code, until the next tap.
+    var late by remember { mutableStateOf(false) }
+    val lastTap by tappedAt.collectAsState()
+    LaunchedEffect(awaiting, lastTap) {
+        left = AWAIT_SECONDS
+        if (!awaiting) return@LaunchedEffect
+        late = false
+        while (left > 0) {
+            delay(1000)
+            left--
         }
-        if (reusable.isEmpty() && !canInvoice) {
-            Box(Modifier.padding(padding).padding(20.dp)) { ErrorText("This connection is not allowed to receive payments.") }
-            return@AppScreen
+        // A payment that comes later is still noticed, and shown arriving.
+        if (received == null) {
+            awaiting = false
+            late = true
         }
-        FitColumn(Modifier.fillMaxSize().padding(padding)) {
-            if (reusable.isNotEmpty() && canInvoice) {
-                MiniSwitch(listOf("Reusable", "Single use"), if (code == Code.Invoice) 1 else 0, enabled = true, Modifier.fillMaxWidth(), wide = true) { i ->
-                    single = i == 1
-                    makeError = null
-                    if (!single) {
-                        if (!canOffer) clearAmount()
-                        // No keyboard over the code.
-                        focus.clearFocus()
-                    }
+    }
+    val onTap = {
+        tappedAt.value = System.currentTimeMillis()
+        awaiting = animate && noticed
+    }
+    // What came in is written as it was asked for; when no amount was, in the currency chosen on Home.
+    val written = remember(received, fiat) {
+        val sats = received
+        when {
+            sats == null || sats == amount -> fiat
+            amount == null -> BalanceView.fiat(sats)
+            else -> fiat?.let { Fiat.formatSats(sats) }
+        }
+    }
+    val arriving = awaiting || animate && received != null && tappedAt.value != null
+    if (!arriving || received == null) Box(if (arriving) Modifier.clearAndSetSemantics {} else Modifier) {
+        AppScreen("Receive", onBack = nav::back) { padding ->
+            if (received != null) {
+                CenteredColumn(padding) {
+                    SuccessMark()
+                    Spacer(Modifier.height(24.dp))
+                    Text("Received", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(12.dp))
+                    AmountDisplay(received!!, big = false, fiat = written)
+                    Spacer(Modifier.height(32.dp))
+                    GradientButton(onClick = nav::home, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Done") }
                 }
+                return@AppScreen
             }
-            if (canOffer || canInvoice) {
-                key(cleared) {
-                    AmountInput(null, { amount = it }, optional = !single || !amountNeeded, compact = raw != null, onDone = ::create)
+            if (reusable.isEmpty() && !canInvoice) {
+                Box(Modifier.padding(padding).padding(20.dp)) { ErrorText("This connection is not allowed to receive payments.") }
+                return@AppScreen
+            }
+            FitColumn(Modifier.fillMaxSize().padding(padding)) {
+                if (late) {
+                    Text(
+                        "No payment came after the tap yet. It still shows here when it does.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
                 }
-            }
-            if (code == Code.Offer || code is Code.Name && reusable.size > 1) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (reusable.size > 1) {
-                        Surface(
-                            onClick = { choosing = true },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.weight(1f, fill = false),
-                        ) {
-                            Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(codeIcon(code), null, Modifier.size(18.dp), tint = Teal)
-                                Spacer(Modifier.width(8.dp))
-                                Text(codeTitle(code, names), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                Icon(Icons.Default.KeyboardArrowDown, "Choose another code", Modifier.size(20.dp))
-                            }
+                if (reusable.isNotEmpty() && canInvoice) {
+                    MiniSwitch(listOf("Reusable", "Single use"), if (code == Code.Invoice) 1 else 0, enabled = true, Modifier.fillMaxWidth(), wide = true) { i ->
+                        single = i == 1
+                        makeError = null
+                        if (!single) {
+                            if (!canOffer) clearAmount()
+                            // No keyboard over the code.
+                            focus.clearFocus()
                         }
-                    } else {
-                        // Nothing to choose from, but what the code is should still be said.
-                        Icon(codeIcon(code), null, Modifier.size(14.dp), tint = Teal)
-                        Spacer(Modifier.width(6.dp))
-                        Text(codeTitle(code, names), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (code == Code.Offer) Bolt12Info()
-                }
-            }
-            val waiting = wallet.can("list_transactions")
-            when {
-                // The button above names it, when there is one.
-                code is Code.Name -> NamePane(names.first { it.address == code.address }, waiting, named = reusable.size > 1)
-                code == Code.Offer && amount == null -> OfferPane(wallet, waiting)
-                raw != null && code == Code.Offer ->
-                    CodePane(raw, "BOLT12 offer", waiting, asked.description.ifEmpty { null }, onNew = { made.remove(asked) })
-                raw != null -> {
-                    val left = secondsLeft(raw)
-                    if (left > 0) {
-                        CodePane(raw, "Lightning invoice", waiting, asked.description.ifEmpty { null }, left = left, onNew = { made.remove(asked) })
-                    } else {
-                        ExpiredPane(raw, making, makeError) { scope.launch { make(asked) } }
                     }
                 }
-                openInvoice -> CircularProgressIndicator()
-                else -> {
-                    NoteInput(description, { description = it }, hint = "Add a description", limit = 300)
-                    ErrorText(makeError)
-                    GradientButton(
-                        enabled = !making && (amount ?: 0) > 0,
-                        onClick = ::create,
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                    ) {
-                        val what = if (code == Code.Offer) "offer" else "invoice"
-                        Text(if (making) "Creating…" else "Create $what" + (amount?.takeIf { it > 0 }?.let { " for ${formatSats(it)}" } ?: ""))
+                if (canOffer || canInvoice) {
+                    key(cleared) {
+                        AmountInput(null, { amount = it }, optional = !single || !amountNeeded, compact = raw != null, onDone = ::create, onFiat = { fiat = it })
+                    }
+                }
+                if (code == Code.Offer || code is Code.Name && reusable.size > 1) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (reusable.size > 1) {
+                            Surface(
+                                onClick = { choosing = true },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.weight(1f, fill = false),
+                            ) {
+                                Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(codeIcon(code), null, Modifier.size(18.dp), tint = Teal)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(codeTitle(code, names), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    Icon(Icons.Default.KeyboardArrowDown, "Choose another code", Modifier.size(20.dp))
+                                }
+                            }
+                        } else {
+                            // Nothing to choose from, but what the code is should still be said.
+                            Icon(codeIcon(code), null, Modifier.size(14.dp), tint = Teal)
+                            Spacer(Modifier.width(6.dp))
+                            Text(codeTitle(code, names), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (code == Code.Offer) Bolt12Info()
+                    }
+                }
+                val waiting = noticed
+                when {
+                    // The button above names it, when there is one.
+                    code is Code.Name -> NamePane(names.first { it.address == code.address }, waiting, named = reusable.size > 1, onTap)
+                    code == Code.Offer && amount == null -> OfferPane(wallet, waiting, onTap)
+                    raw != null && code == Code.Offer ->
+                        CodePane(raw, "BOLT12 offer", waiting, onTap, asked.description.ifEmpty { null }, onNew = { made.remove(asked) })
+                    raw != null -> {
+                        val left = secondsLeft(raw)
+                        if (left > 0) {
+                            CodePane(raw, "Lightning invoice", waiting, onTap, asked.description.ifEmpty { null }, left = left, onNew = { made.remove(asked) })
+                        } else {
+                            ExpiredPane(raw, making, makeError) { scope.launch { make(asked) } }
+                        }
+                    }
+                    openInvoice -> CircularProgressIndicator()
+                    else -> {
+                        NoteInput(description, { description = it }, hint = "Add a description", limit = 300)
+                        ErrorText(makeError)
+                        GradientButton(
+                            enabled = !making && (amount ?: 0) > 0,
+                            onClick = ::create,
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                        ) {
+                            val what = if (code == Code.Offer) "offer" else "invoice"
+                            Text(if (making) "Creating…" else "Create $what" + (amount?.takeIf { it > 0 }?.let { " for ${formatSats(it)}" } ?: ""))
+                        }
                     }
                 }
             }
         }
+    }
+    AnimatedVisibility(arriving, enter = fadeIn(tween(350)), exit = fadeOut(tween(200))) {
+        ArrivingPane(amount, written, received, left, onShowCode = { awaiting = false }, onDone = nav::home)
     }
     if (choosing) {
         CodePicker(
@@ -301,6 +420,76 @@ fun ReceiveScreen(nav: Nav) {
             },
             onDismiss = { choosing = false },
         )
+    }
+}
+
+/**
+ * After another phone tapped this one: the amount (`expected`, if the code had one; `fiat`: as it
+ * is written, if in fiat) unfilled,
+ * with the first grains coming in, until the payment is there (`received`); then the rest of it
+ * comes in and it is confirmed. `left`: the seconds until it goes back to the code by itself.
+ */
+@Composable
+internal fun ArrivingPane(expected: Long?, fiat: String?, received: Long?, left: Long, onShowCode: () -> Unit, onDone: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    var settled by remember { mutableStateOf(false) }
+    val rest by animateFloatAsState(if (settled) 1f else 0f, tween(450))
+    val everWaited = remember { received == null }
+    // `fiat` is about what came in once that is there.
+    val asked = remember { fiat }
+    val onSettled = {
+        settled = true
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    BackHandler(enabled = received == null, onBack = onShowCode)
+    // No title bar: the amount comes in over the screen's top edge.
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Column(Modifier.graphicsLayer { alpha = rest }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    SuccessMark()
+                    Spacer(Modifier.height(24.dp))
+                    Text(if (settled) "Received" else "", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(12.dp))
+                }
+                Box(Modifier.heightIn(min = 88.dp), contentAlignment = Alignment.Center) {
+                    val asAsked = received == null || received == expected
+                    if (expected != null && (asAsked || everWaited)) {
+                        val travel = if (received == null) Travel.WAITING else if (asAsked) Travel.ARRIVES else Travel.GIVES_WAY
+                        TravelingAmount(expected, asked, travel, onEnd = onSettled)
+                    } else if (everWaited) {
+                        TravelingUnknown(known = received != null)
+                    }
+                    // Not known before, or not what was asked for.
+                    if (received != null && !asAsked) TravelingAmount(received, fiat, Travel.ARRIVES, hurried = everWaited, onEnd = onSettled)
+                }
+                Text(
+                    when {
+                        received != null -> ""
+                        left > 15 -> "Waiting for the payment…"
+                        else -> "Waiting for the payment…\nBack to the code in ${countdown(left)}"
+                    },
+                    Modifier.padding(top = 12.dp),
+                    textAlign = TextAlign.Center,
+                    // Room for both lines, so the amount does not move.
+                    minLines = 2,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (received == null) {
+                GradientOutlinedButton(onClick = onShowCode, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Show the code") }
+            } else {
+                // Nothing to be done with until the check mark and "Received" are there.
+                val done = rest == 1f
+                GradientButton(onClick = onDone, enabled = done, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if (done) "Done" else "Receiving…") }
+            }
+        }
+        if (received == null) {
+            Box(Modifier.fillMaxSize().padding(4.dp)) {
+                IconButton(onClick = onShowCode) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to the code") }
+            }
+        }
     }
 }
 
@@ -468,19 +657,28 @@ private fun ExpiredPane(code: String, making: Boolean, error: String?, onNew: ()
 /**
  * A code to be paid and what to do with it. `title`: what it is, in the owner's words (the
  * description, the address), unlike `hint` and the status line, which are the app's. `left`: the
- * seconds until it expires.
+ * seconds until it expires. `onTap`: another phone read it over NFC.
  */
 @Composable
 private fun CodePane(
     code: String,
     label: String,
     waiting: Boolean,
+    onTap: () -> Unit,
     title: String? = null,
     hint: String? = null,
     left: Long? = null,
     onNew: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
+    val locked by AppLock.locked.collectAsState()
+    var read by remember(code) { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val nfc = rememberTapToReceive(tapLink(code).takeIf { !locked }) {
+        if (TapLight.flash()) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        read = true
+        onTap()
+    }
     QrCode(code, Modifier.layoutId(QR))
     if (title != null) {
         Text(
@@ -510,6 +708,26 @@ private fun CodePane(
             )
         }
     }
+    if (nfc != Nfc.NONE) {
+        Row(
+            Modifier.clip(CircleShape)
+                .then(if (nfc == Nfc.OFF) Modifier.clickable(role = Role.Button) { openNfcSettings(ctx) } else Modifier)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(AppIcons.Nfc, null, Modifier.size(16.dp), tint = if (nfc == Nfc.ON) Teal else MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                when {
+                    nfc == Nfc.OFF -> "Turn on NFC to be paid by tap"
+                    read -> "The other phone has the code"
+                    else -> "Or hold the payer's phone to the back of this one"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         GradientOutlinedButton(onClick = { copyText(ctx, label, code) }) {
             Icon(AppIcons.Copy, null, Modifier.size(18.dp))
@@ -531,18 +749,18 @@ private fun CodePane(
 
 /** One of the wallet's names: its Lightning address, or a ₿name. `named`: already said which. */
 @Composable
-private fun NamePane(name: WalletAddress, waiting: Boolean, named: Boolean) {
+private fun NamePane(name: WalletAddress, waiting: Boolean, named: Boolean, onTap: () -> Unit) {
     if (name.lnurl) {
-        CodePane(name.address, "Lightning address", waiting, name.address.takeIf { !named })
+        CodePane(name.address, "Lightning address", waiting, onTap, name.address.takeIf { !named })
     } else {
         val who = "Payers need a wallet that knows ₿names."
-        CodePane(name.shown, "BIP-353 name", waiting, name.shown.takeIf { !named }, hint = who)
+        CodePane(name.shown, "BIP-353 name", waiting, onTap, name.shown.takeIf { !named }, hint = who)
     }
 }
 
 /** A reusable amountless BOLT12 offer, made once per wallet and kept. */
 @Composable
-private fun OfferPane(wallet: WalletEntry, waiting: Boolean) {
+private fun OfferPane(wallet: WalletEntry, waiting: Boolean, onTap: () -> Unit) {
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -550,10 +768,11 @@ private fun OfferPane(wallet: WalletEntry, waiting: Boolean) {
         busy = true
         error = null
         try {
-            val offer = Wallets.client(wallet.id)!!.makeOffer(null, "").optString("offer")
+            val r = Wallets.client(wallet.id)!!.makeOffer(null, "")
+            val offer = r.optString("offer")
             require(offer.isNotEmpty()) { "The wallet returned no offer" }
             checkMadeOffer(wallet, offer)
-            Wallets.update(wallet.id) { it.copy(offer = offer) }
+            Wallets.update(wallet.id) { it.copy(offer = offer, offerId = r.optString("offer_id").ifEmpty { null }) }
         } catch (e: Exception) {
             error = e.message
         }
@@ -564,7 +783,7 @@ private fun OfferPane(wallet: WalletEntry, waiting: Boolean) {
     LaunchedEffect(wallet.id) { if (!keptOk) make() }
     val offer = wallet.offer?.takeIf { keptOk }
     when {
-        offer != null -> CodePane(offer, "BOLT12 offer", waiting, onNew = { if (!busy) scope.launch { make() } })
+        offer != null -> CodePane(offer, "BOLT12 offer", waiting, onTap, onNew = { if (!busy) scope.launch { make() } })
         busy -> CircularProgressIndicator()
     }
     ErrorText(error)

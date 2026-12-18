@@ -76,11 +76,18 @@ class NwcException(val code: String, message: String) : Exception("$code: $messa
 }
 
 /**
- * Minimal NIP-47 client: NIP-44 encrypted requests (kind 23194) and responses
- * (kind 23195) over the link's relays.
+ * Minimal NIP-47 client: NIP-44 encrypted requests (kind 23194), responses (kind 23195) and
+ * notifications (kind 23197) over the link's relays.
  */
 class NwcClient(val uri: NwcUri) {
+    /** Told of every notification: its type and the payment. */
+    @Volatile
+    var onNotification: (String, JSONObject) -> Unit = { _, _ -> }
+
     companion object {
+        private val RESPONSE = 23195.toUShort()
+        private val NOTIFICATION = 23197.toUShort()
+
         /** Payments can take a while to find a route: wait longer than for other requests. */
         const val PAY_TIMEOUT_MS = 150_000L
 
@@ -105,12 +112,12 @@ class NwcClient(val uri: NwcUri) {
         // relay is enough; the others keep connecting and get the subscription when they do.
         client.connect()
         waitForAnyRelay()
-        // Responses are ephemeral: subscribe before sending any request. Allow for a
+        // Responses and notifications are ephemeral: subscribe before sending any request. Allow for a
         // phone clock that runs ahead of the wallet's.
         val since = Timestamp.fromSecs((Timestamp.now().asSecs() - 120u).coerceAtLeast(0u))
         client.subscribe(
             Filter()
-                .kind(Kind(23195u))
+                .kinds(listOf(Kind(RESPONSE), Kind(NOTIFICATION)))
                 .author(wallet)
                 .pubkey(keys.publicKey())
                 .since(since),
@@ -118,7 +125,10 @@ class NwcClient(val uri: NwcUri) {
         listener = scope.launch {
             client.handleNotifications(object : HandleNotification {
                 override suspend fun handle(relayUrl: RelayUrl, subscriptionId: String, event: Event) {
-                    onResponse(event)
+                    when (event.kind().asU16()) {
+                        RESPONSE -> onResponse(event)
+                        NOTIFICATION -> onNotice(event)
+                    }
                 }
 
                 override suspend fun handleMsg(relayUrl: RelayUrl, msg: RelayMessage) {}
@@ -131,6 +141,17 @@ class NwcClient(val uri: NwcUri) {
         val waiter = pending[requestId] ?: return
         runCatching { JSONObject(signer.nip44Decrypt(wallet, event.content())) }
             .onSuccess { waiter.complete(it) }
+    }
+
+    private suspend fun onNotice(event: Event) {
+        // Only the wallet can have encrypted it to this connection.
+        val body = runCatching { JSONObject(signer.nip44Decrypt(wallet, event.content())) }.getOrNull() ?: return
+        onNotification(body.optString("notification_type"), body.optJSONObject("notification") ?: return)
+    }
+
+    /** Whether notifications can arrive now: one relay of the link is connected. */
+    suspend fun online(): Boolean = uri.relays.any { r ->
+        runCatching { client.relay(RelayUrl.parse(r)).isConnected() }.getOrDefault(false)
     }
 
     /** Sends one request and waits for its response; throws [NwcException] on an error. */
@@ -184,10 +205,7 @@ class NwcClient(val uri: NwcUri) {
     private suspend fun waitForAnyRelay(timeout: Duration = CONNECT_TIMEOUT) {
         val deadline = System.nanoTime() + timeout.toNanos()
         while (System.nanoTime() < deadline) {
-            val any = uri.relays.any { r ->
-                runCatching { client.relay(RelayUrl.parse(r)).isConnected() }.getOrDefault(false)
-            }
-            if (any) return
+            if (online()) return
             delay(100)
         }
     }
@@ -277,6 +295,16 @@ class NwcClient(val uri: NwcUri) {
 
     suspend fun lookupInvoice(paymentHash: String): JSONObject =
         request("lookup_invoice", JSONObject().put("payment_hash", paymentHash))
+
+    /** NWC-09 `lookup_payment`, by an invoice's payment hash or by the id of the offer that was paid. */
+    suspend fun lookupPayment(paymentHash: String?, offerId: String?): JSONObject {
+        val lookup = JSONObject()
+        if (paymentHash != null) lookup.put("payment_hash", paymentHash) else lookup.put("offer_id", requireNotNull(offerId))
+        return request(
+            "lookup_payment",
+            JSONObject().put("payment_type", if (paymentHash != null) "bolt11" else "bolt12").put("lookup", lookup),
+        )
+    }
 
     /** One page of transactions, newest first. */
     suspend fun listTransactions(limit: Int, offset: Int, from: Long? = null, type: String? = null): JSONObject =

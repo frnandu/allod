@@ -24,6 +24,7 @@ It can:
 - turn on push notifications through a UnifiedPush distributor such as ntfy; each wallet
   registers its own UnifiedPush instance and endpoint;
 - open `lightning:`, `bitcoin:` and `lnurlp:` links;
+- pay and be paid by holding two phones together (NFC, Android; see below);
 - connect other apps to a wallet in one tap (NWC-08, Nostr flow): an app's
   `nostr+walletauth://` (or `nostr+walletauth+allod://`) link or QR code opens a confirmation
   screen; on approval the app calls `create_connection` on a wallet whose connection may
@@ -91,8 +92,56 @@ What differs from Android:
   settings, not against software running as the user. There is no hardware keystore.
 - No unlock before paying (no system prompt to ask), no push notifications (no UnifiedPush
   distributor: balances refresh while the app is open), no camera (paste, type, or import a
-  picture of a QR code).
+  picture of a QR code), no NFC.
 - Escape goes back. Share copies to the clipboard.
+
+## Tap to pay (NFC)
+
+NFC carries only what is to be paid; the payment itself goes over Lightning, after the payer
+confirmed it.
+
+- **Receive**: while a code is on screen (and the app is unlocked), the phone acts as an NFC
+  Forum Type 4 tag (host card emulation, `TapService`) holding that code as a link:
+  `lightning:<invoice or address>` or `bitcoin:?lno=<offer>`. Any wallet that opens such links
+  from NFC tags can pay it. At any other time the phone answers that there is no tag.
+- **Pay**: with the phone unlocked, such a link opens the confirm screen, with the app closed
+  too (Android asks which app when several wallets open it). On Send, which says whether NFC is
+  on, the app reads tags itself (reader mode), including text records, smart posters and web
+  links with a `lightning=` LNURL. From then until the payment is done further reads are
+  ignored, since the phones often still touch.
+
+On contact both phones light up at the top edge. Then they show the money going over
+(`ui/TravelingAmount.kt`): while the payer's wallet pays, grains rise from the amount; once
+paid, it wears away from the top and streams over the screen's top edge, and on the payee's
+phone the stream comes in over the top edge and builds the amount up. Until then the payee sees
+the amount unfilled, with a few grains that slowly begin to fill it (never half of it), or a
+bolt when the code has no amount. After 90 seconds (or Back) the code shows again, and a later
+payment still arrives the same way.
+
+The amount leaves, and arrives, only once that phone's own wallet confirmed the payment, so
+neither shows money that did not move; the payee's wallet tells its phone with a NWC
+notification (see below). Nothing is exchanged between the phones for it, so it also plays with
+another wallet on the other side. Each phone writes the amount once: as it was entered or
+priced there, else in the unit Home shows the balance in. With the system's animations off, the
+result shows at once.
+
+When both phones have Receive open, neither becomes the payer. From Android 15 a phone on
+Receive does not look for tags at all; before, the two phones take turns and may need a second
+try. Cards that pay (`lnurlw`, such as Bolt Cards) are not supported.
+
+Trying it takes two phones with NFC, the payee's with host card emulation (`adb shell pm list
+features | grep nfc` shows `android.hardware.nfc.hce`); the emulator has no NFC.
+
+With one phone and a debug build, adb can stand in for the other one (all but the radio):
+
+```sh
+# The phone pays: as if it had read this link from a tag.
+adb shell am start -n me.allod.debug/net.allod.wallet.MainActivity \
+  -a android.nfc.action.NDEF_DISCOVERED -d 'lightning:name@example.com'
+# The phone is paid: with Receive open, as if a payer's phone had read it. Prints the link;
+# then pay it from another wallet: the amount arrives once that payment does.
+adb shell am broadcast -n me.allod.debug/net.allod.wallet.FakeTapReceiver
+```
 
 ## Try push notifications
 
@@ -119,16 +168,26 @@ ciphertext. No Allod or app developer server is involved.
 
 Source sets (`app/src`): `jvmSharedMain` holds nearly everything and is shared by Android and
 desktop (both JVMs, so it may use JDK APIs); `androidMain` and `desktopMain` hold the platform
-edges behind the `expect` declarations in `Platform.kt`, `ui/PlatformUi.kt`, `ui/Scanner.kt`
-and `update/Updater.kt` (`AppPackage`); `commonMain/composeResources` holds the fonts and icons.
+edges behind the `expect` declarations in `Platform.kt`, `ui/PlatformUi.kt`, `ui/Scanner.kt`,
+`ui/Tap.kt` and `update/Updater.kt` (`AppPackage`); `commonMain/composeResources` holds the fonts and icons.
 
 - `Nwc.kt`: NIP-47 requests (kind 23194) and responses (kind 23195), NIP-44 encrypted,
-  using the rust-nostr bindings for keys, encryption and relays.
+  using the rust-nostr bindings for keys, encryption and relays; notifications (kind 23197)
+  while the app runs.
+- `Notices.kt`: how the app learns of payments. `payment_received` refreshes the open screen and
+  completes Receive. Only while none can come (the connection has no notifications permission,
+  or its relays are away, and once after such a gap) Receive asks for the codes it made with
+  `lookup_payment` (`lookup_invoice` where a wallet has only that), every 4 s, every second
+  after a tap. A Lightning address or BIP-353 name has nothing to look up: without notifications
+  its payments show on Home only. Send, when a payment got no answer, waits for `payment_sent`
+  and looks it up for failures (by hash; a paid offer among the latest transactions).
 - `Wallets.kt`: the wallet list (`Wallets`) and push (`Push`); `AndroidPlatform.kt` has the
   UnifiedPush `PushReceiverService`, the notification channel, Keystore and unlock prompt.
 - `pay/`: decoders for BOLT11, BOLT12 offers, BIP-321 and LNURL (`Codec.kt`), BIP-353 with
   DNSSEC (`Bip353.kt`), LNURL-pay (`Lnurl.kt`), and `Resolve.kt`, which turns any pasted or
   scanned string into something to pay. `Payer.kt` pays it with the right NWC method.
+- `pay/Tap.kt`: NFC's data formats (NDEF, the Type 4 tag's commands); `ui/Tap.kt` has the
+  platform's part.
 - `Fiat.kt`: exchange rates (averaged over three sources), the chosen currency and the unit.
 - `ui/`: Compose screens (Home, Send, Receive, Transactions, Settings) and a small back stack.
 
@@ -235,6 +294,4 @@ scripts/publish-app.sh 0.4.1
 - Settings → Security can ask for the fingerprint or screen lock before opening the app
   and/or before payments (optionally only above an amount); changing it needs an unlock.
   A pasted connection link is cleared from the clipboard once the wallet is connected.
-- No relay listener for notifications while the app is open; the balance refreshes when a
-  push arrives, on pull to refresh, or by polling on the Receive screen.
 - No on-chain sends (NWC has no method for them).

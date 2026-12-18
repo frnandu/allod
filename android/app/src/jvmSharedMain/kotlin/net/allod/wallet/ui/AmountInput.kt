@@ -72,11 +72,12 @@ import net.allod.wallet.formatSats
 /**
  * Amount entry as the big number of the screen, like Home's balance: digits grouped while typed,
  * the unit small next to them, and under them the value in the other unit (tap it to switch).
- * Starts in fiat when Home shows the balance in fiat, unless there is an amount already: that one
- * is exact in sats. Reports sats, or null when empty. Takes the focus and opens the keyboard at
+ * Starts in fiat when Home shows the balance in fiat; an amount given stays exactly that many
+ * sats until it is edited, also when the unit is switched. Reports sats, or null when empty. Takes the focus and opens the keyboard at
  * once, unless it starts with an amount or is `optional`: then it is one line, "Any amount", and
  * waits to be tapped. `compact`: smaller until tapped, to leave room for a code made for it.
- * `onDone`: the keyboard's Done key, with an amount entered.
+ * `onDone`: the keyboard's Done key, with an amount entered. `onFiat`: the amount as it is
+ * written here in fiat, or null when it is in sats.
  */
 @Composable
 fun AmountInput(
@@ -86,18 +87,26 @@ fun AmountInput(
     optional: Boolean = false,
     compact: Boolean = false,
     onDone: (() -> Unit)? = null,
+    onFiat: ((String?) -> Unit)? = null,
 ) {
     val currency by Fiat.currency.collectAsState()
     val rates by Fiat.rates.collectAsState()
     val bip177 by Units.bip177.collectAsState()
     val fiatOk = currency != null && rates[currency] != null
-    var inFiat by remember { mutableStateOf(initialSats == null && fiatOk && BalanceView.mode.value == BalanceView.Mode.FIAT) }
+    var inFiat by remember { mutableStateOf(fiatOk && BalanceView.mode.value == BalanceView.Mode.FIAT && (initialSats == null || BalanceView.fiat(initialSats) != null)) }
     fun atEnd(t: String) = TextFieldValue(t, TextRange(t.length))
-    var field by remember { mutableStateOf(atEnd(initialSats?.toString().orEmpty())) }
+    fun written(sats: Long?): String = when {
+        sats == null -> ""
+        inFiat -> Fiat.toFiat(sats)?.let { Num.editable(it, Fiat.decimals(currency.orEmpty())) }.orEmpty()
+        else -> sats.toString()
+    }
+    var field by remember { mutableStateOf(atEnd(written(initialSats))) }
     var focused by remember { mutableStateOf(false) }
     val decimals = if (inFiat) Fiat.decimals(currency.orEmpty()) else 0
-    fun sats(t: String, fiat: Boolean): Long? = if (fiat) Num.parseDecimal(t)?.let { Fiat.toSats(it) } else t.toLongOrNull()
-    val current = sats(field.text, inFiat)
+    // What was reported, which a new exchange rate does not change.
+    var current by remember { mutableStateOf(initialSats) }
+    fun reportFiat() = onFiat?.invoke(if (inFiat) Num.parseDecimal(field.text)?.let { Fiat.format(it, currency.orEmpty()) } else null)
+    LaunchedEffect(Unit) { reportFiat() }
     val any = optional && field.text.isEmpty() && !focused
     val small = compact && !focused
     val focus = remember { FocusRequester() }
@@ -145,7 +154,11 @@ fun AmountInput(
                         // What was dropped must not leave the cursor further on than it was typed.
                         else -> TextFieldValue(typed, TextRange(Num.typed(v.text.take(v.selection.end), decimals).length.coerceAtMost(typed.length)))
                     }
-                    if (changed) onChange(sats(typed, inFiat))
+                    if (changed) {
+                        current = if (inFiat) Num.parseDecimal(typed)?.let { Fiat.toSats(it) } else typed.toLongOrNull()
+                        reportFiat()
+                        onChange(current)
+                    }
                 },
                 singleLine = true,
                 textStyle = style.copy(fontSize = fontSize.sp),
@@ -185,15 +198,9 @@ fun AmountInput(
             val turn by animateFloatAsState(if (inFiat) 180f else 0f)
             Row(
                 Modifier.clip(CircleShape).clickable(onClickLabel = "Switch unit") {
-                    val s = current
                     inFiat = !inFiat
-                    val converted = when {
-                        s == null -> ""
-                        inFiat -> Fiat.toFiat(s)?.let { Num.editable(it, Fiat.decimals(currency.orEmpty())) }.orEmpty()
-                        else -> s.toString()
-                    }
-                    field = atEnd(converted)
-                    onChange(sats(converted, inFiat))
+                    field = atEnd(written(current))
+                    reportFiat()
                 }.heightIn(min = if (small) 32.dp else 40.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

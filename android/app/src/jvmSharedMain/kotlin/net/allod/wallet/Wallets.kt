@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -67,6 +68,8 @@ data class WalletEntry(
     val uri: String,
     /** NIP-47 methods from `get_info`. */
     val methods: List<String> = emptyList(),
+    /** The notifications it sends this connection, from `get_info`; null: not asked yet. */
+    val notifications: List<String>? = null,
     val alias: String? = null,
     val network: String? = null,
     /** The wallet's VAPID key when it offers `register_push`. */
@@ -75,6 +78,8 @@ data class WalletEntry(
     val pushEndpoint: String? = null,
     /** A reusable BOLT12 offer made for the Receive screen (`make_offer`), kept for reuse. */
     val offer: String? = null,
+    /** The `offer_id` the wallet gave [offer], to look up its payments. */
+    val offerId: String? = null,
     /**
      * The wallet's Lightning address: the link's `lud16` when it was added, then whatever the
      * owner sets in the wallet's settings (null: none).
@@ -101,6 +106,9 @@ data class WalletEntry(
 
     fun can(method: String) = method in methods
 
+    /** Whether the wallet tells this connection of such payments ([PAYMENT_RECEIVED], [PAYMENT_SENT]). */
+    fun notifies(type: String) = notifications.orEmpty().contains(type)
+
     /**
      * The wallet's names from `get_info` (null: it does not report any, keep what is known).
      * Unless the owner picked one by hand, the first Lightning address becomes [lud16].
@@ -117,7 +125,8 @@ data class WalletEntry(
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("uri", uri)
         .put("methods", JSONArray(methods))
-        .put("alias", alias).put("network", network).put("vapid", vapid).put("push_endpoint", pushEndpoint).put("offer", offer)
+        .put("notifications", notifications?.let(::JSONArray))
+        .put("alias", alias).put("network", network).put("vapid", vapid).put("push_endpoint", pushEndpoint).put("offer", offer).put("offer_id", offerId)
         // Saved even when empty: "" means the owner removed it, not "take the link's".
         .put("lightning_address", lud16.orEmpty())
         .put("address_edited", addressEdited)
@@ -129,12 +138,14 @@ data class WalletEntry(
             id = o.getString("id"),
             name = o.getString("name"),
             uri = o.getString("uri"),
-            methods = o.optJSONArray("methods")?.let { a -> (0 until a.length()).map(a::getString) } ?: emptyList(),
+            methods = strings(o.optJSONArray("methods")).orEmpty(),
+            notifications = strings(o.optJSONArray("notifications")),
             alias = o.optString("alias").ifEmpty { null },
             network = o.optString("network").ifEmpty { null },
             vapid = o.optString("vapid").ifEmpty { null },
             pushEndpoint = o.optString("push_endpoint").ifEmpty { null },
             offer = o.optString("offer").ifEmpty { null },
+            offerId = o.optString("offer_id").ifEmpty { null },
             // Wallets saved before the address was editable: the link's, as before.
             lud16 = if (o.has("lightning_address")) {
                 o.optString("lightning_address").ifEmpty { null }
@@ -145,6 +156,8 @@ data class WalletEntry(
             addresses = WalletAddress.listFrom(o.optJSONArray("addresses")),
             connectionName = o.optString("connection_name").ifEmpty { null },
         )
+
+        internal fun strings(a: JSONArray?): List<String>? = a?.let { (0 until it.length()).map(it::getString) }
     }
 }
 
@@ -207,6 +220,26 @@ object Wallets {
 
     /** Emits a wallet id when a payment arrives or leaves, so screens refresh. */
     val paymentEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /** What the wallets notify of while the app runs. The same payment can come twice: by relay and by push. */
+    val notices = MutableSharedFlow<Notice>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** The last payments notified, so screens refresh once for each. */
+    private val noticed = LinkedHashSet<String>()
+
+    fun onNotice(n: Notice) {
+        notices.tryEmit(n)
+        val hash = n.payment.optString("payment_hash")
+        val again = hash.isNotEmpty() && synchronized(noticed) {
+            if (noticed.size > 200) noticed.remove(noticed.first())
+            !noticed.add("${n.walletId} ${n.type} $hash")
+        }
+        if (!again) paymentEvents.tryEmit(n.walletId)
+    }
+
+    private fun listen(id: String, client: NwcClient) {
+        client.onNotification = { type, payment -> onNotice(Notice(id, type, payment)) }
+    }
 
     /** Push state per wallet id, shown in Settings → Notifications. */
     val pushStatus = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -381,6 +414,7 @@ object Wallets {
         return lock.withLock {
             clients[entry.id] ?: NwcClient(NwcUri.parse(entry.uri)).also {
                 connecting[entry.id] = it
+                listen(entry.id, it)
                 try {
                     it.connect()
                 } finally {
@@ -413,6 +447,7 @@ object Wallets {
         ).let { e ->
             e.copy(name = cleanText(name, NAME_MAX) ?: defaultName(info, e))
         }
+        listen(entry.id, fresh)
         lock.withLock { clients[entry.id] = fresh }
         synchronized(this) { save(list.value + entry) }
         setActive(entry.id)
@@ -456,7 +491,9 @@ object Wallets {
 
     private fun withMethods(e: WalletEntry, info: JSONObject) = e.copy(
         connectionName = cleanText(info.optJSONObject("metadata")?.optString("name"), NAME_MAX) ?: e.connectionName,
-        methods = info.optJSONArray("methods")?.let { a -> (0 until a.length()).map(a::getString) } ?: e.methods,
+        methods = WalletEntry.strings(info.optJSONArray("methods")) ?: e.methods,
+        // Optional in NIP-47: a wallet that does not list any sends none.
+        notifications = WalletEntry.strings(info.optJSONArray("notifications")).orEmpty(),
         alias = cleanText(info.optString("alias"), NAME_MAX) ?: e.alias,
         network = cleanText(info.optString("network"), 20) ?: e.network,
         vapid = info.optString("push_vapid_key").ifEmpty { null }
@@ -665,7 +702,7 @@ fun onPushMessage(ctx: Context, instance: String, content: ByteArray) {
     if (!Push.walletEnabled(instance)) return
     runCatching { JSONObject(String(content)) }.onSuccess {
         Notifier.showPayment(ctx, instance, it)
-        Wallets.paymentEvents.tryEmit(instance)
+        Wallets.onNotice(Notice(instance, it.optString("notification_type"), it.optJSONObject("notification") ?: JSONObject()))
     }
 }
 

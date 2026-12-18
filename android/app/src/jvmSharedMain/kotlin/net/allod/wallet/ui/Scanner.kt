@@ -112,7 +112,8 @@ fun decodeQr(w: Int, h: Int, pixels: IntArray): String? {
 
 /**
  * The full-screen camera with a title bar, a status line and round actions below, as used to pay
- * and to connect a wallet. Asks for the camera when first shown if `askCamera`.
+ * and to connect a wallet. Asks for the camera when first shown if `askCamera`. `status`: a line
+ * above the hint, shown with or without a camera.
  */
 @Composable
 fun ScanSurface(
@@ -126,6 +127,7 @@ fun ScanSurface(
     onDismissError: () -> Unit,
     onBack: (() -> Unit)?,
     onResult: (String) -> Unit,
+    status: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit,
 ) {
     var torch by remember { mutableStateOf(false) }
@@ -160,6 +162,7 @@ fun ScanSurface(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (busy == null) status()
             when {
                 busy != null -> StatusCard {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
