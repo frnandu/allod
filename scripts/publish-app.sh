@@ -210,22 +210,49 @@ ngit --signer "$SIGNER" release publish "$version" --app "$APP" --channel main -
   --add-application-platforms \
   "${relay_args[@]}" </dev/null
 
-# The Zapstore relay takes Android assets only ("platform must include android-arm64-v8a"), and
-# one refused asset kept the whole release off it. So ngit publishes without it, and the signed
-# events Zapstore needs (application, release, APK asset) are sent there as they are.
-step "Sending $APP@$version to the Zapstore relay (Android only)"
+# Zapstore rejects Linux assets, but its relay must see their event IDs before it can
+# finish a release that references them. Send all signed events in order and allow only
+# that specific rejection for Linux assets. nak exits 0 even when a relay says failed, so
+# check its reply and then read the accepted events back.
+step "Sending $APP@$version to the Zapstore relay"
 view=$(ngit release view "$APP@$version" --json </dev/null 2>/dev/null) || die "cannot read $APP@$version back; send its events to $ZAPSTORE_RELAY by hand"
 python3 -c '
 import json, sys
 d = json.loads(sys.argv[1])["result"]
-apk = [a["raw_event"] for a in d["assets"]
+apk = [a for a in d["assets"]
        if ["m", "application/vnd.android.package-archive"] in a["raw_event"]["tags"]]
 if len(apk) != 1 or not d["release"].get("raw_event") or not d["application"].get("raw_event"):
     sys.exit("expected the application, the release and one APK asset")
-for e in [d["application"]["raw_event"], apk[0], d["release"]["raw_event"]]:
-    print(json.dumps(e))
-' "$view" | while IFS= read -r event; do
-  printf '%s\n' "$event" | nak event "$ZAPSTORE_RELAY" >/dev/null || die "the Zapstore relay refused an event of $APP@$version"
+events = [("app", d["application"]["raw_event"])]
+events += [("apk" if a is apk[0] else "other", a["raw_event"]) for a in d["assets"]]
+events.append(("release", d["release"]["raw_event"]))
+for role, event in events:
+    print(role, event["id"], json.dumps(event), sep="\t")
+' "$view" >"$work/zapstore-events.tsv"
+while IFS=$'\t' read -r role id event; do
+  reply=$(printf '%s\n' "$event" | nak event "$ZAPSTORE_RELAY" 2>&1 >/dev/null) \
+    || die "could not send $role event $id to $ZAPSTORE_RELAY: $reply"
+  if [ "$role" = other ]; then
+    grep -Fq 'failed: msg: platform must include android-arm64-v8a' <<<"$reply" \
+      || die "unexpected Zapstore reply for Linux asset $id: $reply"
+  else
+    grep -Fq 'publishing to relay.zapstore.dev... success.' <<<"$reply" \
+      || die "Zapstore did not accept $role event $id: $reply"
+  fi
+done <"$work/zapstore-events.tsv"
+
+# Accepted listings may be pending while the relay downloads and checks the APK.
+for role in apk release; do
+  id=$(awk -F '\t' -v role="$role" '$1 == role { print $2 }' "$work/zapstore-events.tsv")
+  found=0
+  for attempt in {1..24}; do
+    if nak req -i "$id" "$ZAPSTORE_RELAY" 2>/dev/null | grep -Fq "\"id\":\"$id\""; then
+      found=1
+      break
+    fi
+    sleep 5
+  done
+  [ "$found" = 1 ] || die "$role event $id is still pending on $ZAPSTORE_RELAY"
 done
 
 step "Done: $APP@$version"
