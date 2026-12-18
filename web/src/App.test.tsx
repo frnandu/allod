@@ -809,7 +809,8 @@ describe("fee estimates", () => {
     expect(screen.getByText("0.12 – 30")).toBeTruthy();
     expect(screen.getByText("+3 blocks")).toBeTruthy();
     expect(screen.getByText("~10 min · 1 block")).toBeTruthy();
-    expect(within(screen.getByText("High priority").closest("li")!).getByText("0.12")).toBeTruthy();
+    // The next block is not full, so its cutoff (0.12) is below bitcoind's estimates.
+    expect(within(screen.getByText("High priority").closest("li")!).getByText("12")).toBeTruthy();
     expect(screen.getByText("976,961")).toBeTruthy();
     expect(screen.getByText("15 min ago")).toBeTruthy();
     expect(screen.getAllByText("4,120 tx")).toHaveLength(2);

@@ -4,7 +4,7 @@ import { cn } from "../lib/utils";
 import { formatAgo, formatEta } from "../lib/eta";
 import { useNow } from "../lib/useNow";
 import { BlockStrip } from "./BlockStrip";
-import { FeeEstimatesSection, feeRate, feeTone, useFeeEstimates } from "./FeeEstimates";
+import { FeeEstimatesSection, feeRate, feeTone, highPriorityFee, useFeeEstimates } from "./FeeEstimates";
 import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Brief, CollapsibleCard } from "./ui/collapsible-card";
@@ -338,9 +338,7 @@ export function BitcoinCoreCard() {
   const nextBlockRate = reachable ? s.mempool_blocks?.[0]?.min_rate : null;
   const briefTargets = [
     ...BRIEF_FEE_TARGETS.map((t) => ({ ...t, rate: feeAt(t.blocks) })),
-    nextBlockRate != null
-      ? { blocks: 1, label: "High", time: "~10 min", rate: nextBlockRate }
-      : { blocks: 2, label: "High", time: "~20 min", rate: feeAt(2) },
+    { label: "High", ...highPriorityFee(fees, nextBlockRate) },
   ];
   const briefFees =
     fees?.source && !fees.error && briefTargets.some((t) => t.rate != null) ? (

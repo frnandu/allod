@@ -20,6 +20,23 @@ export function feeTone(blocks: number): number {
   return i < 0 ? 0 : 0.15 + (i / (cheapFirst.length - 1)) * 0.85;
 }
 
+/** The fastest fee, for the next block when bitcoind can project it. The cutoff of that
+ * block alone is not enough: with less than a block waiting it is just the cheapest
+ * transaction in the mempool. So high priority never pays less than any of bitcoind's
+ * estimates for slower targets. (Bitcoin Core has no one-block estimate: it answers
+ * `estimatesmartfee 1` for 2 blocks.) */
+export function highPriorityFee(
+  fees?: FeeEstimates,
+  nextBlockRate?: number | null,
+): { blocks: number; time: string; rate: number | null } {
+  const estimates = (fees?.targets ?? []).map((t) => t.sat_per_vb).filter((r) => r != null);
+  if (nextBlockRate != null) {
+    return { blocks: 1, time: "~10 min", rate: Math.max(nextBlockRate, ...estimates) };
+  }
+  const known = fees?.targets.some((t) => t.blocks === 2 && t.sat_per_vb != null);
+  return { blocks: 2, time: "~20 min", rate: known ? Math.max(...estimates) : null };
+}
+
 export function useFeeEstimates() {
   // Estimates move block by block, not request by request: a slow poll is enough.
   return useSWR<FeeEstimates>("/api/fees", fetcher, { refreshInterval: 60000 });
@@ -88,11 +105,7 @@ function FeeTile({ label, sub, rate, tone }: { label: string; sub: string; rate:
 export function FeeEstimatesSection({ fees, floor, nextBlockRate }: { fees: FeeEstimates; floor?: number | null; nextBlockRate?: number | null }) {
   const rate = (blocks: number) => fees.targets.find((t) => t.blocks === blocks)?.sat_per_vb ?? null;
   const cheapFirst = [...TARGETS].reverse();
-  // Bitcoin Core clamps estimatesmartfee(1) to 2 blocks. The projected next
-  // block's cutoff is the available one-block rate.
-  const high = nextBlockRate != null
-    ? { blocks: 1, label: "~10 min", rate: nextBlockRate }
-    : { blocks: 2, label: "~20 min", rate: rate(2) };
+  const high = highPriorityFee(fees, nextBlockRate);
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
@@ -117,7 +130,7 @@ export function FeeEstimatesSection({ fees, floor, nextBlockRate }: { fees: FeeE
             tone={feeTone(t.blocks)}
           />
         ))}
-        <FeeTile label="High priority" sub={`${high.label} · ${high.blocks} block${high.blocks === 1 ? "" : "s"}`} rate={high.rate} tone={feeTone(high.blocks)} />
+        <FeeTile label="High priority" sub={`${high.time} · ${high.blocks} block${high.blocks === 1 ? "" : "s"}`} rate={high.rate} tone={feeTone(high.blocks)} />
       </ul>
       {fees.error ? (
         <Alert tone="danger" title="The Bitcoin node cannot be asked for fee rates">
