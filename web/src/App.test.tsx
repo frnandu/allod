@@ -777,6 +777,7 @@ describe("fee estimates", () => {
     // The fee boxes start at the mempool's entry floor.
     expect(await screen.findByText("No priority")).toBeTruthy();
     expect(screen.getByText("High priority")).toBeTruthy();
+    expect(screen.getByText("~20 min · 2 blocks")).toBeTruthy();
     expect(screen.getByText("12")).toBeTruthy();
   });
 
@@ -807,6 +808,8 @@ describe("fee estimates", () => {
     expect(screen.getByText("~1.2")).toBeTruthy();
     expect(screen.getByText("0.12 – 30")).toBeTruthy();
     expect(screen.getByText("+3 blocks")).toBeTruthy();
+    expect(screen.getByText("~10 min · 1 block")).toBeTruthy();
+    expect(within(screen.getByText("High priority").closest("li")!).getByText("0.12")).toBeTruthy();
     expect(screen.getByText("976,961")).toBeTruthy();
     expect(screen.getByText("15 min ago")).toBeTruthy();
     expect(screen.getAllByText("4,120 tx")).toHaveLength(2);
