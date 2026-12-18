@@ -3,6 +3,9 @@ package net.allod.wallet.ui
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.LaunchedEffect
@@ -445,6 +448,7 @@ fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Bo
     val currency by Fiat.currency.collectAsState()
     val rates by Fiat.rates.collectAsState()
     val bip177 by Units.bip177.collectAsState()
+    val asCode by Fiat.asCode.collectAsState()
     val number = net.allod.wallet.Num.integer(sats)
     val numberStyle = when {
         hero -> heroStyle(number.length + if (bip177) 1 else 0)
@@ -466,7 +470,7 @@ fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Bo
                 )
             }
         }
-        val fiat = remember(sats, currency, rates) { Fiat.formatSats(sats) }
+        val fiat = remember(sats, currency, rates, asCode) { Fiat.formatSats(sats) }
         if (fiat != null) Text(fiat, style = if (hero) heroSecondStyle() else MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -520,6 +524,37 @@ internal fun MiniSwitch(
                     .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(i) }
                     .padding(horizontal = 10.dp, vertical = if (wide) 10.dp else 5.dp),
             )
+        }
+    }
+}
+
+/**
+ * Two or three very short options at the end of a [SettingRow] ("zł" or "PLN"), all equally wide:
+ * a thumb in the brand's gradient slides to the chosen one. `descriptions` is what a screen
+ * reader says for each.
+ */
+@Composable
+internal fun SlidingChoice(options: List<String>, descriptions: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val segment = 56.dp
+    val height = 34.dp
+    val at by androidx.compose.animation.core.animateDpAsState(
+        segment * selected,
+        androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 500f),
+    )
+    Box(Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(3.dp)) {
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(at.roundToPx(), 0) }.size(segment, height).clip(CircleShape).background(brandGradient()))
+        Row(Modifier.selectableGroup()) {
+            options.forEachIndexed { i, label ->
+                val color by androidx.compose.animation.animateColorAsState(if (i == selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(
+                    Modifier.size(segment, height).clip(CircleShape)
+                        .selectable(selected = i == selected, role = Role.RadioButton) { onSelect(i) }
+                        .semantics { contentDescription = descriptions[i] },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = color, maxLines = 1)
+                }
+            }
         }
     }
 }

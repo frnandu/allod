@@ -199,3 +199,5 @@ actual object Notifier {
         }.onFailure { Wallets.log("Notification not shown: ${it.message}") }
     }
 }
+
+actual fun simCountry(): String? = null

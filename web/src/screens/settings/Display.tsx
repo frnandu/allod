@@ -5,6 +5,7 @@ import useSWR, { useSWRConfig } from "swr";
 import { CurrencySettings } from "../../components/CurrencySettings";
 import { Alert } from "../../components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
+import { Choice } from "../../components/ui/choice";
 import { Tabs } from "../../components/ui/extras";
 import { fetcher, saveSettings, type Settings } from "../../lib/api";
 import { CLOCK_VALUES, ROTATION_SECONDS, setBitcoinClockSettings, useBitcoinClockSettings, type ClockValue } from "../../lib/bitcoinClock";
@@ -47,46 +48,6 @@ function FiatCard() {
         <CurrencySettings />
       </CardContent>
     </Card>
-  );
-}
-
-/** One choice in a list of options, as a large button. */
-function Choice({
-  selected,
-  onClick,
-  icon: I,
-  title,
-  example,
-  note,
-  disabled,
-}: {
-  selected: boolean;
-  onClick: () => void;
-  icon?: Icon;
-  title: string;
-  example?: string;
-  note: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      disabled={disabled}
-      onClick={onClick}
-      className={cn(
-        "flex w-full items-start gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors disabled:opacity-60",
-        selected ? "border-accent bg-accent-soft/50" : "border-line hover:bg-surface-2",
-      )}
-    >
-      {I && <I size={20} weight="duotone" className={cn("mt-0.5 shrink-0", selected ? "text-accent" : "text-muted")} />}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="font-medium">{title}</span>
-        <span className="text-xs text-muted">{note}</span>
-      </span>
-      {example && <span className="shrink-0 font-mono text-base tabular-nums">{example}</span>}
-    </button>
   );
 }
 

@@ -59,6 +59,12 @@ expect fun platformLog(msg: String)
 expect fun deviceName(): String
 
 /**
+ * The country of the phone's SIM card ("PL"), or null without one. Only used on the phone, to
+ * write the euro the way that country does; needs no permission.
+ */
+expect fun simCountry(): String?
+
+/**
  * Encrypts small secrets (the saved wallets, whose links hold the connection keys) at rest.
  * Android: a key in the Android Keystore (StrongBox where present). Desktop: a key file only
  * the user can read, next to the settings.

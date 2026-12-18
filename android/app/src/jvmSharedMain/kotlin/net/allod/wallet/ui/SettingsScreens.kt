@@ -72,6 +72,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import net.allod.wallet.CurrencySigns
 import net.allod.wallet.Fiat
 import net.allod.wallet.Push
 import net.allod.wallet.resources.Res
@@ -282,6 +283,7 @@ fun DisplaySettingsScreen(nav: Nav) {
     val ctx = LocalContext.current
     val currency by Fiat.currency.collectAsState()
     val bip177 by Units.bip177.collectAsState()
+    val asCode by Fiat.asCode.collectAsState()
     val showBudget by Wallets.showBudget.collectAsState()
 
     AppScreen("Display", onBack = nav::back) { padding ->
@@ -308,6 +310,15 @@ fun DisplaySettingsScreen(nav: Nav) {
                 ) { Fiat.setEnabled(ctx, !on) }
                 if (on) {
                     SettingRow("Currency", "${Fiat.flag(currency!!)} $currency · ${Fiat.displayName(currency!!)}", divider = true) { nav.go(Route.Currency) }
+                    val sign = CurrencySigns.sign(currency!!)
+                    SettingRow(
+                        "Written as",
+                        CurrencySigns.write(net.allod.wallet.Num.integer(100), currency!!, asCode),
+                        divider = true,
+                        trailing = {
+                            SlidingChoice(listOf(sign, currency!!), listOf("Symbol, $sign", "Code, $currency"), if (asCode) 1 else 0) { Fiat.setAsCode(ctx, it == 1) }
+                        },
+                    ) { Fiat.setAsCode(ctx, !asCode) }
                     val details by Fiat.details.collectAsState()
                     val rate = Fiat.rates.collectAsState().value[currency]
                     LaunchedEffect(currency) { Fiat.ensureRate(ctx, currency!!) }
@@ -315,7 +326,7 @@ fun DisplaySettingsScreen(nav: Nav) {
                     SettingRow(
                         "Exchange rate",
                         rate?.let { r ->
-                            "1 BTC = ${Fiat.format(r, currency!!)}" + (answered?.let { " · average of $it ${if (it == 1) "source" else "sources"}" } ?: "")
+                            "1 BTC = ${Fiat.format(r, currency!!, asCode)}" + (answered?.let { " · average of $it ${if (it == 1) "source" else "sources"}" } ?: "")
                         } ?: "Not fetched yet",
                         divider = true,
                     ) { nav.go(Route.Rates) }
@@ -784,9 +795,9 @@ fun AddWalletScreen(nav: Nav, link: String?) {
 fun CurrencyScreen(nav: Nav) {
     val ctx = LocalContext.current
     val current by Fiat.currency.collectAsState()
-    val rates by Fiat.rates.collectAsState()
     var query by remember { mutableStateOf("") }
-    fun matches(code: String) = query.isBlank() || code.contains(query.trim(), true) || Fiat.displayName(code).contains(query.trim(), true)
+    fun matches(code: String) = query.isBlank() || code.contains(query.trim(), true) || Fiat.displayName(code).contains(query.trim(), true) ||
+        CurrencySigns.sign(code).equals(query.trim(), true)
     val popular = Fiat.POPULAR.filter(::matches)
     val others = Fiat.others().filter(::matches)
 
@@ -809,13 +820,13 @@ fun CurrencyScreen(nav: Nav) {
                 if (popular.isNotEmpty()) {
                     item(key = "h-popular") { ListHeader("Popular") }
                     items(popular, key = { "p-$it" }) { code ->
-                        CurrencyRow(code, rates[code]?.let { r -> "1 BTC = ${Fiat.format(r, code)}" }, current == code) { pick(code) }
+                        CurrencyRow(code, current == code) { pick(code) }
                     }
                 }
                 if (others.isNotEmpty()) {
                     item(key = "h-all") { ListHeader("All currencies") }
                     items(others, key = { "a-$it" }) { code ->
-                        CurrencyRow(code, rates[code]?.let { r -> "1 BTC = ${Fiat.format(r, code)}" }, current == code) { pick(code) }
+                        CurrencyRow(code, current == code) { pick(code) }
                     }
                 }
                 if (popular.isEmpty() && others.isEmpty()) {
@@ -901,14 +912,12 @@ private fun ListHeader(title: String) {
     )
 }
 
+/** "PLN · Polish Zloty - zł" */
 @Composable
-private fun CurrencyRow(code: String, subtitle: String?, selected: Boolean, onClick: () -> Unit) {
+private fun CurrencyRow(code: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(Fiat.flag(code), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.width(44.dp))
-        Column(Modifier.weight(1f)) {
-            Text("$code · ${Fiat.displayName(code)}", style = MaterialTheme.typography.bodyLarge)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
+        Text("$code · ${Fiat.displayName(code)} - ${CurrencySigns.sign(code)}", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         if (selected) Icon(Icons.Default.Check, "Selected", tint = Teal)
     }
 }

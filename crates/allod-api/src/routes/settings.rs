@@ -18,6 +18,8 @@ pub struct Settings {
     fiat_sources: Vec<SourceDto>,
     /// How bitcoin amounts are written: `sats` (21,000 sats) or `bip177` (₿21,000).
     bitcoin_unit: &'static str,
+    /// How fiat amounts are written: `symbol` ($100, 100 zł) or `code` (USD 100, 100 PLN).
+    fiat_format: &'static str,
 }
 
 #[derive(Serialize)]
@@ -34,6 +36,9 @@ fn source_dto(s: RateSource) -> SourceDto {
 /// The ways bitcoin amounts can be written (BIP 177 drops "sats" for ₿ on whole units).
 const BITCOIN_UNITS: [&str; 2] = ["sats", "bip177"];
 
+/// The ways fiat amounts can be written; the first is the default.
+const FIAT_FORMATS: [&str; 2] = ["symbol", "code"];
+
 /// Display currency until the owner picks another in Settings.
 pub const DEFAULT_CURRENCY: &str = "USD";
 
@@ -41,6 +46,12 @@ pub const DEFAULT_CURRENCY: &str = "USD";
 pub async fn bitcoin_unit(state: &AppState) -> Result<&'static str, ApiError> {
     let stored = state.db.config_get(config_keys::BITCOIN_UNIT).await?.map(|e| e.value);
     Ok(BITCOIN_UNITS.into_iter().find(|u| stored.as_deref() == Some(*u)).unwrap_or("sats"))
+}
+
+/// The stored fiat format; "symbol" when unset or unknown.
+async fn fiat_format(state: &AppState) -> Result<&'static str, ApiError> {
+    let stored = state.db.config_get(config_keys::FIAT_FORMAT).await?.map(|e| e.value);
+    Ok(FIAT_FORMATS.into_iter().find(|f| stored.as_deref() == Some(*f)).unwrap_or("symbol"))
 }
 
 async fn currency(state: &AppState) -> Result<String, ApiError> {
@@ -57,6 +68,7 @@ async fn to_dto(state: &AppState, currency: String) -> Result<Settings, ApiError
         fiat_currency: currency,
         fiat_sources: RateSource::ALL.into_iter().map(source_dto).collect(),
         bitcoin_unit: bitcoin_unit(state).await?,
+        fiat_format: fiat_format(state).await?,
     })
 }
 
@@ -74,6 +86,7 @@ pub async fn get(State(state): State<AppState>, _auth: Auth) -> Result<Json<Sett
 pub struct Patch {
     fiat_currency: Option<String>,
     bitcoin_unit: Option<String>,
+    fiat_format: Option<String>,
 }
 
 /// `PATCH /api/settings`
@@ -89,6 +102,15 @@ pub async fn patch(
                 .into_iter()
                 .find(|known| *known == u)
                 .ok_or_else(|| ApiError::bad_request("bitcoin_unit must be sats or bip177"))?,
+        ),
+        None => None,
+    };
+    let format = match req.fiat_format.as_deref() {
+        Some(f) => Some(
+            FIAT_FORMATS
+                .into_iter()
+                .find(|known| *known == f)
+                .ok_or_else(|| ApiError::bad_request("fiat_format must be symbol or code"))?,
         ),
         None => None,
     };
@@ -122,12 +144,15 @@ pub async fn patch(
     if let Some(u) = unit {
         entries.push(entry(config_keys::BITCOIN_UNIT, u));
     }
+    if let Some(f) = format {
+        entries.push(entry(config_keys::FIAT_FORMAT, f));
+    }
     if !entries.is_empty() {
         state.db.config_set_many(&entries).await?;
         audit(
             &state,
             "settings_changed",
-            json!({"fiat_currency": currency, "bitcoin_unit": unit}),
+            json!({"fiat_currency": currency, "bitcoin_unit": unit, "fiat_format": format}),
             unix_now(),
         )
         .await;

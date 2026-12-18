@@ -2,42 +2,39 @@ import { Check, CircleNotch, MagnifyingGlass, X } from "@phosphor-icons/react";
 import { useId, useMemo, useState, type KeyboardEvent } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { currencyName, fetcher, saveSettings, type Settings } from "../lib/api";
-import { fiat, satAmount } from "../lib/format";
+import { currencyFlag, currencySymbol, formatCurrency, type FiatFormat } from "../lib/currency";
+import { fiat, satAmount, setFiatFormat } from "../lib/format";
 import { cn } from "../lib/utils";
 import { useRate } from "./Amount";
 import { Alert } from "./ui/alert";
+import { Choice } from "./ui/choice";
 import { Disclosure, Switch } from "./ui/extras";
 
 const POPULAR = ["USD", "EUR", "GBP", "BRL", "ARS", "NGN", "INR", "JPY", "CHF"];
 /** The amount the preview converts: big enough that every currency shows a real value. */
 const SAMPLE_SAT = 100_000;
 
+const FORMATS: { id: FiatFormat; title: string; done: string }[] = [
+  { id: "symbol", title: "Symbol", done: "Fiat amounts now carry the currency's symbol." },
+  { id: "code", title: "Code", done: "Fiat amounts now carry the currency's code." },
+];
+
 type Currencies = { currencies: string[] };
 
-/** The currency's own sign ("€", "R$"), or its code when it has none of its own. */
-export function currencySymbol(code: string): string {
-  try {
-    const sign = new Intl.NumberFormat(undefined, { style: "currency", currency: code, currencyDisplay: "narrowSymbol" })
-      .formatToParts(0)
-      .find((p) => p.type === "currency")?.value;
-    return sign && sign.length <= 3 ? sign : code;
-  } catch {
-    return code;
-  }
-}
-
-function Sign({ code, className }: { code: string; className?: string }) {
+/** The currency's flag, or its sign when no single country's flag stands for it. */
+function Flag({ code, className }: { code: string; className?: string }) {
+  const flag = currencyFlag(code);
   const sign = currencySymbol(code);
   return (
     <span
       aria-hidden
       className={cn(
         "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-2 font-medium text-fg",
-        sign.length > 1 ? "text-[11px]" : "text-base",
+        flag ? "text-xl leading-none" : sign.length > 3 ? "text-[9px]" : sign.length > 1 ? "text-[11px]" : "text-base",
         className,
       )}
     >
-      {sign}
+      {flag ?? sign}
     </span>
   );
 }
@@ -60,13 +57,14 @@ export function CurrencySettings() {
   const example = enabled && rate?.currency === saved?.fiat_currency ? fiat(21_000_000, rate) : null;
   const [status, setStatus] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
 
-  async function apply(patch: { fiat_currency?: string }, busyKey: string, done: string) {
+  async function apply(patch: { fiat_currency?: string; fiat_format?: FiatFormat }, busyKey: string, done: string) {
     setStatus(null);
     setPending(busyKey);
     try {
       const s = await saveSettings(patch);
       await mutate("/api/settings", s, { revalidate: false });
-      await mutate((key) => typeof key === "string" && key.startsWith("/api/fiat/rate"));
+      if (patch.fiat_currency) await mutate((key) => typeof key === "string" && key.startsWith("/api/fiat/rate"));
+      if (s.fiat_format) setFiatFormat(s.fiat_format);
       setStatus({ tone: "ok", text: done });
     } catch (e) {
       setStatus({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
@@ -118,6 +116,25 @@ export function CurrencySettings() {
       {enabled && (
         <>
           <CurrentCurrency settings={saved} />
+
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Written with</p>
+            <div role="radiogroup" aria-label="Written with" className="grid gap-2 sm:grid-cols-2">
+              {FORMATS.map((f) => (
+                <Choice
+                  key={f.id}
+                  selected={saved.fiat_format === f.id}
+                  disabled={pending != null}
+                  onClick={() => {
+                    if (saved.fiat_format !== f.id) void apply({ fiat_format: f.id }, "format", f.done);
+                  }}
+                  title={f.title}
+                  note={f.id === "symbol" ? currencySymbol(saved.fiat_currency) : saved.fiat_currency}
+                  example={formatCurrency(100, saved.fiat_currency, { format: f.id, maxDecimals: 0 })}
+                />
+              ))}
+            </div>
+          </div>
 
           <CurrencyPicker
             selected={saved.fiat_currency}
@@ -176,7 +193,7 @@ function CurrentCurrency({ settings }: { settings: Settings }) {
   const live = rate?.currency === settings.fiat_currency ? fiat(SAMPLE_SAT * 1000, rate) : null;
   return (
     <div className="flex items-center gap-3 rounded-xl border border-line bg-surface-2/60 p-3" aria-label="Current currency">
-      <Sign code={settings.fiat_currency} className="h-11 w-11 bg-accent-soft text-accent" />
+      <Flag code={settings.fiat_currency} className="h-11 w-11 bg-accent-soft text-accent" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">
           {currencyName(settings.fiat_currency)} ({settings.fiat_currency})
@@ -328,9 +345,10 @@ function CurrencyPicker({
                       disabled && "cursor-wait",
                     )}
                   >
-                    <Sign code={c} className={cn(isSelected && "bg-accent-soft text-accent")} />
-                    <span className="min-w-0 flex-1 truncate">{currencyName(c)}</span>
-                    <span className="font-mono text-xs text-muted">{c}</span>
+                    <Flag code={c} className={cn(isSelected && "bg-accent-soft text-accent")} />
+                    <span className="min-w-0 flex-1 truncate">
+                      {c} · {currencyName(c)} - {currencySymbol(c)}
+                    </span>
                     <span className="flex w-5 justify-center text-accent" aria-hidden>
                       {pending === c ? <CircleNotch size={16} className="animate-spin" /> : isSelected ? <Check size={16} weight="bold" /> : null}
                     </span>

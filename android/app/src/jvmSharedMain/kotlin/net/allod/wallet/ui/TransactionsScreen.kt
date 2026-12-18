@@ -160,6 +160,7 @@ private fun TxRow(tx: Tx, onClick: () -> Unit) {
     val bip177 by net.allod.wallet.Units.bip177.collectAsState()
     val currency by Fiat.currency.collectAsState()
     val rates by Fiat.rates.collectAsState()
+    val asCode by Fiat.asCode.collectAsState()
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -208,7 +209,7 @@ private fun TxRow(tx: Tx, onClick: () -> Unit) {
                     else -> MaterialTheme.colorScheme.onSurface
                 },
             )
-            val fiat = remember(tx.amountSats, currency, rates) { Fiat.formatSats(tx.amountSats) }
+            val fiat = remember(tx.amountSats, currency, rates, asCode) { Fiat.formatSats(tx.amountSats) }
             if (fiat != null) Text(fiat, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

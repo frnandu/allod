@@ -551,6 +551,16 @@ async fn fiat_settings_round_trip() {
     assert_eq!(s["fiat_currency"], "none", "the unit alone leaves the currency as it was");
     let (_, s) = call(&app, get("/api/settings")).await;
     assert_eq!(s["bitcoin_unit"], "bip177");
+
+    // Fiat amounts carry the currency's symbol until the owner picks its code.
+    assert_eq!(s["fiat_format"], "symbol");
+    assert_eq!(call(&app, patch(json!({"fiat_format": "name"}))).await.0, StatusCode::BAD_REQUEST);
+    let (status, s) = call(&app, patch(json!({"fiat_format": "code"}))).await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(s["fiat_format"], "code");
+    let (_, s) = call(&app, get("/api/settings")).await;
+    assert_eq!(s["fiat_format"], "code");
+    assert_eq!(s["bitcoin_unit"], "bip177", "the format alone leaves the unit as it was");
 }
 
 #[tokio::test]

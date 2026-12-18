@@ -40,6 +40,8 @@ pub mod keys {
     pub const FIAT_CURRENCY: &str = "fiat.currency";
     /// How bitcoin amounts are written: "sats" (21,000 sats) or "bip177" (₿21,000).
     pub const BITCOIN_UNIT: &str = "display.bitcoin_unit";
+    /// How fiat amounts are written: "symbol" ($100, 100 zł) or "code" (USD 100, 100 PLN).
+    pub const FIAT_FORMAT: &str = "display.fiat_format";
 }
 
 impl Db {

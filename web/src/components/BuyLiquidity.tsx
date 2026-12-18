@@ -9,7 +9,7 @@ import { Button, type ButtonProps } from "./ui/button";
 import { CopyButton, Disclosure, Modal, Tabs } from "./ui/extras";
 import { Input } from "./ui/input";
 import { fetcher, magma, MAGMA, magmaCents, type Balances, type Channel, type LiquidityOrder, type MagmaView } from "../lib/api";
-import { parseSats, satAmount } from "../lib/format";
+import { money, parseSats, satAmount } from "../lib/format";
 import { cn } from "../lib/utils";
 import { NodeLabel } from "./NodeLabel";
 
@@ -34,7 +34,7 @@ export function canBuy(d: MagmaView | undefined): d is MagmaView {
   return !!d?.available && !!d.mainnet;
 }
 
-export const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+export const dollars = (cents: number) => money(cents / 100, "USD");
 
 /** Magma's order states while the seller works, for the owner. */
 const PROGRESS: Record<string, string> = {

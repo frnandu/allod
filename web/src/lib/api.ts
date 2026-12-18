@@ -1,5 +1,6 @@
 // API client. Types mirror crates/allod-types and the allod-api routes; from M2 on
 // they are generated from openapi.yaml (SPEC §11.3).
+import type { FiatFormat } from "./currency";
 import type { BitcoinUnit } from "./format";
 import { nip98Header } from "./nip98";
 import { clearSession, getSession, setSession, type Session } from "./session";
@@ -322,10 +323,12 @@ export interface Settings {
   fiat_sources: { id: RateSource; name: string; host: string }[];
   /** How bitcoin amounts are written: "21,000 sats" or "₿21,000" (BIP 177). */
   bitcoin_unit: BitcoinUnit;
+  /** How fiat amounts are written: "$100" and "100 zł", or "USD 100" and "100 PLN". */
+  fiat_format: FiatFormat;
 }
 
 export async function saveSettings(
-  patch: Partial<{ fiat_currency: string; bitcoin_unit: BitcoinUnit }>,
+  patch: Partial<{ fiat_currency: string; bitcoin_unit: BitcoinUnit; fiat_format: FiatFormat }>,
 ): Promise<Settings> {
   return parse<Settings>(
     await fetch("/api/settings", {

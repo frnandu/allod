@@ -14,7 +14,7 @@ import { useEffect } from "react";
 import { Link, NavLink, Outlet } from "react-router";
 import useSWR from "swr";
 import { fetcher, logout, type Settings } from "../lib/api";
-import { setBitcoinUnit, useBitcoinUnit } from "../lib/format";
+import { setBitcoinUnit, setFiatFormat, setOwnCurrency, useBitcoinUnit, useFiatFormat } from "../lib/format";
 import { useLiveEvents } from "../lib/live";
 import { prismFailureLabel, usePrismFailures } from "../lib/prism";
 import { syncPush } from "../lib/push";
@@ -57,8 +57,11 @@ export function AppShell({ session }: { session: Session }) {
   const settings = useSWR<Settings>("/api/settings", fetcher).data;
   useEffect(() => {
     if (settings?.bitcoin_unit) setBitcoinUnit(settings.bitcoin_unit);
-  }, [settings?.bitcoin_unit]);
+    if (settings?.fiat_format) setFiatFormat(settings.fiat_format);
+    if (settings?.fiat_currency) setOwnCurrency(settings.fiat_currency);
+  }, [settings?.bitcoin_unit, settings?.fiat_format, settings?.fiat_currency]);
   const unit = useBitcoinUnit();
+  const fiatFormat = useFiatFormat();
   return (
     <div className="v-grain min-h-screen pb-20 md:pb-0">
       <header className="sticky top-0 z-20 border-b border-line bg-surface/85 backdrop-blur">
@@ -124,8 +127,8 @@ export function AppShell({ session }: { session: Session }) {
         <BackupBanner />
         <AlertsBanner />
         <StandbyBitcoindBanner />
-        {/* A new unit redraws the screen, so every amount on it is written the new way. */}
-        <Outlet key={unit} />
+        {/* A new unit or fiat format redraws the screen, so every amount on it is written the new way. */}
+        <Outlet key={`${unit}-${fiatFormat}`} />
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-20 flex border-t border-line bg-surface/95 backdrop-blur md:hidden">
