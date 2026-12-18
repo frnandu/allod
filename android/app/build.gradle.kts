@@ -107,7 +107,7 @@ kotlin {
         jvmSharedMain.dependencies {
             // BIP-353: DNS lookups validated with DNSSEC from the root keys.
             implementation("dnsjava:dnsjava:3.7.1")
-            // QR generation (scanning is the platform's).
+            // QR generation, and reading a picture on the desktop (Android scans with zxing-cpp).
             implementation("com.google.zxing:core:3.5.3")
         }
         androidMain.dependencies {
@@ -119,8 +119,11 @@ kotlin {
             implementation("net.java.dev.jna:jna:5.17.0@aar")
             // UnifiedPush: endpoint from the distributor (e.g. ntfy), Web Push decryption.
             implementation("org.unifiedpush.android:connector:3.3.5")
-            // QR scanning with the camera.
-            implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+            // QR scanning: CameraX for the camera, zxing-cpp (native, no Google services) to read
+            // the codes. CameraX 1.6 and zxing-cpp 3.2 need a newer compileSdk and AGP.
+            implementation("androidx.camera:camera-camera2:1.5.3")
+            implementation("androidx.camera:camera-view:1.5.3")
+            implementation("io.github.zxing-cpp:android:3.0.2")
             // Fingerprint / screen lock before payments (Settings → Security).
             implementation("androidx.biometric:biometric:1.1.0")
             implementation("androidx.core:core-ktx:1.15.0")

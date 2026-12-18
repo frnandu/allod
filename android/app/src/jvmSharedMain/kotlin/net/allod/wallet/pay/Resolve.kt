@@ -1,5 +1,7 @@
 package net.allod.wallet.pay
 
+import kotlinx.coroutines.CancellationException
+
 /** What a pasted or scanned payment string pays, once resolved. */
 sealed class PayTarget {
     /** Who is paid, as the user should see it: an address, `₿name`, or null for a bare invoice/offer. */
@@ -11,10 +13,18 @@ sealed class PayTarget {
     /** Amount fixed by the request (invoice, offer, or the URI's `amount`), if any. */
     abstract val fixedAmountMsat: Long?
 
+    /**
+     * The Lightning address this came from, when its BIP-353 record was used although the address
+     * may also answer LNURL ([PaymentResolver.lnurlOf]). Null for anything else, `₿user@domain`
+     * included: that asks for the BIP-353 record.
+     */
+    open val address: HumanName? get() = null
+
     data class Invoice(
         val invoice: Bolt11,
         override val recipient: String? = null,
         override val dnssec: Boolean = false,
+        override val address: HumanName? = null,
     ) : PayTarget() {
         override val fixedAmountMsat get() = invoice.amountMsat
     }
@@ -26,6 +36,7 @@ sealed class PayTarget {
         val uriAmountMsat: Long? = null,
         override val recipient: String? = null,
         override val dnssec: Boolean = false,
+        override val address: HumanName? = null,
     ) : PayTarget() {
         override val fixedAmountMsat get() = offer.amountMsat
     }
@@ -43,7 +54,11 @@ sealed class PayTarget {
 class UnsupportedPayment(message: String) : Exception(message)
 
 /** Turns any supported payment string into a [PayTarget]. */
-class PaymentResolver(private val bip353: Bip353Resolver) {
+class PaymentResolver(
+    private val bip353: suspend (HumanName) -> Bip353Result,
+    private val lnurl: suspend (HumanName) -> LnurlPay = { Lnurl.fetchPay(Lnurl.addressUrl(it.user, it.domain), it.address) },
+) {
+    constructor(bip353: Bip353Resolver) : this(bip353::resolve)
 
     suspend fun resolve(input: String): PayTarget {
         val s = input.trim().removePrefix("lightning:").removePrefix("LIGHTNING:").trim()
@@ -67,7 +82,7 @@ class PaymentResolver(private val bip353: Bip353Resolver) {
      */
     private suspend fun fromName(name: HumanName): PayTarget {
         val result = try {
-            bip353.resolve(name)
+            bip353(name)
         } catch (e: Bip353Exception) {
             if (e.kind == Bip353Exception.Kind.LOOKUP && !name.explicit) null else throw e
         }
@@ -76,22 +91,34 @@ class PaymentResolver(private val bip353: Bip353Resolver) {
                 val uri = runCatching { Bip321.parse(result.uri) }.getOrElse {
                     throw UnsupportedPayment("The payment record of ${name.address} is not a valid bitcoin: URI (${it.message})")
                 }
-                fromUri(uri, recipient = "₿${name.address}", dnssec = true)
+                fromUri(uri, recipient = "₿${name.address}", dnssec = true, address = name.takeIf { !it.explicit })
             }
             Bip353Result.NotFound, null -> {
                 if (name.explicit) throw UnsupportedPayment("₿${name.address} has no BIP-353 payment record")
-                PayTarget.LnurlTarget(Lnurl.fetchPay(Lnurl.addressUrl(name.user, name.domain), name.address))
+                PayTarget.LnurlTarget(lnurl(name))
             }
         }
     }
 
-    private suspend fun fromUri(uri: Bip321, recipient: String?, dnssec: Boolean): PayTarget {
+    /** The LNURL side of a Lightning address that was resolved through BIP-353; null when it has none. */
+    suspend fun lnurlOf(target: PayTarget): PayTarget.LnurlTarget? {
+        val name = target.address ?: return null
+        return try {
+            PayTarget.LnurlTarget(lnurl(name))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private suspend fun fromUri(uri: Bip321, recipient: String?, dnssec: Boolean, address: HumanName? = null): PayTarget {
         val bolt11 = uri.lightning?.takeIf(Bolt11::looksLike)?.let { runCatching { Bolt11.decode(it) }.getOrNull() }
         uri.offer?.let { lno ->
             val offer = Bolt12Offer.decode(lno)
-            return PayTarget.Offer(offer, bolt11, uri.amountMsat, recipient ?: uri.label, dnssec)
+            return PayTarget.Offer(offer, bolt11, uri.amountMsat, recipient ?: uri.label, dnssec, address)
         }
-        bolt11?.let { return PayTarget.Invoice(it, recipient ?: uri.label, dnssec) }
+        bolt11?.let { return PayTarget.Invoice(it, recipient ?: uri.label, dnssec, address) }
         uri.lightning?.let(Lnurl::urlOf)?.let { url ->
             val pay = Lnurl.fetchPay(url, null)
             return PayTarget.LnurlTarget(pay, recipient ?: pay.identifier ?: pay.domain, dnssec)

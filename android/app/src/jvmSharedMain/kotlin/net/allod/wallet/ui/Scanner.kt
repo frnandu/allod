@@ -92,7 +92,7 @@ fun ViewfinderOverlay(modifier: Modifier = Modifier) {
     }
 }
 
-/** Reads a QR code from a picture's ARGB pixels (gallery import); null when there is none. */
+/** Reads a QR code from a picture's ARGB pixels (the desktop's import); null when there is none. */
 fun decodeQr(w: Int, h: Int, pixels: IntArray): String? {
     val source: LuminanceSource = RGBLuminanceSource(w, h, pixels)
     val hints = mapOf(
@@ -185,7 +185,7 @@ fun ScanSurface(
 expect fun rememberQrPicker(onError: (String) -> Unit, onResult: (String) -> Unit): () -> Unit
 
 /**
- * The camera with a viewfinder while `active`, reporting each decoded text; when the camera
+ * The camera with a viewfinder, reporting each decoded text while `active`; when the camera
  * cannot be used, `cameraReason` and a way to allow it (or, on the desktop, a hint to use the
  * buttons). Returns whether the camera is on.
  */

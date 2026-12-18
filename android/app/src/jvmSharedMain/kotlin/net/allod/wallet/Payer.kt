@@ -106,11 +106,12 @@ suspend fun findPayment(w: WalletEntry, l: PaymentLookup): JSONObject? {
 
 /**
  * Checks an invoice the wallet made (`make_invoice`) before it is shown to a payer: the
- * amount and network asked for, and the description when the invoice carries one.
+ * amount (`sats` null: none, the payer chooses) and network asked for, and the description when
+ * the invoice carries one.
  */
-fun checkMadeInvoice(w: WalletEntry, raw: String, sats: Long, description: String): Bolt11 {
+fun checkMadeInvoice(w: WalletEntry, raw: String, sats: Long?, description: String): Bolt11 {
     val inv = runCatching { Bolt11.decode(raw) }.getOrElse { throw IllegalStateException("The wallet returned an invalid invoice") }
-    check(inv.amountMsat == sats * 1000) { "The wallet's invoice is for ${inv.amountMsat?.let { formatSats(it / 1000) } ?: "any amount"}, not ${formatSats(sats)}" }
+    check(inv.amountMsat == sats?.times(1000)) { "The wallet's invoice is for ${amountName(inv.amountMsat)}, not ${amountName(sats?.times(1000))}" }
     normalizeNetwork(w.network)?.let { net ->
         check(normalizeNetwork(inv.network) == net) { "The wallet's invoice is for ${inv.network}, not ${w.network}" }
     }
@@ -121,10 +122,19 @@ fun checkMadeInvoice(w: WalletEntry, raw: String, sats: Long, description: Strin
     return inv
 }
 
-/** Checks a reusable offer the wallet made (`make_offer`, no amount) before it is shown. */
-fun checkMadeOffer(w: WalletEntry, raw: String): Bolt12Offer {
+private fun amountName(msat: Long?): String = msat?.let { formatSats(it / 1000) } ?: "any amount"
+
+/**
+ * Checks a reusable offer the wallet made (`make_offer`) before it is shown to a payer: the
+ * amount (`sats` null: none, the payer chooses), network and description asked for.
+ */
+fun checkMadeOffer(w: WalletEntry, raw: String, sats: Long? = null, description: String = ""): Bolt12Offer {
     val offer = runCatching { Bolt12Offer.decode(raw) }.getOrElse { throw IllegalStateException("The wallet returned an invalid offer") }
-    check(offer.amountMsat == null && offer.currency == null) { "The wallet's offer has a fixed amount" }
+    check(offer.currency == null) { "The wallet's offer is priced in ${offer.currency}" }
+    check(offer.amountMsat == sats?.times(1000)) { "The wallet's offer is for ${amountName(offer.amountMsat)}, not ${amountName(sats?.times(1000))}" }
+    if (offer.description != null && description.isNotBlank()) {
+        check(offer.description == cleanText(description, 640)) { "The wallet's offer has a different description" }
+    }
     normalizeNetwork(w.network)?.let { net ->
         check(offer.chains.any { normalizeNetwork(it) == net }) { "The wallet's offer is for ${offer.chains.joinToString()}, not ${w.network}" }
     }

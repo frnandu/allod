@@ -1,5 +1,11 @@
 package net.allod.wallet.ui
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.Image
@@ -21,7 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -31,17 +36,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,7 +55,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -412,14 +413,15 @@ fun DetailRow(label: String, value: String, copy: Boolean = false, mono: Boolean
     }
 }
 
+/** A QR code that fills the square it is given. */
 @Composable
-fun QrCode(text: String, size: Dp = 260.dp) {
+fun QrCode(text: String, modifier: Modifier) {
     val matrix = remember(text) { qrMatrix(text) }
     Box(
-        Modifier.clip(RoundedCornerShape(20.dp)).background(Color.White).padding(14.dp),
+        modifier.clip(RoundedCornerShape(20.dp)).background(Color.White).padding(14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        androidx.compose.foundation.Canvas(Modifier.size(size)) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
             val n = matrix.width
             val cell = this.size.minDimension / n
             for (y in 0 until n) for (x in 0 until n) {
@@ -488,58 +490,37 @@ fun heroSecondStyle(): androidx.compose.ui.text.TextStyle =
     MaterialTheme.typography.titleLarge.copy(fontFamily = AppFont, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
 
 /**
- * Amount entry in sats or in the chosen fiat currency (tap the unit to switch). Reports the
- * amount in sats, or null when empty.
+ * A few short options side by side; the chosen one is filled. Small enough for the end of a
+ * detail row, or `wide`: across the screen, as its main choice.
  */
 @Composable
-fun AmountInput(initialSats: Long?, onChange: (Long?) -> Unit, label: String = "Amount", supporting: String? = null) {
-    val currency by Fiat.currency.collectAsState()
-    val rates by Fiat.rates.collectAsState()
-    val bip177 by Units.bip177.collectAsState()
-    val fiatOk = currency != null && rates[currency] != null
-    var inFiat by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf(initialSats?.toString().orEmpty()) }
-    fun sats(t: String, fiat: Boolean): Long? =
-        if (fiat) net.allod.wallet.Num.parseDecimal(t)?.let { Fiat.toSats(it) } else t.toLongOrNull()
-    val current = sats(text, inFiat)
-    Column(Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { v ->
-                val sep = net.allod.wallet.Num.decimalSeparator
-                val clean = if (inFiat) v.filter { it.isDigit() || it == '.' || it == ',' || it == sep } else v.filter(Char::isDigit)
-                text = clean.take(15)
-                onChange(sats(text, inFiat))
-            },
-            label = { Text(label) },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.headlineSmall,
-            keyboardOptions = KeyboardOptions(keyboardType = if (inFiat) KeyboardType.Decimal else KeyboardType.Number),
-            trailingIcon = {
-                TextButton(enabled = fiatOk, onClick = {
-                    val s = current
-                    inFiat = !inFiat
-                    text = when {
-                        s == null -> ""
-                        inFiat -> Fiat.toFiat(s)?.let { net.allod.wallet.Num.plain(it) }.orEmpty()
-                        else -> s.toString()
-                    }
-                    onChange(sats(text, inFiat))
-                }) {
-                    Text(if (inFiat) currency.orEmpty() else Units.name(bip177))
-                    if (fiatOk) Icon(AppIcons.Swap, "Switch unit", Modifier.size(18.dp))
-                }
-            },
-            supportingText = {
-                val other = when {
-                    current == null -> null
-                    inFiat -> net.allod.wallet.formatSats(current)
-                    else -> Fiat.formatSats(current)?.let { "≈ $it" }
-                }
-                Text(listOfNotNull(other, supporting).joinToString(" · "))
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
+internal fun MiniSwitch(
+    options: List<String>,
+    selected: Int,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    wide: Boolean = false,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(if (wide) 4.dp else 2.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { i, label ->
+            val on = i == selected
+            Text(
+                label,
+                style = if (wide) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
+                color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = (if (wide) Modifier.weight(1f) else Modifier)
+                    .clip(CircleShape)
+                    .background(if (on) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent)
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(i) }
+                    .padding(horizontal = 10.dp, vertical = if (wide) 10.dp else 5.dp),
+            )
+        }
     }
 }
 
@@ -641,8 +622,11 @@ private val GradientLight = listOf(Color(0xFF0FA39A), Color(0xFF0B6E8A))
 private val GradientDark = listOf(Color(0xFF26B5A9), Color(0xFF2F6FA8))
 
 @Composable
+internal fun brandColors(): List<Color> = if (LocalTones.current === DarkTones) GradientDark else GradientLight
+
+@Composable
 fun brandGradient(): androidx.compose.ui.graphics.Brush =
-    androidx.compose.ui.graphics.Brush.linearGradient(if (LocalTones.current === DarkTones) GradientDark else GradientLight)
+    androidx.compose.ui.graphics.Brush.linearGradient(brandColors())
 
 /**
  * The app's main button: a teal-to-blue gradient with white text, readable in both themes;
