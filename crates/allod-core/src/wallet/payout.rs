@@ -186,6 +186,8 @@ impl Wallet {
                 app_id: to,
                 ln_address_id: Some(address_id),
                 direction: "incoming",
+                // As for a comment on an LNURL payment: wallet apps show the description.
+                description: note.unwrap_or_else(|| base.description.clone()),
                 metadata: Some(received.to_string()),
                 ..base
             },

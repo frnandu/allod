@@ -56,7 +56,17 @@ class Tx(val json: JSONObject) {
     val state get() = json.optString("state").ifEmpty { if (json.optLong("settled_at") > 0) "settled" else "pending" }
     val description get() = cleanText(json.optString("description").ifEmpty { json.optJSONObject("details")?.optString("description").orEmpty() }, 640).orEmpty()
     val time get() = json.optLong("settled_at").takeIf { it > 0 } ?: json.optLong("created_at")
-    val title get() = description.ifEmpty { if (incoming) "Received" else "Sent" }
+    /** What the payer wrote: the note of a BOLT12 payment, or the comment Allod keeps with a
+     * payment to a Lightning address. */
+    val note: String? get() {
+        val details = json.optJSONObject("details")
+        val raw = json.optString("payer_note")
+            .ifEmpty { details?.optString("payer_note").orEmpty() }
+            .ifEmpty { json.optJSONObject("metadata")?.optString("comment").orEmpty() }
+        // A BOLT12 zap's note only names a Nostr event.
+        return cleanText(raw, 640)?.takeUnless { it.isEmpty() || it.startsWith("nostr:nipB1:") }
+    }
+    val title get() = note?.takeIf { incoming } ?: description.ifEmpty { if (incoming) "Received" else "Sent" }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -220,7 +230,7 @@ fun TxDetailScreen(nav: Nav, raw: String) {
                 DetailRow("Status", tx.state.replaceFirstChar { it.uppercase() } + (tx.json.optString("failure_reason").takeIf { it.isNotEmpty() }?.let { ": $it" } ?: ""))
                 DetailRow("Date", fullTime(tx.time))
                 if (tx.description.isNotEmpty()) DetailRow("Description", tx.description)
-                cleanText(field("payer_note"), 640)?.let { DetailRow("Payer note", it) }
+                tx.note?.takeIf { it != tx.description }?.let { DetailRow("Payer note", it) }
                 if (!tx.incoming && tx.feesMsat > 0) {
                     DetailRow("Fee", if (tx.feesMsat < 1000) "${tx.feesMsat} msat" else net.allod.wallet.formatSats(tx.feesMsat / 1000))
                 }

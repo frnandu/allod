@@ -4593,6 +4593,27 @@ describe("accounts", () => {
     expect(await screen.findByRole("button", { name: "Nostr profile Kid" })).toBeTruthy();
   });
 
+  it("says a payer's comment once in Activity when it is also the description", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const base = { direction: "incoming", payment_type: "internal", state: "SETTLED", amount_msat: 4_000, fee_msat: 0, labels: [], created_at: 1, updated_at: 1, settled_at: 1, self_payment: true, hold: false, jit: false };
+    const split = "Split from prism@example.org";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/transactions": () => ({
+        items: [
+          { ...base, public_id: "s1", description: split, counterparty: { comment: split, source: "lnurl" } },
+          { ...base, public_id: "s2", description: "Coffee", counterparty: { comment: "thanks", source: "lnurl" } },
+        ],
+        total: 2,
+      }),
+      "/api/nip05": () => ({ names: [] }),
+    });
+    renderAt("/activity");
+    const row = (await screen.findByText(split)).closest("button")!;
+    expect(within(row).getAllByText(/Split from/)).toHaveLength(1);
+    expect(screen.getByText("“thanks”")).toBeTruthy();
+  });
+
   it("shows each payment's account and connection pictures in Activity and its details", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const accountPic = `/api/avatars/${"a1".repeat(32)}.png`;

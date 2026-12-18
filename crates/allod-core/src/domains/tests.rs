@@ -2680,16 +2680,17 @@ async fn prism_pays_own_addresses_internally() {
     assert_eq!(t.wallet.balance(None).await.unwrap(), main + 50_000);
     // Both sides say what it was.
     let out = t.wallet.transaction_by_id(payouts[0].2.unwrap()).await.unwrap();
+    assert_eq!(out.description, "Payment to bob@pay.example.com");
     assert_eq!(out.counterparty.unwrap().identifier.as_deref(), Some("bob@pay.example.com"));
     let at_bob = received_side(&t, payouts[0].2).await;
     assert_eq!((at_bob.payment_type.as_str(), at_bob.self_payment), ("internal", true));
     assert_eq!((at_bob.app_id, at_bob.ln_address_id), (Some(bob), Some(bobs.id)));
-    assert_eq!(
-        at_bob.counterparty.as_ref().unwrap().comment.as_deref(),
-        Some("Split from sats@pay.example.com: \"Great episode!\"")
-    );
+    let note = "Split from sats@pay.example.com: \"Great episode!\"";
+    assert_eq!(at_bob.counterparty.as_ref().unwrap().comment.as_deref(), Some(note));
+    assert_eq!(at_bob.description, note, "wallet apps show the description");
     let at_shop = received_side(&t, payouts[1].2).await;
     assert_eq!((at_shop.app_id, at_shop.ln_address_id), (None, Some(shop.id)));
+    assert_eq!(at_shop.description, "Split from sats@pay.example.com");
     assert!(!t.svc.prism_payment(&t.wallet, &at_shop.public_id).await, "shop splits nothing");
 
     // Bob's own prism splits what he got, once.
