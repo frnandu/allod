@@ -32,7 +32,7 @@ test("owner sets up a new node through the wizard", async ({ page, request }) =>
   await expect(page.getByRole("heading", { name: "Check your backup" })).toBeVisible();
   for (const label of await page.getByText(/^Word #\d+$/).allInnerTexts()) {
     const n = Number(label.replace("Word #", ""));
-    await page.getByLabel(label).fill(words[n - 1]!);
+    await page.getByLabel(label, { exact: true }).fill(words[n - 1]!);
   }
   await page.getByRole("button", { name: "Confirm backup" }).click();
 
