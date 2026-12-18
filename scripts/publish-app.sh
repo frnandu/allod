@@ -245,7 +245,7 @@ done <"$work/zapstore-events.tsv"
 for role in apk release; do
   id=$(awk -F '\t' -v role="$role" '$1 == role { print $2 }' "$work/zapstore-events.tsv")
   found=0
-  for attempt in {1..24}; do
+  for _ in {1..24}; do
     if nak req -i "$id" "$ZAPSTORE_RELAY" 2>/dev/null | grep -Fq "\"id\":\"$id\""; then
       found=1
       break
