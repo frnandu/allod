@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -61,6 +62,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.TextButton
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import net.allod.wallet.formatSats
@@ -108,6 +110,8 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
     }
 
     fun scanned(text: String) {
+        // This screen fades out with the camera still on: a code read by then is too late.
+        if (nav.current !is Route.Send) return
         val failed = lastFailed
         if (failed != null && failed.first == text.trim() && System.currentTimeMillis() - failed.second < 4000) return
         resolve(text)
@@ -269,12 +273,15 @@ private fun Placeholder(modifier: Modifier) {
 private fun kindLabel(t: PayTarget) = when (t) {
     is PayTarget.Invoice -> "Lightning invoice"
     is PayTarget.Offer -> "BOLT12 offer"
-    is PayTarget.LnurlTarget -> "Lightning address"
+    is PayTarget.LnurlTarget -> "BOLT11 invoice"
 }
 
-/** Step 2: what is paid, to whom, how much; pays on confirmation. */
+/**
+ * Step 2: what is paid, to whom, how much; pays on confirmation. A Lightning address with a
+ * BIP-353 record (`resolved`) may answer LNURL too: once it does, the Type row lets one switch.
+ */
 @Composable
-fun ConfirmScreen(nav: Nav, target: PayTarget, presetSats: Long? = null) {
+fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
     val scope = rememberCoroutineScope()
     val wallets by Wallets.list.collectAsState()
     val activeId by Wallets.activeId.collectAsState()
@@ -288,6 +295,11 @@ fun ConfirmScreen(nav: Nav, target: PayTarget, presetSats: Long? = null) {
         runCatching { Wallets.refreshBalance(wallet.id) }
         runCatching { Wallets.refreshBudget(wallet.id) }
     }
+    var lnurl by remember(resolved) { mutableStateOf<PayTarget.LnurlTarget?>(null) }
+    LaunchedEffect(resolved) { lnurl = Wallets.resolver().lnurlOf(resolved) }
+    // Null until switched by hand: BIP-353, unless this wallet can only pay the LNURL side.
+    var viaLnurl by remember { mutableStateOf<Boolean?>(null) }
+    val target = lnurl?.takeIf { viaLnurl ?: (payMethod(wallet, resolved).isFailure && payMethod(wallet, it).isSuccess) } ?: resolved
     val fixed = target.fixedAmountMsat?.let { it / 1000 }
     val initial = fixed ?: presetSats ?: (target as? PayTarget.Offer)?.uriAmountMsat?.let { it / 1000 }
     var amount by remember { mutableStateOf(initial) }
@@ -385,10 +397,27 @@ fun ConfirmScreen(nav: Nav, target: PayTarget, presetSats: Long? = null) {
                     )
                 }
             } else if (needsAmount) {
-                AmountInput(initial, { amount = it }, supporting = lnurlRange)
+                AmountInput(amount, { amount = it }, supporting = lnurlRange)
             }
             Section {
                 DetailRow("To", target.recipient ?: kindLabel(target))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        DetailRow("Type", kindLabel(target) + if (target is PayTarget.Offer && method.getOrNull() == "pay_invoice") " (paid with its invoice)" else "")
+                    }
+                    if (lnurl != null) {
+                        MiniSwitch(
+                            listOf("BIP-353", "LNURL"),
+                            selected = if (target === lnurl) 1 else 0,
+                            // Not after a payment whose result is unknown: the other way could pay twice.
+                            enabled = !paying && unknown == null,
+                            modifier = Modifier.padding(end = 16.dp),
+                        ) {
+                            viaLnurl = it == 1
+                            error = null
+                        }
+                    }
+                }
                 if (target.dnssec) {
                     Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(AppIcons.Verified, null, Modifier.size(18.dp), tint = Positive)
@@ -396,7 +425,6 @@ fun ConfirmScreen(nav: Nav, target: PayTarget, presetSats: Long? = null) {
                         Text("Payment record verified with DNSSEC", style = MaterialTheme.typography.bodyMedium, color = Positive)
                     }
                 }
-                DetailRow("Type", kindLabel(target) + if (target is PayTarget.Offer && method.getOrNull() == "pay_invoice") " (paid with its invoice)" else "")
                 if (!description.isNullOrBlank()) DetailRow("Description", description)
                 (target as? PayTarget.Offer)?.offer?.issuer?.let { DetailRow("Issuer", it) }
                 val canChange = wallets.size > 1 && !paying && unknown == null
@@ -408,14 +436,24 @@ fun ConfirmScreen(nav: Nav, target: PayTarget, presetSats: Long? = null) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("From", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(wallet.name + (balance?.let { " · ${formatSats(it)}" } ?: ""), style = MaterialTheme.typography.bodyLarge)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // As in Home's wallet switcher.
+                            Icon(AppIcons.Wallet, null, Modifier.size(18.dp), tint = Teal)
+                            Spacer(Modifier.width(8.dp))
+                            Text(wallet.name + (balance?.let { " · ${formatSats(it)}" } ?: ""), style = MaterialTheme.typography.bodyLarge)
+                        }
                     }
-                    if (canChange) Text("Change", color = Teal, style = MaterialTheme.typography.labelLarge)
+                    if (canChange) {
+                        Box(
+                            Modifier.size(30.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Default.KeyboardArrowDown, "Choose another wallet", Modifier.size(20.dp)) }
+                    }
                 }
             }
             if (noteLimit > 0) {
                 OutlinedTextField(
-                    value = note,
+                    value = note.take(noteLimit),
                     onValueChange = { note = it.take(noteLimit) },
                     label = { Text(if (target is PayTarget.Offer) "Note to the recipient" else "Comment") },
                     modifier = Modifier.fillMaxWidth(),
@@ -480,7 +518,7 @@ fun ConfirmScreen(nav: Nav, target: PayTarget, presetSats: Long? = null) {
                             }
                         }
                         try {
-                            val paid = payTarget(wallet, target, amount?.times(1000), note.ifBlank { null })
+                            val paid = payTarget(wallet, target, amount?.times(1000), note.take(noteLimit).ifBlank { null })
                             Wallets.paymentEvents.tryEmit(wallet.id)
                             nav.replace(Route.Paid(paid.amountMsat, paid.feesMsat, target.recipient))
                         } catch (e: PaymentOutcomeUnknown) {

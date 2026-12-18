@@ -1,5 +1,22 @@
 package net.allod.wallet.ui
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.heightIn
+import kotlinx.coroutines.flow.first
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.Image
@@ -488,60 +505,138 @@ fun heroSecondStyle(): androidx.compose.ui.text.TextStyle =
     MaterialTheme.typography.titleLarge.copy(fontFamily = AppFont, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
 
 /**
- * Amount entry in sats or in the chosen fiat currency (tap the unit to switch). Reports the
- * amount in sats, or null when empty.
+ * A few short options side by side; the chosen one is filled. Small enough for the end of a
+ * detail row, or `wide`: across the screen, as its main choice.
  */
 @Composable
-fun AmountInput(initialSats: Long?, onChange: (Long?) -> Unit, label: String = "Amount", supporting: String? = null) {
+internal fun MiniSwitch(
+    options: List<String>,
+    selected: Int,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    wide: Boolean = false,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(if (wide) 4.dp else 2.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { i, label ->
+            val on = i == selected
+            Text(
+                label,
+                style = if (wide) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
+                color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = (if (wide) Modifier.weight(1f) else Modifier)
+                    .clip(CircleShape)
+                    .background(if (on) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent)
+                    .selectable(selected = on, enabled = enabled, role = Role.RadioButton) { onSelect(i) }
+                    .padding(horizontal = 10.dp, vertical = if (wide) 10.dp else 5.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Amount entry in sats or in the chosen fiat currency (tap the unit to switch), with the value
+ * in the other one under it. Starts in fiat when Home shows the balance in fiat, unless there is
+ * an amount already: that one is exact in sats. Reports sats, or null when empty. Takes the focus and
+ * opens the keyboard at once, unless it starts with an amount already or is `optional`: then it
+ * waits to be tapped. `onDone`: the keyboard's Done key, with an amount entered.
+ */
+@Composable
+fun AmountInput(
+    initialSats: Long?,
+    onChange: (Long?) -> Unit,
+    supporting: String? = null,
+    optional: Boolean = false,
+    onDone: (() -> Unit)? = null,
+) {
     val currency by Fiat.currency.collectAsState()
     val rates by Fiat.rates.collectAsState()
     val bip177 by Units.bip177.collectAsState()
     val fiatOk = currency != null && rates[currency] != null
-    var inFiat by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf(initialSats?.toString().orEmpty()) }
+    var inFiat by remember {
+        mutableStateOf(initialSats == null && fiatOk && net.allod.wallet.BalanceView.mode.value == net.allod.wallet.BalanceView.Mode.FIAT)
+    }
+    fun atEnd(t: String) = TextFieldValue(t, TextRange(t.length))
+    var field by remember { mutableStateOf(atEnd(initialSats?.toString().orEmpty())) }
+    val text = field.text
     fun sats(t: String, fiat: Boolean): Long? =
         if (fiat) net.allod.wallet.Num.parseDecimal(t)?.let { Fiat.toSats(it) } else t.toLongOrNull()
     val current = sats(text, inFiat)
+    val focus = remember { FocusRequester() }
+    val window = LocalWindowInfo.current
     Column(Modifier.fillMaxWidth()) {
         OutlinedTextField(
-            value = text,
+            value = field,
             onValueChange = { v ->
                 val sep = net.allod.wallet.Num.decimalSeparator
-                val clean = if (inFiat) v.filter { it.isDigit() || it == '.' || it == ',' || it == sep } else v.filter(Char::isDigit)
-                text = clean.take(15)
-                onChange(sats(text, inFiat))
+                fun clean(t: String) = t.filter { it.isDigit() || (inFiat && (it == '.' || it == ',' || it == sep)) }.take(15)
+                val typed = clean(v.text)
+                // What was dropped must not leave the cursor further on than it was typed.
+                field = if (typed == v.text) v else TextFieldValue(typed, TextRange(clean(v.text.take(v.selection.end)).length))
+                if (typed != text) onChange(sats(typed, inFiat))
             },
-            label = { Text(label) },
+            label = { Text(if (optional) "Amount (optional)" else "Amount") },
             singleLine = true,
-            textStyle = MaterialTheme.typography.headlineSmall,
-            keyboardOptions = KeyboardOptions(keyboardType = if (inFiat) KeyboardType.Decimal else KeyboardType.Number),
+            textStyle = amountInputStyle(text.length),
+            keyboardOptions = KeyboardOptions(keyboardType = if (inFiat) KeyboardType.Decimal else KeyboardType.Number, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                defaultKeyboardAction(ImeAction.Done)
+                if ((current ?: 0) > 0) onDone?.invoke()
+            }),
             trailingIcon = {
                 TextButton(enabled = fiatOk, onClick = {
                     val s = current
                     inFiat = !inFiat
-                    text = when {
+                    val converted = when {
                         s == null -> ""
                         inFiat -> Fiat.toFiat(s)?.let { net.allod.wallet.Num.plain(it) }.orEmpty()
                         else -> s.toString()
                     }
-                    onChange(sats(text, inFiat))
+                    field = atEnd(converted)
+                    onChange(sats(converted, inFiat))
                 }) {
-                    Text(if (inFiat) currency.orEmpty() else Units.name(bip177))
+                    Text(if (inFiat) currency.orEmpty() else Units.name(bip177), style = MaterialTheme.typography.titleMedium)
                     if (fiatOk) Icon(AppIcons.Swap, "Switch unit", Modifier.size(18.dp))
                 }
             },
-            supportingText = {
-                val other = when {
-                    current == null -> null
-                    inFiat -> net.allod.wallet.formatSats(current)
-                    else -> Fiat.formatSats(current)?.let { "≈ $it" }
-                }
-                Text(listOfNotNull(other, supporting).joinToString(" · "))
-            },
-            modifier = Modifier.fillMaxWidth(),
+            // The same height from empty to the longest amount: text engines measure an empty line
+            // differently. In sp, to grow with the system's font size; the rest is padding and label.
+            modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                .heightIn(min = with(LocalDensity.current) { 54.sp.toDp() } + 40.dp),
         )
+        val other = if (inFiat) net.allod.wallet.formatSats(current ?: 0) else Fiat.formatSats(current ?: 0)?.let { "≈ $it" }
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
+            val color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (fiatOk && other != null && !(optional && current == null)) Text(other, style = heroSecondStyle(), color = color, maxLines = 1)
+            if (supporting != null) Text(supporting, style = MaterialTheme.typography.bodySmall, color = color)
+        }
+    }
+    // After the field: asked any earlier, it takes the focus without its label and border showing it.
+    LaunchedEffect(optional) {
+        if (optional || field.text.isNotEmpty()) return@LaunchedEffect
+        // Android opens the keyboard only for a focused window (a sheet may still be closing).
+        snapshotFlow { window.isWindowFocused }.first { it }
+        focus.requestFocus()
     }
 }
+
+/** The digits being typed: as big as fits next to the unit, smaller for long amounts. */
+@Composable
+private fun amountInputStyle(chars: Int): androidx.compose.ui.text.TextStyle =
+    MaterialTheme.typography.displayMedium.copy(
+        fontSize = when {
+            chars <= 7 -> 44.sp
+            chars <= 9 -> 36.sp
+            chars <= 11 -> 30.sp
+            else -> 22.sp
+        },
+        lineHeight = 48.sp,
+    )
 
 @Composable
 fun ErrorText(message: String?) {

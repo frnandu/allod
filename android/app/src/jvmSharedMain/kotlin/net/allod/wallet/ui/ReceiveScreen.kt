@@ -1,7 +1,35 @@
 package net.allod.wallet.ui
 
-import androidx.compose.material3.FilterChip
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.RichTooltip
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.foundation.layout.Box
+import net.allod.wallet.WalletAddress
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.material3.Surface
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
+import net.allod.wallet.formatSats
+import net.allod.wallet.NwcException
+import kotlinx.coroutines.CancellationException
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,14 +46,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,21 +77,97 @@ import net.allod.wallet.Wallets
 import net.allod.wallet.checkMadeInvoice
 import net.allod.wallet.checkMadeOffer
 
-private enum class ReceiveKind(val label: String) { Offer("BOLT12 offer"), Invoice("Invoice"), Address("Address") }
+/** What Receive can show: one of the wallet's names, its BOLT12 offer, or a BOLT11 invoice. */
+private sealed interface Code {
+    data class Name(val address: String) : Code
+    data object Offer : Code
+    data object Invoice : Code
+}
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** What a code was asked for (`sats` null: any amount), to never show it for anything else. */
+private data class Asked(val code: Code, val sats: Long?, val description: String)
+
+/** BOLT12 requires a description in an offer with an amount; payers see it. */
+private const val DEFAULT_DESCRIPTION = "Payment"
+
+/** Wallets that answered that they make no invoice without an amount: not asked again until the app restarts. */
+private val needAmount = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+/**
+ * Reusable codes (the wallet's names and its BOLT12 offer) or one for a single payment (a BOLT11
+ * invoice), all with one amount field. Without an amount the code shows at once; an offer and an
+ * invoice for an amount are made when asked. A name carries no amount, so entering one while a
+ * name is chosen goes on with the offer.
+ */
 @Composable
 fun ReceiveScreen(nav: Nav) {
     val wallets by Wallets.list.collectAsState()
     val activeId by Wallets.activeId.collectAsState()
     val wallet = wallets.firstOrNull { it.id == activeId } ?: wallets.firstOrNull() ?: return
-    val kinds = buildList {
-        // The address first when the wallet has one: reusable, and what people know.
-        if (wallet.receiveNames.isNotEmpty()) add(ReceiveKind.Address)
-        if (wallet.can("make_offer")) add(ReceiveKind.Offer)
-        if (wallet.can("make_invoice")) add(ReceiveKind.Invoice)
+    val names = wallet.receiveNames
+    val canOffer = wallet.can("make_offer")
+    val canInvoice = wallet.can("make_invoice")
+    // The address first when the wallet has one: it is what people know.
+    val reusable: List<Code> = names.map { Code.Name(it.address) } + listOfNotNull(Code.Offer.takeIf { canOffer })
+    var chosen by remember { mutableStateOf(reusable.firstOrNull()) }
+    val picked = chosen?.takeIf { it in reusable } ?: reusable.firstOrNull()
+    var single by remember { mutableStateOf(reusable.isEmpty()) }
+    var amount by remember { mutableStateOf<Long?>(null) }
+    val code: Code = when {
+        single || picked == null -> Code.Invoice
+        amount == null || picked == Code.Offer -> picked
+        canOffer -> Code.Offer
+        else -> Code.Invoice
     }
-    var kind by remember { mutableStateOf(kinds.firstOrNull()) }
+    var description by remember { mutableStateOf("") }
+    val made = remember { mutableStateMapOf<Asked, String>() }
+    val asked = Asked(code, amount, if (amount == null) "" else description.trim())
+    val raw = made[asked]
+    var making by remember { mutableStateOf(false) }
+    var makeError by remember { mutableStateOf<String?>(null) }
+    var amountNeeded by remember { mutableStateOf(wallet.id in needAmount) }
+    var choosing by remember { mutableStateOf(false) }
+    // Counts up to start the amount field anew, empty.
+    var cleared by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+
+    suspend fun make(a: Asked) {
+        making = true
+        makeError = null
+        try {
+            val client = Wallets.client(wallet.id)!!
+            made[a] = if (a.code == Code.Offer) {
+                val text = a.description.ifEmpty { DEFAULT_DESCRIPTION }
+                client.makeOffer(a.sats, text).optString("offer").also { checkMadeOffer(wallet, it, a.sats, text) }
+            } else {
+                client.makeInvoice(a.sats, a.description).optString("invoice").also { checkMadeInvoice(wallet, it, a.sats, a.description) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (a.sats == null) amountNeeded = true
+            // Many wallets, Allod included, answer that an invoice needs an amount: nothing to
+            // report, the amount field asks for it. Not being reached is another matter.
+            if (a.sats == null && e is NwcException && !e.outcomeUnknown && e.code != "RELAY") needAmount += wallet.id
+            else makeError = e.message
+        } finally {
+            making = false
+        }
+    }
+    fun create() {
+        if (making || (amount ?: 0) <= 0) return
+        focus.clearFocus()
+        scope.launch { make(asked) }
+    }
+    fun clearAmount() {
+        if (amount == null) return
+        amount = null
+        cleared++
+    }
+    val openInvoice = canInvoice && code == Code.Invoice && amount == null && !amountNeeded
+    LaunchedEffect(openInvoice, raw == null) { if (openInvoice && raw == null) make(asked) }
+
     // Payments that arrive while this screen is open (any of its codes).
     val openedAt = remember { System.currentTimeMillis() / 1000 - 5 }
     var received by remember { mutableStateOf<Long?>(null) }
@@ -109,34 +209,195 @@ fun ReceiveScreen(nav: Nav) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (kinds.isEmpty()) {
+            if (reusable.isEmpty() && !canInvoice) {
                 ErrorText("This connection is not allowed to receive payments.")
                 return@Column
             }
-            if (kinds.size > 1) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    kinds.forEachIndexed { i, k ->
-                        SegmentedButton(
-                            selected = kind == k,
-                            onClick = { kind = k },
-                            shape = SegmentedButtonDefaults.itemShape(i, kinds.size),
-                        ) { Text(k.label, maxLines = 1) }
+            if (reusable.isNotEmpty() && canInvoice) {
+                MiniSwitch(listOf("Reusable", "Single use"), if (code == Code.Invoice) 1 else 0, enabled = true, Modifier.fillMaxWidth(), wide = true) { i ->
+                    single = i == 1
+                    makeError = null
+                    if (!single) {
+                        if (!canOffer) clearAmount()
+                        // No keyboard over the code.
+                        focus.clearFocus()
                     }
                 }
             }
+            if (canOffer || canInvoice) {
+                key(cleared) {
+                    AmountInput(null, { amount = it }, optional = !single || !amountNeeded, onDone = ::create)
+                }
+            }
+            if (code == Code.Offer || code is Code.Name && reusable.size > 1) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (reusable.size > 1) {
+                        Surface(
+                            onClick = { choosing = true },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(codeIcon(code), null, Modifier.size(18.dp), tint = Teal)
+                                Spacer(Modifier.width(8.dp))
+                                Text(codeTitle(code, names), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                Icon(Icons.Default.KeyboardArrowDown, "Choose another code", Modifier.size(20.dp))
+                            }
+                        }
+                    } else {
+                        // Nothing to choose from, but what the code is should still be said.
+                        Icon(codeIcon(code), null, Modifier.size(14.dp), tint = Teal)
+                        Spacer(Modifier.width(6.dp))
+                        Text(codeTitle(code, names), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (code == Code.Offer) Bolt12Info()
+                }
+            }
             // Whether a code is on screen to be paid: "Waiting for a payment" only then.
-            var showing by remember(kind) { mutableStateOf(kind == ReceiveKind.Address) }
-            when (kind) {
-                ReceiveKind.Offer -> OfferPane(wallet) { showing = it }
-                ReceiveKind.Invoice -> InvoicePane(wallet) { showing = it }
-                ReceiveKind.Address -> AddressPane(wallet)
-                null -> {}
+            var offerShown by remember { mutableStateOf(false) }
+            var showing = raw != null
+            when {
+                code is Code.Name -> {
+                    showing = true
+                    NamePane(names.first { it.address == code.address })
+                }
+                code == Code.Offer && amount == null -> {
+                    showing = offerShown
+                    OfferPane(wallet) { offerShown = it }
+                }
+                raw != null && code == Code.Offer -> {
+                    CodePane(raw, "BOLT12 offer", asked.description.ifEmpty { DEFAULT_DESCRIPTION } + "\nCan be paid any number of times.")
+                    TextButton(onClick = { made.remove(asked) }) { Text("New offer") }
+                }
+                raw != null -> {
+                    val use = if (amount == null) "Can be paid once, any amount." else "Can be paid once."
+                    CodePane(raw, "Lightning invoice", listOfNotNull(asked.description.ifEmpty { null }, use).joinToString("\n"))
+                    TextButton(onClick = { made.remove(asked) }) { Text("New invoice") }
+                }
+                openInvoice -> CircularProgressIndicator()
+                else -> {
+                    OutlinedTextField(description, { description = it.take(300) }, label = { Text("Description (optional)") }, modifier = Modifier.fillMaxWidth())
+                    ErrorText(makeError)
+                    GradientButton(
+                        enabled = !making && (amount ?: 0) > 0,
+                        onClick = ::create,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                    ) {
+                        val what = if (code == Code.Offer) "offer" else "invoice"
+                        Text(if (making) "Creating…" else "Create $what" + (amount?.takeIf { it > 0 }?.let { " for ${formatSats(it)}" } ?: ""))
+                    }
+                }
             }
             if (showing && wallet.can("list_transactions")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
                     Text("Waiting for a payment", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    if (choosing) {
+        CodePicker(
+            reusable,
+            names,
+            code,
+            onPick = {
+                chosen = it
+                choosing = false
+                makeError = null
+                if (it is Code.Name) clearAmount()
+            },
+            onDismiss = { choosing = false },
+        )
+    }
+}
+
+private fun codeTitle(code: Code, names: List<WalletAddress>): String =
+    if (code is Code.Name) names.first { it.address == code.address }.shown else "BOLT12 offer"
+
+private fun codeIcon(code: Code) = if (code is Code.Name) Icons.Default.Person else AppIcons.Bolt
+
+private val BOLT12_BENEFITS = listOf(
+    "One code for many payments: print it or post it once",
+    "For any amount, or a fixed one",
+    "More private: it can hide which node is yours",
+    "Works over Lightning itself, with no web server or domain",
+)
+
+/** A small "i" that explains, when tapped, what a BOLT12 offer is good for. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Bolt12Info() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val state = rememberTooltipState(isPersistent = true)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+        tooltip = {
+            // The padding keeps it off the screen's edges.
+            RichTooltip(Modifier.padding(horizontal = 16.dp), title = { Text("Why BOLT12?") }) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Lightning's newer kind of payment code:")
+                    for (benefit in BOLT12_BENEFITS) {
+                        Row {
+                            Text("•", Modifier.width(14.dp))
+                            Text(benefit)
+                        }
+                    }
+                    val link = TextLinkStyles(SpanStyle(color = Teal, textDecoration = TextDecoration.Underline))
+                    Text(
+                        buildAnnotatedString {
+                            append("Learn more at ")
+                            withLink(LinkAnnotation.Clickable("bolt12.org", link) { openUrl(ctx, "https://bolt12.org") }) { append("bolt12.org") }
+                        },
+                        Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        },
+        state = state,
+        // Focusable: Back closes it, and screen readers reach the link.
+        focusable = true,
+        enableUserInput = false,
+    ) {
+        Box(
+            Modifier.size(32.dp).clip(CircleShape).clickable(role = Role.Button) { scope.launch { state.show() } },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Info, "About BOLT12", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Which reusable code to show: the wallet's names and its offer. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CodePicker(codes: List<Code>, names: List<WalletAddress>, selected: Code, onPick: (Code) -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            Text("Receive with", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+            for (c in codes) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { onPick(c) }.padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(codeIcon(c), null, tint = Teal)
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(codeTitle(c, names), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            when {
+                                c !is Code.Name -> "Any amount, or the one you enter"
+                                names.first { it.address == c.address }.lnurl -> "Lightning address, any amount"
+                                else -> "BIP-353 name, any amount"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (c == selected) Icon(Icons.Default.Check, "Selected", tint = Teal)
                 }
             }
         }
@@ -170,22 +431,9 @@ private fun CodePane(code: String, label: String, hint: String?) {
     }
 }
 
-/** The wallet's names (its address first), with a picker when there are several. */
+/** One of the wallet's names: its Lightning address, or a ₿name. */
 @Composable
-private fun AddressPane(wallet: WalletEntry) {
-    val names = wallet.receiveNames
-    var picked by remember(wallet.id) { mutableStateOf(names.first().address) }
-    val name = names.firstOrNull { it.address == picked } ?: names.first()
-    if (names.size > 1) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (n in names) {
-                FilterChip(selected = n.address == name.address, onClick = { picked = n.address }, label = { Text(n.shown, maxLines = 1) })
-            }
-        }
-    }
+private fun NamePane(name: WalletAddress) {
     if (name.lnurl) {
         CodePane(name.address, "Lightning address", "Anyone can pay this address any amount, again and again.")
     } else {
@@ -225,44 +473,4 @@ private fun OfferPane(wallet: WalletEntry, onShown: (Boolean) -> Unit) {
         busy -> CircularProgressIndicator()
     }
     ErrorText(error)
-}
-
-@Composable
-private fun InvoicePane(wallet: WalletEntry, onShown: (Boolean) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var amount by remember { mutableStateOf<Long?>(null) }
-    var description by remember { mutableStateOf("") }
-    var invoice by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val inv = invoice
-    LaunchedEffect(inv != null) { onShown(inv != null) }
-    if (inv != null) {
-        amount?.let { AmountDisplay(it, big = false) }
-        CodePane(inv, "Lightning invoice", description.ifBlank { null })
-        TextButton(onClick = { invoice = null }) { Text("New invoice") }
-        return
-    }
-    AmountInput(null, { amount = it })
-    OutlinedTextField(description, { description = it.take(300) }, label = { Text("Description (optional)") }, modifier = Modifier.fillMaxWidth())
-    ErrorText(error)
-    GradientButton(
-        enabled = !busy && (amount ?: 0) > 0,
-        onClick = {
-            busy = true
-            error = null
-            scope.launch {
-                try {
-                    val r = Wallets.client(wallet.id)!!.makeInvoice(amount, description.trim())
-                    val raw = r.optString("invoice").ifEmpty { null } ?: error("The wallet returned no invoice")
-                    checkMadeInvoice(wallet, raw, amount!!, description.trim())
-                    invoice = raw
-                } catch (e: Exception) {
-                    error = e.message
-                }
-                busy = false
-            }
-        },
-        modifier = Modifier.fillMaxWidth().height(52.dp),
-    ) { Text(if (busy) "Creating…" else "Create invoice") }
 }
