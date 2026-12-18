@@ -16,7 +16,7 @@ const TARGETS: { blocks: number; label: string }[] = [
  * and the Node page's closed card. */
 export function feeTone(blocks: number): number {
   const cheapFirst = [...TARGETS].reverse();
-  const i = cheapFirst.findIndex((t) => t.blocks === blocks);
+  const i = cheapFirst.findIndex((t) => t.blocks === (blocks === 1 ? 2 : blocks));
   return i < 0 ? 0 : 0.15 + (i / (cheapFirst.length - 1)) * 0.85;
 }
 
@@ -85,9 +85,14 @@ function FeeTile({ label, sub, rate, tone }: { label: string; sub: string; rate:
 /** Bitcoin Core's fee estimates as fee boxes, cheapest on the left and fastest on the
  * right, starting from the mempool's entry floor when known (below it a transaction is
  * not even relayed). */
-export function FeeEstimatesSection({ fees, floor }: { fees: FeeEstimates; floor?: number | null }) {
+export function FeeEstimatesSection({ fees, floor, nextBlockRate }: { fees: FeeEstimates; floor?: number | null; nextBlockRate?: number | null }) {
   const rate = (blocks: number) => fees.targets.find((t) => t.blocks === blocks)?.sat_per_vb ?? null;
   const cheapFirst = [...TARGETS].reverse();
+  // Bitcoin Core clamps estimatesmartfee(1) to 2 blocks. The projected next
+  // block's cutoff is the available one-block rate.
+  const high = nextBlockRate != null
+    ? { blocks: 1, label: "~10 min", rate: nextBlockRate }
+    : { blocks: 2, label: "~20 min", rate: rate(2) };
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
@@ -103,7 +108,7 @@ export function FeeEstimatesSection({ fees, floor }: { fees: FeeEstimates; floor
       </div>
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
         {floor != null && <FeeTile label="No priority" sub="mempool minimum" rate={floor} tone="floor" />}
-        {cheapFirst.map((t) => (
+        {cheapFirst.slice(0, -1).map((t) => (
           <FeeTile
             key={t.blocks}
             label={PRIORITY[t.blocks] ?? t.label}
@@ -112,6 +117,7 @@ export function FeeEstimatesSection({ fees, floor }: { fees: FeeEstimates; floor
             tone={feeTone(t.blocks)}
           />
         ))}
+        <FeeTile label="High priority" sub={`${high.label} · ${high.blocks} block${high.blocks === 1 ? "" : "s"}`} rate={high.rate} tone={feeTone(high.blocks)} />
       </ul>
       {fees.error ? (
         <Alert tone="danger" title="The Bitcoin node cannot be asked for fee rates">

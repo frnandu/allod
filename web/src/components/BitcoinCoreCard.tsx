@@ -187,6 +187,7 @@ function MempoolPanel({
   now: number;
 }) {
   const floor = m?.min_fee_sat_vb ?? null;
+  const nextBlockRate = pending?.[0]?.min_rate;
   // Above the relay fee, the mempool is at its size limit and evicts the cheapest.
   const full = floor != null && relayFee != null && floor > relayFee;
   const fill = m?.usage != null && m.max ? Math.min(1, m.usage / m.max) : null;
@@ -210,7 +211,7 @@ function MempoolPanel({
       )}
       {fees && (
         <div className="border-b border-line p-4 last:border-b-0">
-          <FeeEstimatesSection fees={fees} floor={floor} />
+          <FeeEstimatesSection fees={fees} floor={floor} nextBlockRate={nextBlockRate} />
         </div>
       )}
       {m && (
@@ -270,7 +271,6 @@ function MempoolPanel({
 const BRIEF_FEE_TARGETS = [
   { blocks: 12, label: "Low", time: "~2 hours" },
   { blocks: 6, label: "Medium", time: "~1 hour" },
-  { blocks: 2, label: "High", time: "~20 min" },
 ];
 
 /** The Node page's Bitcoin Core block: sync, background validation, peers, mempool,
@@ -335,7 +335,13 @@ export function BitcoinCoreCard() {
 
   // What sending on-chain would cost, by priority.
   const feeAt = (blocks: number) => fees?.targets.find((t) => t.blocks === blocks)?.sat_per_vb;
-  const briefTargets = BRIEF_FEE_TARGETS.map((t) => ({ ...t, rate: feeAt(t.blocks) }));
+  const nextBlockRate = reachable ? s.mempool_blocks?.[0]?.min_rate : null;
+  const briefTargets = [
+    ...BRIEF_FEE_TARGETS.map((t) => ({ ...t, rate: feeAt(t.blocks) })),
+    nextBlockRate != null
+      ? { blocks: 1, label: "High", time: "~10 min", rate: nextBlockRate }
+      : { blocks: 2, label: "High", time: "~20 min", rate: feeAt(2) },
+  ];
   const briefFees =
     fees?.source && !fees.error && briefTargets.some((t) => t.rate != null) ? (
       // One chip per estimate: the time to confirm, then its rate; the unit is in the label.
