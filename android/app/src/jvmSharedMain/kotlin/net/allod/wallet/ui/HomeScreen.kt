@@ -256,7 +256,8 @@ private fun BalanceDisplay(sats: Long) {
     val mode by BalanceView.mode.collectAsState()
     val currency by net.allod.wallet.Fiat.currency.collectAsState()
     val rates by net.allod.wallet.Fiat.rates.collectAsState()
-    val fiat = remember(sats, currency, rates) { net.allod.wallet.Fiat.formatSats(sats) }
+    val asCode by net.allod.wallet.Fiat.asCode.collectAsState()
+    val fiat = remember(sats, currency, rates, asCode) { net.allod.wallet.Fiat.formatSats(sats) }
     Box(
         Modifier
             .clip(RoundedCornerShape(16.dp))

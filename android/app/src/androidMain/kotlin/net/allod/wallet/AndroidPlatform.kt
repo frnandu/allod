@@ -191,3 +191,7 @@ actual object Notifier {
             .onFailure { Wallets.log("Notification not shown: ${it.message}") }
     }
 }
+
+actual fun simCountry(): String? = runCatching {
+    (Wallets.app.getSystemService(android.content.Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager)?.simCountryIso
+}.getOrNull()?.takeIf { it.length == 2 }?.uppercase(java.util.Locale.ROOT)

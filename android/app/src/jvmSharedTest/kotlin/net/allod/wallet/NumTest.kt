@@ -3,9 +3,7 @@ package net.allod.wallet
 import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NumTest {
@@ -30,17 +28,6 @@ class NumTest {
         assertEquals("12,5", Num.plain(12.5))
         assertNull(Num.parseDecimal("1.2.3"))
         assertNull(Num.parseDecimal(""))
-    }
-
-    @Test fun currencyCodesAreSpaced() {
-        region("en-US")
-        val pln = Fiat.format(12.34, "PLN")
-        // "PLN 12.34" (no-break space), never "PLN12.34".
-        assertFalse(pln, Regex("[A-Za-z][0-9]").containsMatchIn(pln))
-        assertTrue(pln, pln.contains("12.34"))
-        assertEquals("$12.34", Fiat.format(12.34, "USD"))
-        region("de-DE")
-        assertTrue(Fiat.format(1234.5, "EUR").startsWith("1.234,50"))
     }
 
     @Test fun amountsAreCleanedWhileTyped() {

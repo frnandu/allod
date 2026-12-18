@@ -45,6 +45,9 @@ object Fiat {
     /** The chosen currency code, or null when fiat is off. */
     val currency = MutableStateFlow<String?>(null)
 
+    /** Amounts carry the currency's code ("USD 100") instead of its sign ("$100"). */
+    val asCode = MutableStateFlow(false)
+
     /** Averaged BTC price per currency (what amounts are converted with). */
     val rates = MutableStateFlow<Map<String, Double>>(emptyMap())
 
@@ -62,6 +65,8 @@ object Fiat {
     fun load(ctx: Context) {
         val p = ctx.prefs(PREFS)
         currency.value = if (p.contains("currency")) p.getString("currency", null) else "USD"
+        CurrencySigns.simCountry = simCountry()
+        asCode.value = p.getBoolean("as_code", false)
         p.edit().remove("rates").apply() // Coinbase rates of earlier versions
         if (currency.value != null) {
             p.getString("averages", null)?.let { s ->
@@ -69,6 +74,11 @@ object Fiat {
                 rates.value = o.keys().asSequence().mapNotNull { k -> o.positive(k)?.let { k to it } }.toMap()
             }
         }
+    }
+
+    fun setAsCode(ctx: Context, on: Boolean) {
+        asCode.value = on
+        ctx.prefs(PREFS).edit().putBoolean("as_code", on).apply()
     }
 
     fun setCurrency(ctx: Context, code: String?) {
@@ -96,6 +106,7 @@ object Fiat {
 
     /** Refreshes the chosen currency's rate (see [ensureRate]). */
     suspend fun refresh(ctx: Context, force: Boolean = false) {
+        CurrencySigns.simCountry = simCountry()
         currency.value?.let { ensureRate(ctx, it, force) }
     }
 
@@ -184,33 +195,27 @@ object Fiat {
         return toSats(major, code)
     }
 
-    /** "€5.00" for an amount in a currency's smallest unit. */
+    /**
+     * "€5.00" for an amount in a currency's smallest unit (a price somebody else set). With the
+     * code when the sign could mean another currency: "CAD 5.00", never "$5.00".
+     */
     fun formatMinor(minor: Long, code: String): String {
         val digits = runCatching { Currency.getInstance(code).defaultFractionDigits }.getOrDefault(2).coerceAtLeast(0)
-        return runCatching { format(minor / Math.pow(10.0, digits.toDouble()), code) }.getOrDefault("$minor $code (smallest unit)")
+        return runCatching { format(minor / Math.pow(10.0, digits.toDouble()), code, asCode.value || CurrencySigns.ambiguous(code, currency.value)) }.getOrDefault("$minor $code (smallest unit)")
     }
 
     /**
-     * An amount in the phone's number format ("€1,234.50", "1.234,50 €"). A currency written
-     * as letters ("PLN", "CHF") gets a space before or after the digits, never "PLN12.34".
+     * An amount with the currency's sign ("$1,234.50", "1,234.50 zł") or, if chosen so in
+     * Settings, its code ("USD 1,234.50"), on the side that currency is written on
+     * ([CurrencySigns]); the digits are in the phone's number format.
      */
-    fun format(amount: Double, code: String): String {
-        val f = NumberFormat.getCurrencyInstance(Num.locale())
-        val cur = Currency.getInstance(code)
-        f.currency = cur
-        val digits = cur.defaultFractionDigits.coerceAtLeast(0)
-        f.maximumFractionDigits = digits
-        f.minimumFractionDigits = digits
-        if (f is java.text.DecimalFormat) {
-            val nb = '\u00A0'
-            fun prefix(p: String) = if (p.isNotEmpty() && p.last().isLetter()) "$p$nb" else p
-            fun suffix(s: String) = if (s.isNotEmpty() && s.first().isLetter()) "$nb$s" else s
-            f.positivePrefix = prefix(f.positivePrefix)
-            f.negativePrefix = prefix(f.negativePrefix)
-            f.positiveSuffix = suffix(f.positiveSuffix)
-            f.negativeSuffix = suffix(f.negativeSuffix)
-        }
-        return f.format(amount)
+    fun format(amount: Double, code: String, asCode: Boolean = this.asCode.value): String {
+        val digits = Currency.getInstance(code).defaultFractionDigits.coerceAtLeast(0)
+        val number = NumberFormat.getNumberInstance(Num.locale()).apply {
+            maximumFractionDigits = digits
+            minimumFractionDigits = digits
+        }.format(Math.abs(amount))
+        return (if (amount < 0) "-" else "") + CurrencySigns.write(number, code, asCode)
     }
 
     /** Digits after the decimal mark in a currency: 2 for EUR, 0 for JPY. */
