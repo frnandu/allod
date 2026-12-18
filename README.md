@@ -191,9 +191,12 @@ sent follows it there, while what was already paid keeps its original destinatio
 failed total can be cleared without sending anything, and the Prism tab opens a payout
 history with each row's state, amount, fee, time and last error. Split destinations
 are checked when you save them: a plain name must answer BIP-353 or LNURL, and an address that
-answers nothing is refused. A split that would pay one of
-your other Allod addresses which forwards back to this one is refused when saved, and the
-worker checks again before every payout, so a prism cannot loop money through itself.
+answers nothing is refused. A split can also go to another address of the same Allod, for
+example one of an account: it is moved between the balances at once, without a network payment or
+a fee, and a prism there splits it further. A split that would pay one of
+your other Allod addresses which forwards back to this one is refused when saved, and before
+every payout Allod checks that the money has not already passed through the address it is about
+to pay, so a prism cannot loop money through itself.
 
 ## Develop
 

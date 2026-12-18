@@ -75,9 +75,14 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   moves what it never sent (pending or failed sats) there; paid history keeps its original
   destination. The owner can clear a split's failed total (it is marked canceled, never paid),
   and `GET /api/addresses/{id}/prism/payouts` lists every payout newest first, one page at a
-  time, for the history shown in the Prism tab. A split may not pay one of
-  Allod's own addresses that forwards back to the prism (checked when saving and again before
-  every payout), so a prism cannot loop money through itself. A destination is checked when
+  time, for the history shown in the Prism tab. A split to one of Allod's own addresses is a
+  ledger transfer (`Wallet::pay_own_address`: no lookup, invoice or fee, also within one
+  balance) whose receiving side names the address, so a prism there splits it in turn; an
+  external name that turns out to be our own offer or invoice is settled internally too. A
+  split may not pay an own address that forwards back to the prism (checked when saving and
+  again before every payout), and no payout pays an address its money already passed through
+  (`payout::refuse_loop` follows the internal payments back, under the ledger lock), so a
+  prism cannot loop money through itself, whatever names hide it. A destination is checked when
   the splits are saved (BIP-353 record, LNURL endpoint, offer syntax); one that answers
   nothing is refused rather than failing on every payment.
 - **Nostr Wallet Connect (NIP-47)**: full method set — `get_info`, `get_balance`, `get_budget`,

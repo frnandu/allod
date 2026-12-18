@@ -333,15 +333,6 @@ fn network_matches(node: Network, instruction: &str) -> bool {
     }
 }
 
-/// Prism destinations are external payment targets. Resolution may change after validation,
-/// but it must never turn a payout into an internal transfer which can trigger another prism.
-fn reject_prism_self_payment(req: &PayRequest) -> Result<(), WalletError> {
-    if req.prism_attempt.is_some() {
-        return Err(WalletError::BadRequest("prism destination resolved to this wallet".into()));
-    }
-    Ok(())
-}
-
 /// Settled payments of one direction.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Tally {
@@ -2017,7 +2008,6 @@ impl Wallet {
             }
             if let Some(incoming) = own.into_iter().next() {
                 drop(c);
-                reject_prism_self_payment(req)?;
                 return self.self_pay_bolt11(req, incoming, amount).await;
             }
         }
@@ -2246,17 +2236,16 @@ impl Wallet {
             return Err(WalletError::WrongNetwork(network.to_string()));
         }
         let amount = resolve_amount(d.amount_msat, req.amount_msat, uri_amount)?;
+        let payer_note = req.payer_note.clone().filter(|n| !n.is_empty()).or_else(|| {
+            req.prism_attempt.as_ref().and_then(|a| a.note.fit(payout::NOTE_MAX_CHARS))
+        });
         {
             let mut c = self.conn().await?;
             if let Some(own) = store::offer_by_id(&mut c, &d.offer_id).await? {
                 drop(c);
-                reject_prism_self_payment(req)?;
-                return self.self_pay_bolt12(req, own, amount).await;
+                return self.self_pay_bolt12(req, own, amount, payer_note).await;
             }
         }
-        let payer_note = req.payer_note.clone().filter(|n| !n.is_empty()).or_else(|| {
-            req.prism_attempt.as_ref().and_then(|a| a.note.fit(payout::NOTE_MAX_CHARS))
-        });
         let reserve = fee_reserve_msat(amount, req.max_fee_msat);
         let amount_msat = msat(amount)?;
         let fee_reserve = msat(reserve)?;
@@ -2800,6 +2789,9 @@ impl Wallet {
         let a = i(amount);
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
+        if let (Some(prism), Some(address)) = (&req.prism_attempt, incoming.ln_address_id) {
+            payout::refuse_loop(&mut dbtx, prism, address).await?;
+        }
         let payer = Self::wallet_code(&mut dbtx, req.app_id).await?;
         let receiver = Self::wallet_code(&mut dbtx, incoming.app_id).await?;
         budget::check(&mut dbtx, req.app_id, a, t, self.postgres()).await?;
@@ -2977,6 +2969,7 @@ impl Wallet {
         req: &PayRequest,
         offer: OfferRow,
         amount: u64,
+        payer_note: Option<String>,
     ) -> Result<Tx, WalletError> {
         if offer.state != "active" && offer.state != "disabled" {
             return Err(WalletError::BadRequest(format!("this offer is {}", offer.state)));
@@ -2990,6 +2983,16 @@ impl Wallet {
         let a = i(amount);
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
+        if let Some(prism) = &req.prism_attempt {
+            let address: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM ln_addresses WHERE offer_id = $1 LIMIT 1")
+                    .bind(&offer.offer_id)
+                    .fetch_optional(&mut *dbtx)
+                    .await?;
+            if let Some(address) = address {
+                payout::refuse_loop(&mut dbtx, prism, address).await?;
+            }
+        }
         let payer = Self::wallet_code(&mut dbtx, req.app_id).await?;
         let receiver = Self::wallet_code(&mut dbtx, offer.app_id).await?;
         budget::check(&mut dbtx, req.app_id, a, t, self.postgres()).await?;
@@ -3004,7 +3007,7 @@ impl Wallet {
             preimage: Some(preimage),
             offer_id: Some(offer.offer_id.clone()),
             offer: Some(offer.offer.clone()),
-            payer_note: req.payer_note.clone(),
+            payer_note,
             description: offer.description.clone().unwrap_or_default(),
             self_payment: true,
             settled_at: Some(t),

@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::apps::NewApp;
+use crate::wallet::Tx;
 
 /// The mock Njalla wallet and registrations: (balance €, owned domains, top-ups asked).
 static NJALLA_ACCOUNT: Mutex<(u64, Vec<String>, u32)> = Mutex::new((0, Vec::new(), 0));
@@ -2585,105 +2586,215 @@ async fn prism_payouts_do_not_loop() {
     assert_eq!(outgoing, 0);
 }
 
-/// Resolution is repeated at payment time. An external name may change after validation and
-/// return an invoice minted by one of our own public callbacks; that must not become an internal
-/// transfer which is then split again.
+/// Pays `amount_msat` to one of our addresses through its LNURL callback, from outside.
+async fn pay_address(t: &T, username: &str, amount_msat: u64, comment: Option<&str>) -> Tx {
+    let mut q = std::collections::HashMap::from([("amount".to_string(), amount_msat.to_string())]);
+    if let Some(c) = comment {
+        q.insert("comment".into(), c.into());
+    }
+    let callback = t.svc.lnurl_callback("pay.example.com", username, &q).await.unwrap();
+    let pr = callback["pr"].as_str().unwrap();
+    let tx = t.wallet.incoming_by_invoice(pr).await.unwrap().unwrap();
+    t.node.pay_invoice(tx.payment_hash.as_deref().unwrap(), amount_msat);
+    for _ in 0..200 {
+        let tx = t.wallet.transaction(&tx.public_id).await.unwrap();
+        if tx.state == "SETTLED" {
+            return tx;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the payment to {username} did not settle");
+}
+
+/// What the payouts of one received payment did, in the order of the splits.
+async fn payouts_of(t: &T, incoming: &Tx) -> Vec<(String, i64, Option<i64>, Option<String>)> {
+    sqlx::query_as(
+        "SELECT state, fee_msat, out_tx_id, last_error FROM prism_payouts \
+         WHERE incoming_tx_id = $1 ORDER BY id",
+    )
+    .bind(incoming.id)
+    .fetch_all(&t.svc.pool)
+    .await
+    .unwrap()
+}
+
+/// The receiving side of a payment made inside this node.
+async fn received_side(t: &T, out_tx_id: Option<i64>) -> Tx {
+    let out = t.wallet.transaction_by_id(out_tx_id.unwrap()).await.unwrap();
+    t.wallet.transaction_by_id(out.counterpart_tx_id.unwrap()).await.unwrap()
+}
+
+/// A split to another address of this node moves between balances: nothing is looked up, no
+/// invoice is made and no fee is paid, and a prism there splits what it got in turn.
 #[tokio::test]
-async fn prism_payout_rejects_indirect_self_payment() {
+async fn prism_pays_own_addresses_internally() {
+    use crate::domains::prism::SplitInput;
     use crate::wallet::bip353::Bip353Resolver;
-    use allod_ln::mock::MockBackend;
+
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    t.wallet.start();
+    // No name resolves and no LNURL service answers: the payouts must not need them.
+    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Default::default()));
+    wait_for_funds(&t.wallet).await;
+    let bob = account(&t.apps, "bob", None).await;
+    let dave = account(&t.apps, "dave", None).await;
+    let d = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
+    let sats = t.svc.add_address(d, "sats", None).await.unwrap();
+    let shop = t.svc.add_address(d, "shop", None).await.unwrap();
+    let bobs = t.svc.add_address(d, "bob", Some(bob)).await.unwrap();
+    t.svc.add_address(d, "dave", Some(dave)).await.unwrap();
+    t.svc
+        .set_prism_splits_inputs(
+            sats.id,
+            &[
+                SplitInput {
+                    destination: "bob@pay.example.com".into(),
+                    percent_bps: 5_000,
+                    include_message: Some(true),
+                    ..Default::default()
+                },
+                // Main as well: the same balance on both sides.
+                SplitInput {
+                    destination: "₿shop@pay.example.com".into(),
+                    percent_bps: 1_000,
+                    ..Default::default()
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    t.svc.set_prism_splits(bobs.id, &[("dave@pay.example.com".into(), 5_000)]).await.unwrap();
+
+    let main = t.wallet.balance(None).await.unwrap();
+    let incoming = pay_address(&t, "sats", 100_000, Some("Great episode!")).await;
+    assert!(t.svc.prism_payment(&t.wallet, &incoming.public_id).await);
+    t.svc.prism_sweep(&t.wallet).await;
+
+    let payouts = payouts_of(&t, &incoming).await;
+    assert_eq!(payouts.len(), 2);
+    for (state, fee, _, error) in &payouts {
+        assert_eq!((state.as_str(), *fee, error), ("PAID", 0, &None));
+    }
+    assert_eq!(t.wallet.balance(Some(bob)).await.unwrap(), 50_000);
+    assert_eq!(t.wallet.balance(None).await.unwrap(), main + 50_000);
+    // Both sides say what it was.
+    let out = t.wallet.transaction_by_id(payouts[0].2.unwrap()).await.unwrap();
+    assert_eq!(out.counterparty.unwrap().identifier.as_deref(), Some("bob@pay.example.com"));
+    let at_bob = received_side(&t, payouts[0].2).await;
+    assert_eq!((at_bob.payment_type.as_str(), at_bob.self_payment), ("internal", true));
+    assert_eq!((at_bob.app_id, at_bob.ln_address_id), (Some(bob), Some(bobs.id)));
+    assert_eq!(
+        at_bob.counterparty.as_ref().unwrap().comment.as_deref(),
+        Some("Split from sats@pay.example.com: \"Great episode!\"")
+    );
+    let at_shop = received_side(&t, payouts[1].2).await;
+    assert_eq!((at_shop.app_id, at_shop.ln_address_id), (None, Some(shop.id)));
+    assert!(!t.svc.prism_payment(&t.wallet, &at_shop.public_id).await, "shop splits nothing");
+
+    // Bob's own prism splits what he got, once.
+    assert!(t.svc.prism_payment(&t.wallet, &at_bob.public_id).await);
+    assert!(!t.svc.prism_payment(&t.wallet, &at_bob.public_id).await);
+    t.svc.prism_sweep(&t.wallet).await;
+    assert_eq!(t.wallet.balance(Some(bob)).await.unwrap(), 25_000);
+    assert_eq!(t.wallet.balance(Some(dave)).await.unwrap(), 25_000);
+
+    let on_network: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM transactions WHERE direction = 'outgoing' AND self_payment = FALSE",
+    )
+    .fetch_one(&t.svc.pool)
+    .await
+    .unwrap();
+    assert_eq!(on_network, 0);
+    let problems = t.wallet.ledger_check().await.unwrap();
+    assert!(problems.is_empty(), "ledger problems: {problems:?}");
+}
+
+/// An external name may stand for one of our own offers or invoices, also one that changed
+/// after it was saved. It is paid inside this node too, but the money never comes back to an
+/// address it already passed through: names that hide a loop would split it forever.
+#[tokio::test]
+async fn prism_loops_through_external_names_stop() {
+    use crate::wallet::bip353::Bip353Resolver;
     use std::collections::HashMap;
 
     let t =
         harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
     t.wallet.start();
-    let external = MockBackend::make_invoice(Some(10_000), &"44".repeat(32));
-    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Arc::new(HashMap::from([
-        ("relay@example.com".to_string(), vec![format!("bitcoin:?lightning={external}")]),
-        ("offer-relay@example.com".to_string(), vec![format!("bitcoin:?lightning={external}")]),
-    ]))));
-
+    wait_for_funds(&t.wallet).await;
+    let account = account(&t.apps, "receiver", None).await;
     let d = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
     let source = t.svc.add_address(d, "source", None).await.unwrap();
+    let receiver = t.svc.add_address(d, "receiver", Some(account)).await.unwrap();
+    let offer = async |a: &store::Address| -> String {
+        sqlx::query_scalar("SELECT offer FROM offers WHERE offer_id = $1")
+            .bind(a.offer_id.as_deref().unwrap())
+            .fetch_one(&t.svc.pool)
+            .await
+            .unwrap()
+    };
+    let q = HashMap::from([("amount".to_string(), "10000".to_string())]);
+    let callback = t.svc.lnurl_callback("pay.example.com", "receiver", &q).await.unwrap();
+    let invoice = callback["pr"].as_str().unwrap().to_string();
+    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Arc::new(HashMap::from([
+        (
+            "offer@example.com".into(),
+            vec![format!("bitcoin:?lightning={}", offer(&receiver).await)],
+        ),
+        ("invoice@example.com".into(), vec![format!("bitcoin:?lightning={invoice}")]),
+        ("back@example.com".into(), vec![format!("bitcoin:?lightning={}", offer(&source).await)]),
+    ]))));
+    // Neither list names one of our addresses, so saving them cannot see the loop.
     t.svc
         .set_prism_splits(
             source.id,
-            &[
-                ("₿relay@example.com".to_string(), 1_000),
-                ("₿offer-relay@example.com".to_string(), 1_000),
-            ],
+            &[("₿offer@example.com".into(), 5_000), ("₿invoice@example.com".into(), 1_000)],
         )
         .await
         .unwrap();
-    let receiver = t.svc.add_address(d, "receiver", None).await.unwrap();
-    let local_offer: String = sqlx::query_scalar("SELECT offer FROM offers WHERE offer_id = $1")
-        .bind(receiver.offer_id.as_deref().unwrap())
-        .fetch_one(&t.svc.pool)
-        .await
-        .unwrap();
-    let callback = t
-        .svc
-        .lnurl_callback(
-            "pay.example.com",
-            "receiver",
-            &HashMap::from([("amount".to_string(), "10000".to_string())]),
-        )
-        .await
-        .unwrap();
-    let local_invoice = callback["pr"].as_str().unwrap().to_string();
-    let incoming = t.wallet.incoming_by_invoice(&local_invoice).await.unwrap().unwrap();
+    t.svc.set_prism_splits(receiver.id, &[("₿back@example.com".into(), 10_000)]).await.unwrap();
 
-    // Destination changed after save: it now hides our local invoice behind signed DNS.
-    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Arc::new(HashMap::from([
-        ("relay@example.com".to_string(), vec![format!("bitcoin:?lightning={local_invoice}")]),
-        ("offer-relay@example.com".to_string(), vec![format!("bitcoin:?lightning={local_offer}")]),
-    ]))));
-    let t0 = now();
-    sqlx::query(
-        "INSERT INTO prism_payouts (address_id, incoming_tx_id, destination, kind, amount_msat, \
-         percent_bps, state, next_retry_at, created_at, updated_at) \
-         VALUES ($1, $4, $2, 'bip353', 10_000, 1_000, 'PENDING', $3, $3, $3)",
-    )
-    .bind(source.id)
-    .bind("₿relay@example.com")
-    .bind(t0)
-    .bind(incoming.id)
-    .execute(&t.svc.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO prism_payouts (address_id, incoming_tx_id, destination, kind, amount_msat, \
-         percent_bps, state, next_retry_at, created_at, updated_at) \
-         VALUES ($1, $4, $2, 'bip353', 10_000, 1_000, 'PENDING', $3, $3, $3)",
-    )
-    .bind(source.id)
-    .bind("₿offer-relay@example.com")
-    .bind(t0)
-    .bind(incoming.id)
-    .execute(&t.svc.pool)
-    .await
-    .unwrap();
-
+    let main = t.wallet.balance(None).await.unwrap();
+    let incoming = pay_address(&t, "source", 100_000, None).await;
+    assert!(t.svc.prism_payment(&t.wallet, &incoming.public_id).await);
     t.svc.prism_sweep(&t.wallet).await;
-
-    let payouts: Vec<(String, Option<i64>, Option<String>)> =
-        sqlx::query_as("SELECT state, out_tx_id, last_error FROM prism_payouts ORDER BY id")
-            .fetch_all(&t.svc.pool)
-            .await
-            .unwrap();
+    let payouts = payouts_of(&t, &incoming).await;
     assert_eq!(payouts.len(), 2);
-    for (state, out_tx_id, error) in payouts {
-        assert_eq!(state, "FAILED");
-        assert_eq!(out_tx_id, None);
-        assert!(error.unwrap().contains("resolved to this wallet"));
+    assert!(payouts.iter().all(|p| p.0 == "PAID" && p.1 == 0), "{payouts:?}");
+    assert_eq!(t.wallet.balance(Some(account)).await.unwrap(), 60_000);
+    let by_offer = received_side(&t, payouts[0].2).await;
+    assert_eq!(by_offer.payer_note.as_deref(), Some("Split from source@pay.example.com"));
+    let by_invoice = received_side(&t, payouts[1].2).await;
+    assert_eq!(by_invoice.payment_request.as_deref(), Some(invoice.as_str()));
+
+    // The receiver's prism leads back to the source: refused, and nothing moves.
+    for tx in [&by_offer, &by_invoice] {
+        assert!(t.svc.prism_payment(&t.wallet, &tx.public_id).await);
     }
-    assert_eq!(t.wallet.transaction(&incoming.public_id).await.unwrap().state, "PENDING");
-    let outgoing: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE direction = 'outgoing'")
-            .fetch_one(&t.svc.pool)
-            .await
-            .unwrap();
-    assert_eq!(outgoing, 0);
+    t.svc.prism_sweep(&t.wallet).await;
+    for tx in [&by_offer, &by_invoice] {
+        let payouts = payouts_of(&t, tx).await;
+        assert_eq!((payouts.len(), payouts[0].0.as_str(), payouts[0].2), (1, "FAILED", None));
+        assert!(payouts[0].3.as_deref().unwrap().contains("already passed through"), "{payouts:?}");
+    }
+    assert_eq!(t.wallet.balance(Some(account)).await.unwrap(), 60_000);
+    assert_eq!(t.wallet.balance(None).await.unwrap(), main + 40_000);
+
+    // Entered from the other side, the source is paid once and the way on is refused there.
+    let incoming = pay_address(&t, "receiver", 20_000, None).await;
+    assert!(t.svc.prism_payment(&t.wallet, &incoming.public_id).await);
+    t.svc.prism_sweep(&t.wallet).await;
+    let payouts = payouts_of(&t, &incoming).await;
+    assert_eq!((payouts.len(), payouts[0].0.as_str()), (1, "PAID"));
+    let at_source = received_side(&t, payouts[0].2).await;
+    assert!(t.svc.prism_payment(&t.wallet, &at_source.public_id).await);
+    t.svc.prism_sweep(&t.wallet).await;
+    let payouts = payouts_of(&t, &at_source).await;
+    assert_eq!(payouts[0].0, "FAILED");
+    assert!(payouts[0].3.as_deref().unwrap().contains("already passed through"), "{payouts:?}");
+    assert_eq!(t.wallet.balance(None).await.unwrap(), main + 60_000);
+    let problems = t.wallet.ledger_check().await.unwrap();
+    assert!(problems.is_empty(), "ledger problems: {problems:?}");
 }
 
 #[tokio::test]

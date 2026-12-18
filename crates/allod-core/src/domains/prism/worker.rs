@@ -282,6 +282,18 @@ impl DomainService {
                 return;
             }
         };
+        // One of our own addresses is paid inside this node, unless another wallet is behind
+        // it.
+        let own = match self.own_destination(&p.destination).await {
+            Ok(a) => a.filter(|a| !a.external_nwc),
+            Err(e) => {
+                tracing::warn!(error = %e, "prism: cannot look up the destination of a payout");
+                let _ = self
+                    .payout_failed(p.id, "the destination could not be read", attempts, now())
+                    .await;
+                return;
+            }
+        };
         let request = PayRequest {
             app_id: address.app_id,
             transaction_id: None,
@@ -296,7 +308,10 @@ impl DomainService {
             payer_note: None,
             metadata: None,
         };
-        let result = wallet.pay(request).await;
+        let result = match own {
+            Some(a) => wallet.pay_own_address(request, a.id).await,
+            None => wallet.pay(request).await,
+        };
         let tx = match self.payout_out_tx(p.id).await {
             Ok(Some(id)) => match wallet.transaction_by_id(id).await {
                 Ok(tx) => Some(tx),
