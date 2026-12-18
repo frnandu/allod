@@ -1,0 +1,34 @@
+.bitcoin-display {
+  position: relative; display: block; width: min(100%, 440px); aspect-ratio: 1774 / 682;
+  flex: 0 0 auto; align-self: flex-end; order: -1; container-type: inline-size;
+  border: 2px solid #050505; background: #080808;
+  box-shadow: 0 10px 24px #0005; cursor: pointer;
+}
+.bitcoin-display:focus-visible { outline: 2px solid #9b864c; outline-offset: 3px; }
+.bitcoin-display-cells {
+  position: absolute; inset: 18% 2% 19%; display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2.4%;
+}
+.bitcoin-display[data-panels="8"] .bitcoin-display-cells { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 1.8%; }
+.bitcoin-display-cell {
+  display: grid; place-items: center; min-width: 0;
+  border: 2px solid #9b864c; border-radius: 9px;
+  background: #1c1d20; color: #f0f0ee;
+  box-shadow: inset 0 0 0 3px #090909, inset 0 0 0 4px #777;
+}
+.dark .bitcoin-display-cell { background: #dddde0; color: #080808; }
+.bitcoin-display-digit {
+  font-family: var(--font-mono); font-size: clamp(24px, 12cqi, 54px);
+  font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.bitcoin-display-legend {
+  position: relative; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 5px;
+  font-family: var(--font-mono); font-size: clamp(7px, 2.8cqi, 12px);
+  font-weight: 500; line-height: 1;
+}
+.bitcoin-display-legend span { writing-mode: vertical-rl; transform: rotate(180deg); }
+.bitcoin-display-legend::after { position: absolute; left: 50%; top: 20%; width: 1px; height: 60%; background: currentColor; content: ""; }
+.bitcoin-display-screw { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: #dedee0; }
+.bitcoin-display-screw-tl { top: 5%; left: 2%; }.bitcoin-display-screw-tr { top: 5%; right: 2%; }
+.bitcoin-display-screw-bl { bottom: 5%; left: 2%; }.bitcoin-display-screw-br { bottom: 5%; right: 2%; }
+@media (min-width: 1024px) { .bitcoin-display { order: 0; align-self: flex-start; } }
