@@ -213,6 +213,12 @@ object Fiat {
         return f.format(amount)
     }
 
+    /** Digits after the decimal mark in a currency: 2 for EUR, 0 for JPY. */
+    fun decimals(code: String): Int = runCatching { Currency.getInstance(code).defaultFractionDigits }.getOrDefault(2).coerceAtLeast(0)
+
+    /** What [format] writes before and after the digits: "€" and "", or "" and " €". */
+    fun affixes(code: String): Pair<String, String> = format(0.0, code).let { f -> f.takeWhile { !it.isDigit() } to f.takeLastWhile { !it.isDigit() } }
+
     /** "≈ €12.34" for an amount in sats, or null. */
     fun formatSats(sats: Long): String? {
         val code = currency.value ?: return null
@@ -295,6 +301,64 @@ object Num {
     }.format(d).let { if (d >= 0) "+$it" else it }
 
     val decimalSeparator: Char get() = java.text.DecimalFormatSymbols.getInstance(locale()).decimalSeparator
+
+    private fun isMark(c: Char) = c == '.' || c == ',' || c == decimalSeparator
+
+    /**
+     * What to keep of an amount being typed: digits and, when the unit has `decimals`, one
+     * decimal mark ('.' and ',' both type the regional one) with at most that many digits after it.
+     */
+    fun typed(s: String, decimals: Int): String {
+        val out = StringBuilder()
+        var fraction = -1
+        for (c in s) {
+            val digit = c.digitToIntOrNull()
+            when {
+                digit != null && out.length < 15 && fraction < decimals -> {
+                    if (out.toString() == "0") out.clear()
+                    out.append('0' + digit)
+                    if (fraction >= 0) fraction++
+                }
+                digit == null && isMark(c) && decimals > 0 && fraction < 0 -> {
+                    if (out.isEmpty()) out.append('0')
+                    out.append(decimalSeparator)
+                    fraction = 0
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * A pasted amount without its grouping marks, from any region: "1,234.56", "1.234,56" and
+     * "21 000" mean what they say. Three digits after the last mark make it a grouping mark,
+     * unless the currency has three decimals and it is the regional decimal mark.
+     */
+    fun ungrouped(s: String, decimals: Int): String {
+        val t = s.filter { it.isDigit() || isMark(it) }
+        val last = t.indexOfLast(::isMark)
+        if (last < 0) return t
+        val whole = t.take(last).filter(Char::isDigit)
+        val rest = t.substring(last + 1)
+        return when {
+            rest.length == 3 && (decimals != 3 || t[last] != decimalSeparator) -> whole + rest
+            decimals == 0 -> whole
+            else -> whole + decimalSeparator + rest
+        }
+    }
+
+    /** A value to go on editing, as [typed] keeps it: "12.60" with two decimals, but a whole "12". */
+    fun editable(d: Double, decimals: Int): String {
+        val t = typed(plain(d, decimals), decimals)
+        val mark = t.indexOf(decimalSeparator)
+        return if (mark < 0) t else t.padEnd(mark + 1 + decimals, '0')
+    }
+
+    /** A [typed] amount as it is shown while typing: "21000" as "21,000", "1234.5" as "1,234.5". */
+    fun grouped(typed: String): String {
+        val whole = typed.takeWhile(Char::isDigit)
+        return (whole.toLongOrNull()?.let(::integer) ?: whole) + typed.drop(whole.length)
+    }
 
     /** A typed decimal: the regional mark, '.' or ',' all work; null when it is not a number. */
     fun parseDecimal(s: String): Double? {

@@ -1,5 +1,17 @@
 package net.allod.wallet.ui
 
+import androidx.compose.ui.text.font.FontWeight
+import net.allod.wallet.pay.Bolt11
+import kotlinx.coroutines.delay
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.Layout
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,10 +60,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -63,8 +72,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import net.allod.wallet.LocalContext
-import net.allod.wallet.Context
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -204,15 +211,11 @@ fun ReceiveScreen(nav: Nav) {
             }
             return@AppScreen
         }
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            if (reusable.isEmpty() && !canInvoice) {
-                ErrorText("This connection is not allowed to receive payments.")
-                return@Column
-            }
+        if (reusable.isEmpty() && !canInvoice) {
+            Box(Modifier.padding(padding).padding(20.dp)) { ErrorText("This connection is not allowed to receive payments.") }
+            return@AppScreen
+        }
+        FitColumn(Modifier.fillMaxSize().padding(padding)) {
             if (reusable.isNotEmpty() && canInvoice) {
                 MiniSwitch(listOf("Reusable", "Single use"), if (code == Code.Invoice) 1 else 0, enabled = true, Modifier.fillMaxWidth(), wide = true) { i ->
                     single = i == 1
@@ -226,7 +229,7 @@ fun ReceiveScreen(nav: Nav) {
             }
             if (canOffer || canInvoice) {
                 key(cleared) {
-                    AmountInput(null, { amount = it }, optional = !single || !amountNeeded, onDone = ::create)
+                    AmountInput(null, { amount = it }, optional = !single || !amountNeeded, compact = raw != null, onDone = ::create)
                 }
             }
             if (code == Code.Offer || code is Code.Name && reusable.size > 1) {
@@ -254,30 +257,24 @@ fun ReceiveScreen(nav: Nav) {
                     if (code == Code.Offer) Bolt12Info()
                 }
             }
-            // Whether a code is on screen to be paid: "Waiting for a payment" only then.
-            var offerShown by remember { mutableStateOf(false) }
-            var showing = raw != null
+            val waiting = wallet.can("list_transactions")
             when {
-                code is Code.Name -> {
-                    showing = true
-                    NamePane(names.first { it.address == code.address })
-                }
-                code == Code.Offer && amount == null -> {
-                    showing = offerShown
-                    OfferPane(wallet) { offerShown = it }
-                }
-                raw != null && code == Code.Offer -> {
-                    CodePane(raw, "BOLT12 offer", asked.description.ifEmpty { DEFAULT_DESCRIPTION } + "\nCan be paid any number of times.")
-                    TextButton(onClick = { made.remove(asked) }) { Text("New offer") }
-                }
+                // The button above names it, when there is one.
+                code is Code.Name -> NamePane(names.first { it.address == code.address }, waiting, named = reusable.size > 1)
+                code == Code.Offer && amount == null -> OfferPane(wallet, waiting)
+                raw != null && code == Code.Offer ->
+                    CodePane(raw, "BOLT12 offer", waiting, asked.description.ifEmpty { null }, onNew = { made.remove(asked) })
                 raw != null -> {
-                    val use = if (amount == null) "Can be paid once, any amount." else "Can be paid once."
-                    CodePane(raw, "Lightning invoice", listOfNotNull(asked.description.ifEmpty { null }, use).joinToString("\n"))
-                    TextButton(onClick = { made.remove(asked) }) { Text("New invoice") }
+                    val left = secondsLeft(raw)
+                    if (left > 0) {
+                        CodePane(raw, "Lightning invoice", waiting, asked.description.ifEmpty { null }, left = left, onNew = { made.remove(asked) })
+                    } else {
+                        ExpiredPane(raw, making, makeError) { scope.launch { make(asked) } }
+                    }
                 }
                 openInvoice -> CircularProgressIndicator()
                 else -> {
-                    OutlinedTextField(description, { description = it.take(300) }, label = { Text("Description (optional)") }, modifier = Modifier.fillMaxWidth())
+                    NoteInput(description, { description = it }, hint = "Add a description", limit = 300)
                     ErrorText(makeError)
                     GradientButton(
                         enabled = !making && (amount ?: 0) > 0,
@@ -287,13 +284,6 @@ fun ReceiveScreen(nav: Nav) {
                         val what = if (code == Code.Offer) "offer" else "invoice"
                         Text(if (making) "Creating…" else "Create $what" + (amount?.takeIf { it > 0 }?.let { " for ${formatSats(it)}" } ?: ""))
                     }
-                }
-            }
-            if (showing && wallet.can("list_transactions")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Waiting for a payment", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -404,19 +394,122 @@ private fun CodePicker(codes: List<Code>, names: List<WalletAddress>, selected: 
     }
 }
 
+/**
+ * Centered rows that fit the screen: the QR code (marked [QR]) is as big as the others leave room
+ * for, so that nothing to be seen while waiting is below the edge. When even the smallest code
+ * that still scans well does not fit (large text, the keyboard open) it scrolls.
+ */
 @Composable
-private fun CodePane(code: String, label: String, hint: String?) {
+private fun FitColumn(modifier: Modifier, content: @Composable () -> Unit) {
+    BoxWithConstraints(modifier) {
+        val room = maxHeight - 8.dp - 16.dp
+        Layout(content, Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) { rows, constraints ->
+            val width = constraints.maxWidth
+            val others = rows.associateWith { if (it.layoutId == QR) null else it.measure(Constraints(maxWidth = width)) }
+            val gaps = rows.size - 1
+            val left = room.roundToPx() - others.values.sumOf { it?.height ?: 0 }
+            val needed = if (rows.any { it.layoutId == QR }) MIN_QR else 0.dp
+            val gap = (if (left - gaps * 16.dp.roundToPx() >= needed.roundToPx()) 16.dp else 8.dp).roundToPx()
+            val side = (left - gaps * gap).coerceIn(MIN_QR.roundToPx(), MAX_QR.roundToPx()).coerceAtMost(width)
+            val placed = rows.map { others[it] ?: it.measure(Constraints.fixed(side, side)) }
+            layout(width, placed.sumOf { it.height } + gap * gaps.coerceAtLeast(0)) {
+                var y = 0
+                for (p in placed) {
+                    p.placeRelative((width - p.width) / 2, y)
+                    y += p.height + gap
+                }
+            }
+        }
+    }
+}
+
+private const val QR = "qr"
+private val MIN_QR = 180.dp
+private val MAX_QR = 320.dp
+
+/** How long a BOLT11 invoice can still be paid, counting down; 0 once it expired. */
+@Composable
+private fun secondsLeft(invoice: String): Long {
+    val bolt11 = remember(invoice) { Bolt11.decode(invoice) }
+    // Never more than the invoice lasts: the wallet's clock may be ahead of this one.
+    fun left() = (bolt11.expiresAt - System.currentTimeMillis() / 1000).coerceIn(0, bolt11.expirySecs)
+    var left by remember(invoice) { mutableStateOf(left()) }
+    LaunchedEffect(invoice) {
+        while (left > 0) {
+            delay(1000 - System.currentTimeMillis() % 1000)
+            left = left()
+        }
+    }
+    return left
+}
+
+/** "59:42", "23:59:41" or, from two days, "6 days". */
+internal fun countdown(seconds: Long): String = when {
+    seconds >= 2 * 86_400 -> "${seconds / 86_400} days"
+    seconds >= 3600 -> "%d:%02d:%02d".format(java.util.Locale.ROOT, seconds / 3600, seconds / 60 % 60, seconds % 60)
+    else -> "%d:%02d".format(java.util.Locale.ROOT, seconds / 60, seconds % 60)
+}
+
+/** An invoice that can no longer be paid: its code faded out, and a new one for the same in its place. */
+@Composable
+private fun ExpiredPane(code: String, making: Boolean, error: String?, onNew: () -> Unit) {
+    Box(Modifier.layoutId(QR), contentAlignment = Alignment.Center) {
+        QrCode(code, Modifier.fillMaxSize())
+        // On the code's white card, in the dark theme too.
+        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.94f)))
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Invoice expired", style = MaterialTheme.typography.titleMedium, color = Color(0xFF1A2025))
+            GradientButton(onClick = onNew, enabled = !making) { Text("New invoice") }
+        }
+    }
+    ErrorText(error)
+}
+
+/**
+ * A code to be paid and what to do with it. `title`: what it is, in the owner's words (the
+ * description, the address), unlike `hint` and the status line, which are the app's. `left`: the
+ * seconds until it expires.
+ */
+@Composable
+private fun CodePane(
+    code: String,
+    label: String,
+    waiting: Boolean,
+    title: String? = null,
+    hint: String? = null,
+    left: Long? = null,
+    onNew: (() -> Unit)? = null,
+) {
     val ctx = LocalContext.current
-    QrCode(code)
-    Text(
-        code,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = if (code.contains('@')) AppFont else Mono),
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.padding(horizontal = 12.dp),
-    )
-    if (hint != null) Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    QrCode(code, Modifier.layoutId(QR))
+    if (title != null) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+    }
+    if (hint != null) {
+        Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+    if (waiting || left != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (waiting) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                Spacer(Modifier.width(8.dp))
+            }
+            val time = left?.let(::countdown)
+            Text(
+                if (!waiting) "Expires in $time" else "Waiting for a payment" + if (time != null) ", $time left" else "",
+                // Digits of one width, so the line does not move as they count down.
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         GradientOutlinedButton(onClick = { copyText(ctx, label, code) }) {
             Icon(AppIcons.Copy, null, Modifier.size(18.dp))
@@ -428,22 +521,28 @@ private fun CodePane(code: String, label: String, hint: String?) {
             Spacer(Modifier.width(8.dp))
             Text("Share")
         }
+        if (onNew != null) {
+            GradientOutlinedButton(onClick = onNew, modifier = Modifier.width(48.dp), contentPadding = PaddingValues(0.dp)) {
+                Icon(Icons.Default.Refresh, "New code", Modifier.size(20.dp))
+            }
+        }
     }
 }
 
-/** One of the wallet's names: its Lightning address, or a ₿name. */
+/** One of the wallet's names: its Lightning address, or a ₿name. `named`: already said which. */
 @Composable
-private fun NamePane(name: WalletAddress) {
+private fun NamePane(name: WalletAddress, waiting: Boolean, named: Boolean) {
     if (name.lnurl) {
-        CodePane(name.address, "Lightning address", "Anyone can pay this address any amount, again and again.")
+        CodePane(name.address, "Lightning address", waiting, name.address.takeIf { !named })
     } else {
-        CodePane(name.shown, "BIP-353 name", "Paid to its BOLT12 offer: payers need a wallet that knows ₿names.")
+        val who = "Payers need a wallet that knows ₿names."
+        CodePane(name.shown, "BIP-353 name", waiting, name.shown.takeIf { !named }, hint = who)
     }
 }
 
 /** A reusable amountless BOLT12 offer, made once per wallet and kept. */
 @Composable
-private fun OfferPane(wallet: WalletEntry, onShown: (Boolean) -> Unit) {
+private fun OfferPane(wallet: WalletEntry, waiting: Boolean) {
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -464,12 +563,8 @@ private fun OfferPane(wallet: WalletEntry, onShown: (Boolean) -> Unit) {
     val keptOk = remember(wallet.offer, wallet.network) { wallet.offer?.let { runCatching { checkMadeOffer(wallet, it) }.isSuccess } ?: false }
     LaunchedEffect(wallet.id) { if (!keptOk) make() }
     val offer = wallet.offer?.takeIf { keptOk }
-    LaunchedEffect(offer != null) { onShown(offer != null) }
     when {
-        offer != null -> {
-            CodePane(offer, "BOLT12 offer", "A reusable offer: it can be paid any amount, any number of times.")
-            TextButton(enabled = !busy, onClick = { scope.launch { make() } }) { Text("New offer") }
-        }
+        offer != null -> CodePane(offer, "BOLT12 offer", waiting, onNew = { if (!busy) scope.launch { make() } })
         busy -> CircularProgressIndicator()
     }
     ErrorText(error)

@@ -452,12 +452,11 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
                 }
             }
             if (noteLimit > 0) {
-                OutlinedTextField(
-                    value = note.take(noteLimit),
-                    onValueChange = { note = it.take(noteLimit) },
-                    label = { Text(if (target is PayTarget.Offer) "Note to the recipient" else "Comment") },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 3,
+                NoteInput(
+                    note.take(noteLimit),
+                    { note = it },
+                    hint = if (target is PayTarget.Offer) "Add a note for the recipient" else "Add a comment for the recipient",
+                    limit = noteLimit,
                 )
             }
             if (fiatOffer != null && fiatEstimate == null) {
