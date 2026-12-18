@@ -14,8 +14,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -23,7 +21,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,22 +28,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.LuminanceSource
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.common.GlobalHistogramBinarizer
-import com.google.zxing.common.HybridBinarizer
-import com.journeyapps.barcodescanner.BarcodeCallback
-import com.journeyapps.barcodescanner.BarcodeView
-import com.journeyapps.barcodescanner.Decoder
-import com.journeyapps.barcodescanner.DecoderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -141,78 +123,6 @@ internal actual fun blurredPath(path: androidx.compose.ui.graphics.Path, w: Int,
     return bitmap.asImageBitmap()
 }
 
-/**
- * QR only, with TRY_HARDER: without it zxing looks for finder patterns only every ~1/130 of the
- * frame height, which skips over them when the modules are a few pixels wide (a dense code such
- * as a wallet connection link, held far enough away to stay in focus), and the camera then never
- * reads it. Frames alternate between zxing's two binarizers, as the gallery import does.
- */
-private object DenseQrDecoderFactory : DecoderFactory {
-    override fun createDecoder(baseHints: Map<DecodeHintType, *>): Decoder {
-        val hints = HashMap<DecodeHintType, Any?>(baseHints).apply {
-            put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
-            put(DecodeHintType.TRY_HARDER, true)
-        }
-        val reader = MultiFormatReader().apply { setHints(hints) }
-        return object : Decoder(reader) {
-            private var histogram = false
-
-            override fun toBitmap(source: LuminanceSource): BinaryBitmap {
-                histogram = !histogram
-                return BinaryBitmap(if (histogram) GlobalHistogramBinarizer(source) else HybridBinarizer(source))
-            }
-        }
-    }
-}
-
-/**
- * A live QR scanner in portrait (zxing's BarcodeView inside Compose): runs while the screen is
- * resumed and `active`, and reports each decoded text. Needs the camera permission.
- */
-@Composable
-private fun QrScanner(active: Boolean, torch: Boolean, modifier: Modifier = Modifier, onResult: (String) -> Unit) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val latest by rememberUpdatedState(onResult)
-    var view by remember { mutableStateOf<BarcodeView?>(null) }
-    var resumed by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, e ->
-            when (e) {
-                Lifecycle.Event.ON_RESUME -> resumed = true
-                Lifecycle.Event.ON_PAUSE -> resumed = false
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            view?.pause()
-        }
-    }
-    LaunchedEffect(view, resumed, active) {
-        val v = view ?: return@LaunchedEffect
-        if (resumed && active) v.resume() else v.pause()
-    }
-    LaunchedEffect(view, torch) { runCatching { view?.setTorch(torch) } }
-
-    Box(modifier) {
-        AndroidView(
-            factory = { ctx ->
-                BarcodeView(ctx).apply {
-                    // Continuous focus keeps a screen held close sharp; AUTO refocuses only every 2 s.
-                    cameraSettings = cameraSettings.apply { isContinuousFocusEnabled = true }
-                    decoderFactory = DenseQrDecoderFactory
-                    decodeContinuous(BarcodeCallback { r -> r.text?.takeIf { it.isNotBlank() }?.let { latest(it) } })
-                    view = this
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-        ViewfinderOverlay(Modifier.fillMaxSize())
-    }
-}
-
 @Composable
 actual fun CameraView(
     active: Boolean,
@@ -258,11 +168,7 @@ private fun decodeQrFromImage(ctx: Context, uri: Uri): String? {
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2000) sample *= 2
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     } ?: return null
-    val w = bitmap.width
-    val h = bitmap.height
-    val pixels = IntArray(w * h)
-    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-    return decodeQr(w, h, pixels)
+    return readQr(bitmap)
 }
 
 @Composable
