@@ -1817,6 +1817,89 @@ async fn prism_splits_forward_their_share() {
     assert_eq!(states, ["PAID", "CANCELED"]);
 }
 
+/// LNURL services that only take whole sats ("the amount must be a whole number of
+/// satoshis"): a share is rounded down to one, and so is a payout recorded with a fraction
+/// by an older version when it is retried.
+#[tokio::test]
+async fn prism_payouts_are_whole_sats() {
+    use crate::wallet::bip353::Bip353Resolver;
+    use allod_ln::mock::MockBackend;
+    use std::collections::HashMap;
+
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    t.wallet.start();
+    t.wallet.allow_http_lnurl();
+    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Arc::new(HashMap::new())));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new()
+        .route(
+            "/.well-known/lnurlp/{user}",
+            axum::routing::get(move || async move {
+                Json(json!({
+                    "tag": "payRequest",
+                    "callback": format!("http://127.0.0.1:{port}/cb"),
+                    "minSendable": 1_000,
+                    "maxSendable": 100_000_000,
+                    "metadata": "[]",
+                }))
+            }),
+        )
+        .route(
+            "/cb",
+            axum::routing::get(
+                |axum::extract::Query(q): axum::extract::Query<HashMap<String, u64>>| async move {
+                    let amount = q["amount"];
+                    if amount % 1_000 != 0 {
+                        return Json(json!({
+                            "status": "ERROR",
+                            "reason": "the amount must be a whole number of satoshis",
+                        }));
+                    }
+                    let hash = format!("{amount:064x}");
+                    Json(json!({"pr": MockBackend::make_invoice(Some(amount), &hash)}))
+                },
+            ),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for _ in 0..200 {
+        if t.wallet.balance(None).await.unwrap() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let d = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
+    let a = t.svc.add_address(d, "sats", None).await.unwrap();
+    let destination = format!("someone@127.0.0.1:{port}");
+    t.svc.set_prism_splits(a.id, &[(destination.clone(), 1_000)]).await.unwrap();
+
+    // 10% of 21 sats is 2.1 sats.
+    t.svc.split_payment(a.id, 700, 21_000, now()).await.unwrap();
+    // An older version recorded 3.4 sats and gave up on it.
+    sqlx::query(
+        "INSERT INTO prism_payouts (address_id, incoming_tx_id, destination, kind, \
+         amount_msat, percent_bps, state, attempts, created_at, updated_at) \
+         VALUES ($1, 701, $2, 'lnurl', 3_400, 1_000, 'FAILED', 8, $3, $3)",
+    )
+    .bind(a.id)
+    .bind(&destination)
+    .bind(now())
+    .execute(&t.svc.pool)
+    .await
+    .unwrap();
+    assert_eq!(t.svc.prism_retry(a.id).await.unwrap(), 1);
+    t.svc.prism_sweep(&t.wallet).await;
+
+    let payouts: Vec<(String, i64, Option<String>)> =
+        sqlx::query_as("SELECT state, amount_msat, last_error FROM prism_payouts ORDER BY id")
+            .fetch_all(&t.svc.pool)
+            .await
+            .unwrap();
+    assert_eq!(payouts, [("PAID".into(), 2_000, None), ("PAID".into(), 3_000, None)]);
+}
+
 #[tokio::test]
 async fn forged_invoice_metadata_cannot_trigger_another_accounts_prism() {
     use crate::wallet::{bip353::Bip353Resolver, InvoiceRequest};

@@ -1,9 +1,10 @@
 //! Prism splits (SPEC §12.1): an address forwards a percentage of what it receives to
 //! other Lightning targets — an LNURL (or Lightning address), a BIP-353 name, or a BOLT12
-//! offer. Percentages need not add up to 100: the remainder stays in the address's wallet,
-//! and a split smaller than 1 sat is skipped. Payouts are recorded one row per split and
-//! payment (migration 0020), so a failure can be retried later and the amounts that never
-//! arrived stay visible. The background worker that pays them is in `worker.rs`.
+//! offer. Percentages need not add up to 100: the remainder stays in the address's wallet.
+//! A share is rounded down to whole sats, and one smaller than 1 sat is skipped. Payouts
+//! are recorded one row per split and payment (migration 0020), so a failure can be retried
+//! later and the amounts that never arrived stay visible. The background worker that pays
+//! them is in `worker.rs`.
 
 pub mod worker;
 
@@ -235,10 +236,12 @@ pub fn normalize_splits(input: &[SplitInput]) -> Result<Vec<SplitSpec>, DomainEr
     Ok(out)
 }
 
-/// A split's share of a payment, rounded down; `None` when it is under 1 sat.
+/// A split's share of a payment, rounded down to whole sats; `None` when it is under 1 sat.
+/// Many LNURL services refuse an amount with a fraction of a sat, whatever their
+/// `minSendable` says. What rounding leaves stays in the address's wallet.
 pub fn share(amount_msat: i64, percent_bps: i64) -> Option<i64> {
     let share = (i128::from(amount_msat) * i128::from(percent_bps) / 10_000) as i64;
-    (share >= MIN_SPLIT_MSAT).then_some(share)
+    (share >= MIN_SPLIT_MSAT).then_some(share - share % 1_000)
 }
 
 /// `user@domain` → (username, domain), lowercase.
@@ -1243,18 +1246,20 @@ impl DomainService {
         Ok(out)
     }
 
-    /// Takes a payout for this worker (only one attempt at a time).
-    pub(crate) async fn claim_payout(&self, id: i64, t: i64) -> Result<bool, DomainError> {
-        let res = sqlx::query(
+    /// Takes a payout for this worker (only one attempt at a time) and answers the amount
+    /// to pay; `None` when another attempt has it. Payouts recorded before shares were
+    /// whole sats are rounded down here, so a retry does not fail on the fraction again.
+    pub(crate) async fn claim_payout(&self, id: i64, t: i64) -> Result<Option<i64>, DomainError> {
+        Ok(sqlx::query_scalar(
             "UPDATE prism_payouts SET state = 'PAYING', out_tx_id = NULL, \
+             amount_msat = amount_msat - amount_msat % 1000, \
              attempts = attempts + 1, updated_at = $1 \
-             WHERE id = $2 AND state IN ('PENDING', 'FAILED')",
+             WHERE id = $2 AND state IN ('PENDING', 'FAILED') RETURNING amount_msat",
         )
         .bind(t)
         .bind(id)
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected() == 1)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     pub(crate) async fn payout_out_tx(&self, id: i64) -> Result<Option<i64>, DomainError> {
@@ -1517,7 +1522,9 @@ mod tests {
         assert_eq!(share(10_000_000, 1), Some(1_000), "0.01% of 10k sat is 1 sat");
         assert_eq!(share(9_999_000, 1), None);
         assert_eq!(share(1_000, 10_000), Some(1_000));
-        assert_eq!(share(100_000, 3_333), Some(33_330));
+        assert_eq!(share(100_000, 3_333), Some(33_000), "33.33 sat is paid as 33 sat");
+        assert_eq!(share(21_000, 1_000), Some(2_000), "10% of 21 sat is paid as 2 sat");
+        assert_eq!(share(1_999, 10_000), Some(1_000));
     }
 
     #[test]

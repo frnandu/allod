@@ -185,17 +185,22 @@ impl DomainService {
                 return;
             }
         };
-        for p in due {
-            if !self.claim_payout(p.id, now()).await.unwrap_or(false) {
-                continue;
-            }
+        for mut p in due {
+            p.amount_msat = match self.claim_payout(p.id, now()).await {
+                Ok(Some(amount_msat)) => amount_msat,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!(error = %e, "prism: cannot claim a payout");
+                    continue;
+                }
+            };
             self.pay_once(wallet, &p).await;
         }
     }
 
     /// One attempt at one split.
     async fn pay_once(&self, wallet: &Arc<Wallet>, p: &Payout) {
-        // `claim_payout` already counted this attempt; `p` is the row before it.
+        // `claim_payout` already counted this attempt; `p.attempts` is from before it.
         let attempts = p.attempts + 1;
         // A destination that is one of our own addresses and forwards back here would
         // split its own payment again, forever: it is never paid. (Saving the splits

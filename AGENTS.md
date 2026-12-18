@@ -60,7 +60,8 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   failure 5 min); with no answer the dialog points at allod.me's install steps.
 - **Prisms**: an own Lightning address can forward a share of every payment it receives to
   other Lightning targets (LNURL, a Lightning address, a BIP-353 name or a BOLT12 offer).
-  Percentages need not add up to 100%: the rest stays in the address's wallet. Each payout's
+  Percentages need not add up to 100%: the rest stays in the address's wallet. A share is
+  rounded down to whole sats (many LNURL services refuse msat fractions). Each payout's
   state is kept (migration `0020`), so a split that could not be sent is retried with backoff
   and the amount that never arrived stays visible. Failed payouts stay separate, each with its
   own destination and amount; they are never merged into one payment. While any remain, the
