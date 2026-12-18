@@ -7,16 +7,18 @@ import { Alert } from "../../components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../../components/ui/card";
 import { Tabs } from "../../components/ui/extras";
 import { fetcher, saveSettings, type Settings } from "../../lib/api";
+import { CLOCK_VALUES, ROTATION_SECONDS, setBitcoinClockSettings, useBitcoinClockSettings, type ClockValue } from "../../lib/bitcoinClock";
 import { setBitcoinUnit, useBitcoinUnit, type BitcoinUnit } from "../../lib/format";
 import { setMode, useMode, useSystemDark, type Mode } from "../../lib/mode";
 import { cn } from "../../lib/utils";
 import { SettingsGroup } from "./SettingsLayout";
 
-type Tab = "fiat" | "unit" | "mode";
+type Tab = "fiat" | "unit" | "mode" | "bitcoin-clock";
 const TABS: { id: Tab; label: string }[] = [
   { id: "fiat", label: "Fiat currency" },
   { id: "unit", label: "Bitcoin unit" },
   { id: "mode", label: "Mode" },
+  { id: "bitcoin-clock", label: "Bitcoin Clock" },
 ];
 
 export function DisplaySettings() {
@@ -29,6 +31,7 @@ export function DisplaySettings() {
       {tab === "fiat" && <FiatCard />}
       {tab === "unit" && <UnitCard />}
       {tab === "mode" && <ModeCard />}
+      {tab === "bitcoin-clock" && <BitcoinClockCard />}
     </SettingsGroup>
   );
 }
@@ -183,6 +186,65 @@ function ModeCard() {
             appearance; Chrome: Settings → Appearance → Mode), or pick Light or Dark here.
           </p>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function BitcoinClockCard() {
+  const settings = useBitcoinClockSettings();
+  const labels: Record<ClockValue, string> = {
+    price: "Bitcoin price (BTC/USD)",
+    height: "Block height",
+    sats: "Sats per dollar",
+    moscow: "Moscow time",
+  };
+  function toggleValue(value: ClockValue, checked: boolean) {
+    const values = checked
+      ? CLOCK_VALUES.filter((item) => item === value || settings.values.includes(item))
+      : settings.values.filter((item) => item !== value);
+    if (values.length) setBitcoinClockSettings({ values });
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Bitcoin Clock</CardTitle>
+        <CardDescription>Wallet display settings, saved in this browser.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <label className="flex items-start gap-3 text-sm">
+          <input
+            type="checkbox" className="mt-1" checked={settings.enabled}
+            onChange={(event) => setBitcoinClockSettings({ enabled: event.target.checked })}
+          />
+          <span><span className="block font-medium">Show on Main</span><span className="text-muted">Bitcoin price, block height, sats per dollar, and Moscow time.</span></span>
+        </label>
+        <div className={cn("space-y-5", !settings.enabled && "opacity-50")}>
+          <fieldset className="space-y-2">
+            <legend className="mb-2 text-sm font-medium">Values to show</legend>
+            {CLOCK_VALUES.map((value) => (
+              <label key={value} className="flex items-center gap-3 text-sm">
+                <input
+                  type="checkbox" checked={settings.values.includes(value)}
+                  disabled={!settings.enabled || (settings.values.length === 1 && settings.values.includes(value))}
+                  onChange={(event) => toggleValue(value, event.target.checked)}
+                />
+                {labels[value]}
+              </label>
+            ))}
+          </fieldset>
+          <div className="space-y-2">
+            <label htmlFor="bitcoin-clock-interval" className="block text-sm font-medium">Rotate every</label>
+            <select
+              id="bitcoin-clock-interval" className="w-full max-w-48 rounded-lg border border-line bg-surface px-3 py-2 text-sm"
+              value={settings.rotationSeconds} disabled={!settings.enabled}
+              onChange={(event) => setBitcoinClockSettings({ rotationSeconds: Number(event.target.value) as typeof settings.rotationSeconds })}
+            >
+              {ROTATION_SECONDS.map((seconds) => <option key={seconds} value={seconds}>{seconds === 0 ? "0, don't rotate" : `${seconds} seconds`}</option>)}
+            </select>
+            <p className="text-xs text-muted">Click the clock to show the next selected value. Automatic rotation pauses for 30 seconds after each click.</p>
+          </div>
+        </div>
       </CardContent>
     </Card>
   );

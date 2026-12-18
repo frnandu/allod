@@ -10,6 +10,7 @@ import { Badge } from "../components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
 import { Empty } from "../components/ui/extras";
 import { AccountAvatar, accountPicture } from "../components/AccountAvatar";
+import { BitcoinStatusDisplay } from "../components/BitcoinStatusDisplay";
 import { useAccounts } from "../lib/account";
 import { CoverageWarning } from "./accounts/shared";
 import { fetcher, type Balances, type HealthResponse, type InfoResponse, type SetupProgress, type Tx } from "../lib/api";
@@ -29,34 +30,39 @@ export function Home() {
   return (
     <div className="space-y-6">
       <section className="v-hero rounded-[var(--radius-card)] border border-line p-6 sm:p-8">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-xl font-semibold text-muted">Main</h1>
-          <Badge tone={ready ? "ok" : "warn"}>{ready ? "Node running" : "Node starting"}</Badge>
-          {info.data?.network && <Badge tone="accent">{info.data.network}</Badge>}
-        </div>
-        <div className="mt-4">
-          <Amount msat={b?.main_spendable_msat ?? null} big />
-        </div>
-        {b && (
-          <div className="mt-4 flex flex-wrap gap-x-8 gap-y-2 text-sm text-muted">
-            <span>In accounts <Amount msat={b.accounts_total_msat ?? 0} className="text-fg" /></span>
-            {!!b.in_flight_msat && <span>In flight <Amount msat={b.in_flight_msat} className="text-fg" /></span>}
-            <span>Can receive <Amount msat={b.lightning.receivable_msat} className="text-fg" /></span>
-            {!!b.lightning.reserve_msat && (
-              <span title="Part of your Lightning balance that your channels' peers require you to keep in the channels: it cannot be sent, and comes back when a channel closes.">
-                Locked as channel reserve <Amount msat={b.lightning.reserve_msat} className="text-fg" />
-              </span>
+        <div className="flex flex-col gap-8 lg:flex-row lg:items-start lg:justify-between">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-xl font-semibold text-muted">Main</h1>
+              <Badge tone={ready ? "ok" : "warn"}>{ready ? "Node running" : "Node starting"}</Badge>
+              {info.data?.network && <Badge tone="accent">{info.data.network}</Badge>}
+            </div>
+            <div className="mt-4">
+              <Amount msat={b?.main_spendable_msat ?? null} big />
+            </div>
+            {b && (
+              <div className="mt-4 flex flex-wrap gap-x-8 gap-y-2 text-sm text-muted">
+                <span>In accounts <Amount msat={b.accounts_total_msat ?? 0} className="text-fg" /></span>
+                {!!b.in_flight_msat && <span>In flight <Amount msat={b.in_flight_msat} className="text-fg" /></span>}
+                <span>Can receive <Amount msat={b.lightning.receivable_msat} className="text-fg" /></span>
+                {!!b.lightning.reserve_msat && (
+                  <span title="Part of your Lightning balance that your channels' peers require you to keep in the channels: it cannot be sent, and comes back when a channel closes.">
+                    Locked as channel reserve <Amount msat={b.lightning.reserve_msat} className="text-fg" />
+                  </span>
+                )}
+                <span>On-chain <Amount msat={b.onchain.total_sat * 1000} className="text-fg" /></span>
+              </div>
             )}
-            <span>On-chain <Amount msat={b.onchain.total_sat * 1000} className="text-fg" /></span>
+            <div className="mt-6 flex gap-3">
+              <Link to="/send" className="inline-flex h-11 items-center gap-2 rounded-full bg-accent px-6 text-sm font-medium text-accent-fg">
+                <ArrowUpRight size={18} weight="bold" /> Send
+              </Link>
+              <Link to="/receive" className="inline-flex h-11 items-center gap-2 rounded-full border border-line bg-surface px-6 text-sm font-medium">
+                <ArrowDownLeft size={18} weight="bold" /> Receive
+              </Link>
+            </div>
           </div>
-        )}
-        <div className="mt-6 flex gap-3">
-          <Link to="/send" className="inline-flex h-11 items-center gap-2 rounded-full bg-accent px-6 text-sm font-medium text-accent-fg">
-            <ArrowUpRight size={18} weight="bold" /> Send
-          </Link>
-          <Link to="/receive" className="inline-flex h-11 items-center gap-2 rounded-full border border-line bg-surface px-6 text-sm font-medium">
-            <ArrowDownLeft size={18} weight="bold" /> Receive
-          </Link>
+          <BitcoinStatusDisplay blockHeight={health.data?.node?.block_height} />
         </div>
       </section>
 

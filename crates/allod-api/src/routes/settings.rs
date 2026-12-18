@@ -1,6 +1,6 @@
 use allod_core::RateSource;
 use allod_db::{config_keys, ConfigEntry};
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -148,13 +148,22 @@ pub async fn currencies(
     Ok(Json(json!({"currencies": list})))
 }
 
-/// `GET /api/fiat/rate`: BTC price in the chosen currency, the average of the sources that
-/// quote it (each listed with its own price).
+#[derive(Deserialize)]
+pub struct RateQuery {
+    currency: Option<String>,
+}
+
+/// `GET /api/fiat/rate`: BTC price in the chosen currency (or the requested currency),
+/// the average of the sources that quote it (each listed with its own price).
 pub async fn rate(
     State(state): State<AppState>,
     _auth: Auth,
+    Query(query): Query<RateQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let currency = currency(&state).await?;
+    let currency = match query.currency {
+        Some(currency) => currency,
+        None => currency(&state).await?,
+    };
     if currency == "none" {
         return Ok(Json(json!({"currency": "none"})));
     }

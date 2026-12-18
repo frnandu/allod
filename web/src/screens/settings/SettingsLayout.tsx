@@ -16,7 +16,7 @@ export const SETTINGS_SECTIONS: {
   /** Only on the appliance images (the host network helper answers). */
   appliance?: boolean;
 }[] = [
-  { to: "/settings", label: "Display", hint: "Currency, unit, mode", icon: Monitor, end: true },
+  { to: "/settings", label: "Display", hint: "Currency, unit, mode, Bitcoin Clock", icon: Monitor, end: true },
   { to: "/settings/backup", label: "Backup seed", hint: "Recovery phrase", icon: Key },
   { to: "/settings/bitcoin", label: "Bitcoin", hint: "Chain source", icon: CurrencyBtc },
   { to: "/settings/lightning", label: "Lightning", hint: "Connectivity: Tor, gateway, IP", icon: Lightning },
