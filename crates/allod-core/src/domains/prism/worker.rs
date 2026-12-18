@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::{now, DomainService, Payout};
-use crate::wallet::PayRequest;
+use crate::wallet::{PayRequest, PayoutNote, PrismAttempt};
 use crate::{Wallet, WalletEvent};
 
 /// How often pending and failed payouts are looked at.
@@ -198,6 +198,37 @@ impl DomainService {
         }
     }
 
+    /// What the recipient of a payout is told: the address it was split from and, when the
+    /// owner passes it on for this split, what the payer wrote. Nothing else about the
+    /// payer, nor the percentage, which would give away the size of the payment.
+    async fn payout_note(
+        &self,
+        wallet: &Arc<Wallet>,
+        p: &Payout,
+        address: &crate::domains::Address,
+    ) -> PayoutNote {
+        let origin = match super::store::domain(&self.pool, address.domain_id).await {
+            Ok(Some(d)) => format!("{}@{}", address.username, d.name),
+            _ => address.username.clone(),
+        };
+        let message = match self.includes_message(p.address_id, &p.destination).await {
+            Ok(true) => match wallet.transaction_by_id(p.incoming_tx_id).await {
+                Ok(tx) if tx.direction == "incoming" => tx.counterparty.and_then(|c| c.comment),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::warn!(error = %e, "prism: cannot read the message of a payment");
+                    None
+                }
+            },
+            Ok(false) => None,
+            Err(e) => {
+                tracing::warn!(error = %e, "prism: cannot read whether to pass on a message");
+                None
+            }
+        };
+        PayoutNote::new(origin, message.as_deref())
+    }
+
     /// One attempt at one split.
     async fn pay_once(&self, wallet: &Arc<Wallet>, p: &Payout) {
         // `claim_payout` already counted this attempt; `p.attempts` is from before it.
@@ -228,8 +259,8 @@ impl DomainService {
                 return;
             }
         }
-        let app_id = match super::store::address(&self.pool, p.address_id).await {
-            Ok(Some(a)) => a.app_id,
+        let address = match super::store::address(&self.pool, p.address_id).await {
+            Ok(Some(a)) => a,
             Ok(None) => {
                 // The address is gone: the split cannot mean anything any more.
                 let _ = self
@@ -252,9 +283,13 @@ impl DomainService {
             }
         };
         let request = PayRequest {
-            app_id,
+            app_id: address.app_id,
             transaction_id: None,
-            prism_attempt: Some((p.id, attempts)),
+            prism_attempt: Some(PrismAttempt {
+                payout_id: p.id,
+                attempt: attempts,
+                note: self.payout_note(wallet, p, &address).await,
+            }),
             payment: p.destination.clone(),
             amount_msat: u64::try_from(p.amount_msat).ok(),
             max_fee_msat: None,

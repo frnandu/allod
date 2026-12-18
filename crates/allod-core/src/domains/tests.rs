@@ -1817,58 +1817,88 @@ async fn prism_splits_forward_their_share() {
     assert_eq!(states, ["PAID", "CANCELED"]);
 }
 
+/// `(user, comment)` of every invoice asked for.
+type LnurlCalls = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+/// LNURL-pay services on one port, by user name: each takes whole sats only; `short` takes
+/// comments of 50 characters, `closed` none, `picky` says it takes them and then fails, and
+/// the others take 255.
+async fn lnurl_services() -> (u16, LnurlCalls) {
+    use allod_ln::mock::MockBackend;
+    use axum::extract::{Path, Query};
+    use std::collections::HashMap;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let calls: LnurlCalls = Default::default();
+    let seen = calls.clone();
+    let pay = move |Path(user): Path<String>| async move {
+        let comment_allowed = match user.as_str() {
+            "short" => 50,
+            "closed" => 0,
+            _ => 255,
+        };
+        Json(json!({
+            "tag": "payRequest",
+            "callback": format!("http://127.0.0.1:{port}/cb/{user}"),
+            "minSendable": 1_000,
+            "maxSendable": 100_000_000,
+            "metadata": "[]",
+            "commentAllowed": comment_allowed,
+        }))
+    };
+    let callback = move |Path(user): Path<String>, Query(q): Query<HashMap<String, String>>| {
+        let seen = seen.clone();
+        async move {
+            let amount: u64 = q["amount"].parse().unwrap();
+            let comment = q.get("comment").cloned();
+            let mut seen = seen.lock().unwrap();
+            seen.push((user.clone(), comment.clone()));
+            if amount % 1_000 != 0 {
+                return Json(json!({
+                    "status": "ERROR",
+                    "reason": "the amount must be a whole number of satoshis",
+                }));
+            }
+            if user == "picky" && comment.is_some() {
+                return Json(json!({"status": "ERROR", "reason": "comment too long"}));
+            }
+            let hash = format!("{:064x}", 0xabc000 + seen.len());
+            Json(json!({"pr": MockBackend::make_invoice(Some(amount), &hash)}))
+        }
+    };
+    let app = Router::new()
+        .route("/.well-known/lnurlp/{user}", axum::routing::get(pay))
+        .route("/cb/{user}", axum::routing::get(callback));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (port, calls)
+}
+
+/// Wallet startup reconciles mock node funds asynchronously.
+async fn wait_for_funds(wallet: &Wallet) {
+    for _ in 0..200 {
+        if wallet.balance(None).await.unwrap() > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the mock node's funds never showed up");
+}
+
 /// LNURL services that only take whole sats ("the amount must be a whole number of
 /// satoshis"): a share is rounded down to one, and so is a payout recorded with a fraction
 /// by an older version when it is retried.
 #[tokio::test]
 async fn prism_payouts_are_whole_sats() {
     use crate::wallet::bip353::Bip353Resolver;
-    use allod_ln::mock::MockBackend;
-    use std::collections::HashMap;
 
     let t =
         harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
     t.wallet.start();
     t.wallet.allow_http_lnurl();
-    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Arc::new(HashMap::new())));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let app = Router::new()
-        .route(
-            "/.well-known/lnurlp/{user}",
-            axum::routing::get(move || async move {
-                Json(json!({
-                    "tag": "payRequest",
-                    "callback": format!("http://127.0.0.1:{port}/cb"),
-                    "minSendable": 1_000,
-                    "maxSendable": 100_000_000,
-                    "metadata": "[]",
-                }))
-            }),
-        )
-        .route(
-            "/cb",
-            axum::routing::get(
-                |axum::extract::Query(q): axum::extract::Query<HashMap<String, u64>>| async move {
-                    let amount = q["amount"];
-                    if amount % 1_000 != 0 {
-                        return Json(json!({
-                            "status": "ERROR",
-                            "reason": "the amount must be a whole number of satoshis",
-                        }));
-                    }
-                    let hash = format!("{amount:064x}");
-                    Json(json!({"pr": MockBackend::make_invoice(Some(amount), &hash)}))
-                },
-            ),
-        );
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    for _ in 0..200 {
-        if t.wallet.balance(None).await.unwrap() > 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Default::default()));
+    let (port, _) = lnurl_services().await;
+    wait_for_funds(&t.wallet).await;
 
     let d = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
     let a = t.svc.add_address(d, "sats", None).await.unwrap();
@@ -1898,6 +1928,119 @@ async fn prism_payouts_are_whole_sats() {
             .await
             .unwrap();
     assert_eq!(payouts, [("PAID".into(), 2_000, None), ("PAID".into(), 3_000, None)]);
+}
+
+/// The recipient of a split is told which address it comes from, and what the payer wrote
+/// only where the owner passes it on. A note that does not fit never stops the payout.
+#[tokio::test]
+async fn prism_recipients_are_told_where_a_split_comes_from() {
+    use crate::domains::prism::SplitInput;
+    use crate::wallet::bip353::Bip353Resolver;
+    use allod_ln::mock::MockBackend;
+    use std::collections::HashMap;
+
+    let t =
+        harness(Default::default(), async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
+    t.wallet.start();
+    t.wallet.allow_http_lnurl();
+    let invoice = MockBackend::make_invoice(Some(10_000), &"77".repeat(32));
+    t.wallet.set_bip353_resolver(Bip353Resolver::Fixed(Arc::new(HashMap::from([
+        ("offer@example.com".to_string(), vec!["bitcoin:?lno=lno1mocksplit".to_string()]),
+        ("invoice@example.com".to_string(), vec![format!("bitcoin:?lightning={invoice}")]),
+    ]))));
+    let (port, calls) = lnurl_services().await;
+    wait_for_funds(&t.wallet).await;
+
+    let d = t.svc.add_domain("pay.example.com", None, None, true).await.unwrap();
+    let a = t.svc.add_address(d, "sats", None).await.unwrap();
+    let split = |destination: String, include_message: Option<bool>| SplitInput {
+        destination,
+        percent_bps: 1_000,
+        include_message,
+        ..Default::default()
+    };
+    let lnurl = |user: &str| format!("{user}@127.0.0.1:{port}");
+    let splits = t
+        .svc
+        .set_prism_splits_inputs(
+            a.id,
+            &[
+                split(lnurl("open"), Some(true)),
+                split(lnurl("quiet"), None),
+                split(lnurl("short"), Some(true)),
+                split(lnurl("closed"), Some(true)),
+                split(lnurl("picky"), Some(true)),
+                split("₿offer@example.com".into(), Some(true)),
+                split("₿invoice@example.com".into(), Some(true)),
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(splits[0].include_message);
+    assert!(!splits[1].include_message, "payers' messages stay here unless the owner says so");
+
+    let q = HashMap::from([
+        ("amount".to_string(), "100000".to_string()),
+        ("comment".to_string(), "Great episode, loved it!".to_string()),
+        ("payerdata".to_string(), r#"{"name":"Satoshi","email":"s@x.org"}"#.to_string()),
+    ]);
+    let callback = t.svc.lnurl_callback("pay.example.com", "sats", &q).await.unwrap();
+    let incoming =
+        t.wallet.incoming_by_invoice(callback["pr"].as_str().unwrap()).await.unwrap().unwrap();
+    t.node.pay_invoice(incoming.payment_hash.as_deref().unwrap(), 100_000);
+    for _ in 0..200 {
+        if t.wallet.transaction(&incoming.public_id).await.unwrap().state == "SETTLED" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(t.svc.prism_payment(&t.wallet, &incoming.public_id).await);
+    t.svc.prism_sweep(&t.wallet).await;
+
+    let payouts: Vec<(String, String, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT destination, state, out_tx_id, last_error FROM prism_payouts ORDER BY id",
+    )
+    .fetch_all(&t.svc.pool)
+    .await
+    .unwrap();
+    assert_eq!(payouts.len(), 7);
+    assert!(payouts.iter().all(|p| p.1 == "PAID"), "{payouts:?}");
+
+    let full = "Split from sats@pay.example.com: \"Great episode, loved it!\"";
+    let calls = calls.lock().unwrap().clone();
+    let calls: Vec<(&str, Option<&str>)> =
+        calls.iter().map(|(u, c)| (u.as_str(), c.as_deref())).collect();
+    assert_eq!(
+        calls,
+        [
+            ("open", Some(full)),
+            ("quiet", Some("Split from sats@pay.example.com")),
+            ("short", Some("Split from sats@pay.example.com: \"Great episode,…\"")),
+            ("closed", None),
+            ("picky", Some(full)),
+            ("picky", None),
+        ]
+    );
+    // What was sent is kept on the outgoing payment, so Activity shows it.
+    let sent = |i: usize| t.wallet.transaction_by_id(payouts[i].2.unwrap());
+    assert_eq!(sent(0).await.unwrap().counterparty.unwrap().comment.as_deref(), Some(full));
+    assert_eq!(sent(4).await.unwrap().counterparty.unwrap().comment, None);
+    assert_eq!(sent(5).await.unwrap().payer_note.as_deref(), Some(full));
+    assert_eq!(sent(6).await.unwrap().payer_note, None, "an invoice carries no note");
+
+    // Saved by a client that does not know the choice, it stays; pointed at somebody else,
+    // it is asked again.
+    let kept = t.svc.set_prism_splits(a.id, &[(lnurl("open"), 2_000)]).await.unwrap();
+    assert_eq!((kept[0].id, kept[0].include_message), (splits[0].id, true));
+    let moved = t
+        .svc
+        .set_prism_splits_inputs(
+            a.id,
+            &[SplitInput { id: Some(splits[0].id), ..split(lnurl("other"), None) }],
+        )
+        .await
+        .unwrap();
+    assert_eq!((moved[0].id, moved[0].include_message), (splits[0].id, false));
 }
 
 #[tokio::test]
@@ -2123,7 +2266,7 @@ async fn prism_failed_sats_follow_an_edited_split() {
                 id: Some(split_id),
                 destination: "carol@pay.example.com".into(),
                 percent_bps: 2_500,
-                note: None,
+                ..Default::default()
             }],
         )
         .await

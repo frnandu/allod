@@ -67,7 +67,11 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   own destination and amount; they are never merged into one payment. While any remain, the
   address row, Settings navigation and main menu show a warning. A split can carry a note for
   the owner — what or who the destination is — which is never sent and is kept when the splits
-  are saved again. A split keeps its identity when edited, so pointing it at a new destination
+  are saved again. The recipient gets `Split from <address>` as LNURL comment or BOLT12 payer
+  note (`allod-core/src/wallet/payout.rs`), with the payer's message only where the owner
+  turned that on for the split (`include_message`, migration `0038`, off by default; never the
+  payer's name or the percentage). The text is cut or dropped to fit, and never fails a
+  payout. A split keeps its identity when edited, so pointing it at a new destination
   moves what it never sent (pending or failed sats) there; paid history keeps its original
   destination. The owner can clear a split's failed total (it is marked canceled, never paid),
   and `GET /api/addresses/{id}/prism/payouts` lists every payout newest first, one page at a

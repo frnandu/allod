@@ -33,6 +33,8 @@ pub struct Split {
     /// `lnurl` | `bip353` | `bolt12`; `address` while a plain name is not checked yet.
     pub kind: String,
     pub percent_bps: i64,
+    /// Whether the recipient also gets what the payer wrote to this address.
+    pub include_message: bool,
     /// When the owner saved it: a payment received before that is not split by it.
     pub created_at: i64,
 }
@@ -165,7 +167,7 @@ fn clean_note(note: Option<&str>) -> Result<Option<String>, DomainError> {
 }
 
 /// One split as the owner wants it saved: an existing row (with its `id`) or a new one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SplitInput {
     /// The stored split this edits. `None` adds one, or keeps the split that already has
     /// this destination (a client that predates split ids).
@@ -176,6 +178,9 @@ pub struct SplitInput {
     /// The owner's own note. `None` keeps the stored one when the destination is
     /// unchanged; an empty note clears it.
     pub note: Option<String>,
+    /// Pass on what the payer wrote. `None` keeps the stored choice when the destination
+    /// is unchanged, and means no for a new one.
+    pub include_message: Option<bool>,
 }
 
 /// One normalized split, ready to store.
@@ -188,6 +193,8 @@ pub struct SplitSpec {
     pub percent_bps: i64,
     /// `None`: no note (or keep the stored one; the save path decides).
     pub note: Option<String>,
+    /// `None`: no (or keep the stored choice; the save path decides).
+    pub include_message: Option<bool>,
 }
 
 /// Checks and normalizes a whole split list. Percentages add up to at most 100%; the
@@ -226,6 +233,7 @@ pub fn normalize_splits(input: &[SplitInput]) -> Result<Vec<SplitSpec>, DomainEr
             kind,
             percent_bps: split.percent_bps,
             note: clean_note(split.note.as_deref())?,
+            include_message: split.include_message,
         });
     }
     if total > 10_000 {
@@ -322,6 +330,7 @@ struct StoredSplit {
     id: i64,
     destination: String,
     note: Option<String>,
+    include_message: bool,
 }
 
 impl DomainService {
@@ -399,7 +408,8 @@ impl DomainService {
     pub async fn prism_splits(&self, address_id: i64) -> Result<Vec<Split>, DomainError> {
         let rows = sqlx::query(
             "SELECT id, position, destination, note, kind, \
-             CAST(percent_bps AS BIGINT) AS percent_bps, created_at \
+             CAST(percent_bps AS BIGINT) AS percent_bps, \
+             CAST(include_message AS INTEGER) AS include_message, created_at \
              FROM prism_splits WHERE address_id = $1 ORDER BY position",
         )
         .bind(address_id)
@@ -416,6 +426,7 @@ impl DomainService {
                     note: r.try_get("note")?,
                     kind: r.try_get("kind")?,
                     percent_bps: r.try_get("percent_bps")?,
+                    include_message: r.try_get::<i64, _>("include_message")? != 0,
                     created_at: r.try_get("created_at")?,
                 })
             })
@@ -560,10 +571,9 @@ impl DomainService {
         let input: Vec<SplitInput> = input
             .iter()
             .map(|(destination, percent_bps)| SplitInput {
-                id: None,
                 destination: destination.clone(),
                 percent_bps: *percent_bps,
-                note: None,
+                ..Default::default()
             })
             .collect();
         self.set_prism_splits_inputs(address_id, &input).await
@@ -579,10 +589,10 @@ impl DomainService {
         let input: Vec<SplitInput> = input
             .iter()
             .map(|(destination, percent_bps, note)| SplitInput {
-                id: None,
                 destination: destination.clone(),
                 percent_bps: *percent_bps,
                 note: note.clone(),
+                ..Default::default()
             })
             .collect();
         self.set_prism_splits_inputs(address_id, &input).await
@@ -642,7 +652,8 @@ impl DomainService {
         // The rows already stored: a split keeps its id, its note and its payouts.
         use sqlx::Row;
         let stored = sqlx::query(
-            "SELECT id, destination, note FROM prism_splits \
+            "SELECT id, destination, note, CAST(include_message AS INTEGER) AS include_message \
+             FROM prism_splits \
              WHERE address_id = $1 ORDER BY position",
         )
         .bind(address_id)
@@ -655,6 +666,7 @@ impl DomainService {
                     id: r.try_get("id")?,
                     destination: r.try_get("destination")?,
                     note: r.try_get("note")?,
+                    include_message: r.try_get::<i64, _>("include_message")? != 0,
                 })
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -687,14 +699,16 @@ impl DomainService {
             }
         }
         for spec in &mut clean {
-            if spec.note.is_none() {
-                if let Some(s) = spec.id.and_then(|id| stored.iter().find(|s| s.id == id)) {
-                    // A note describes the destination it was written for: it stays while
-                    // that destination does, not when the split is pointed elsewhere.
-                    if s.destination.eq_ignore_ascii_case(&spec.destination) {
-                        spec.note = s.note.clone();
-                    }
+            // A note describes the destination it was written for, and payers' messages were
+            // allowed to that recipient: both stay while the destination does, not when the
+            // split is pointed elsewhere.
+            if let Some(s) = stored.iter().find(|s| {
+                Some(s.id) == spec.id && s.destination.eq_ignore_ascii_case(&spec.destination)
+            }) {
+                if spec.note.is_none() {
+                    spec.note = s.note.clone();
                 }
+                spec.include_message.get_or_insert(s.include_message);
             }
             // A note the owner cleared is an empty string; it is stored as no note.
             if spec.note.as_deref().is_some_and(str::is_empty) {
@@ -770,13 +784,15 @@ impl DomainService {
                 Some(id) => {
                     sqlx::query(
                         "UPDATE prism_splits SET position = $1, destination = $2, kind = $3, \
-                         percent_bps = $4, note = $5 WHERE id = $6 AND address_id = $7",
+                         percent_bps = $4, note = $5, include_message = $6 \
+                         WHERE id = $7 AND address_id = $8",
                     )
                     .bind(position as i64)
                     .bind(&spec.destination)
                     .bind(spec.kind)
                     .bind(spec.percent_bps)
                     .bind(&spec.note)
+                    .bind(spec.include_message.unwrap_or(false))
                     .bind(id)
                     .bind(address_id)
                     .execute(&mut *tx)
@@ -785,7 +801,8 @@ impl DomainService {
                 None => {
                     sqlx::query(
                         "INSERT INTO prism_splits (address_id, position, destination, note, \
-                         kind, percent_bps, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                         kind, percent_bps, include_message, created_at) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                     )
                     .bind(address_id)
                     .bind(position as i64)
@@ -793,6 +810,7 @@ impl DomainService {
                     .bind(&spec.note)
                     .bind(spec.kind)
                     .bind(spec.percent_bps)
+                    .bind(spec.include_message.unwrap_or(false))
                     .bind(t)
                     .execute(&mut *tx)
                     .await?;
@@ -985,6 +1003,7 @@ impl DomainService {
                         "kind": s.kind,
                         "position": s.position,
                         "percent_bps": s.percent_bps,
+                        "include_message": s.include_message,
                         "forwarded_msat": st.forwarded_msat,
                         "failed_msat": st.failed_msat,
                         "pending_msat": st.pending_msat,
@@ -1262,6 +1281,23 @@ impl DomainService {
         .await?)
     }
 
+    /// Whether the split a payout belongs to passes on what the payer wrote.
+    pub(crate) async fn includes_message(
+        &self,
+        address_id: i64,
+        destination: &str,
+    ) -> Result<bool, DomainError> {
+        let on: Option<i64> = sqlx::query_scalar(
+            "SELECT CAST(include_message AS INTEGER) FROM prism_splits \
+             WHERE address_id = $1 AND destination = $2 LIMIT 1",
+        )
+        .bind(address_id)
+        .bind(destination)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(on == Some(1))
+    }
+
     pub(crate) async fn payout_out_tx(&self, id: i64) -> Result<Option<i64>, DomainError> {
         Ok(sqlx::query_scalar("SELECT out_tx_id FROM prism_payouts WHERE id = $1")
             .bind(id)
@@ -1455,16 +1491,11 @@ mod tests {
     use super::*;
 
     fn input(destination: &str, percent_bps: i64) -> SplitInput {
-        SplitInput { id: None, destination: destination.into(), percent_bps, note: None }
+        SplitInput { destination: destination.into(), percent_bps, ..Default::default() }
     }
 
     fn input_note(destination: &str, percent_bps: i64, note: &str) -> SplitInput {
-        SplitInput {
-            id: None,
-            destination: destination.into(),
-            percent_bps,
-            note: Some(note.into()),
-        }
+        SplitInput { note: Some(note.into()), ..input(destination, percent_bps) }
     }
 
     #[test]

@@ -1337,6 +1337,8 @@ export interface PrismSplit {
   destination: string;
   /** The owner's own note: what or who this destination is. Never sent anywhere. */
   note?: string | null;
+  /** Whether the recipient also gets what the payer wrote to this address. */
+  include_message?: boolean;
   kind: "lnurl" | "bip353" | "bolt12" | "address";
   position: number;
   /** 1..10000 (0.01% .. 100%). */
@@ -1685,7 +1687,13 @@ export const domains = {
    * to arrive stay with it, also when its destination changes. */
   setPrism: (
     id: number,
-    splits: { id?: number; destination: string; percent_bps: number; note?: string | null }[],
+    splits: {
+      id?: number;
+      destination: string;
+      percent_bps: number;
+      note?: string | null;
+      include_message?: boolean;
+    }[],
   ) => api.put<Domains>(`/api/addresses/${id}/prism`, { splits }),
   /** Pays failed splits again now. */
   retryPrism: (id: number) => api.post<Domains>(`/api/addresses/${id}/prism/retry`),
