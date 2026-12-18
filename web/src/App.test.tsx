@@ -2459,7 +2459,8 @@ describe("setup wizard", () => {
       "/api/system/network": () => ({ available: false }),
     });
     renderAt("/settings");
-    expect(await screen.findByRole("link", { name: /Bitcoin/ })).toBeTruthy();
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    expect(within(nav).getByText("Bitcoin")).toBeTruthy();
     expect(screen.queryByRole("link", { name: /Network/ })).toBeNull();
   });
 

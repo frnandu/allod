@@ -38,7 +38,8 @@ async fn info_event_and_get_info() {
         json!(["get_info", "get_budget", "get_balance", "pay_invoice", "multi_pay_invoice", "pay"])
     );
     let r = c.call("get_balance", json!({})).await;
-    assert_eq!(r["result"]["balance"], 1_000_000_000);
+    // Main has a ledger balance, but the mock node has no usable outbound channels.
+    assert_eq!(r["result"]["balance"], 0);
     let r = c.call("get_budget", json!({})).await;
     assert_eq!(r["result"], json!({}));
 }

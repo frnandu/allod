@@ -7,6 +7,25 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.8.0
+
+- Use a rented gateway as a personal WireGuard VPN for phones, computers and routers;
+  Settings → VPN gives each device its own QR code or configuration file
+- Main wallet shows a configurable Bitcoin clock with price, block height and sats per
+  dollar (Moscow time); choose its values and rotation speed in Settings → Display
+- Main's spendable balance excludes funds in opening channels and channel reserves; NWC
+  reports the same spendable amount
+- Outgoing Lightning payments retry alternate routes for up to 45 seconds, and Activity
+  shows the fee paid as a percentage
+- Buying inbound liquidity shows the channel opened for each Magma order and no longer
+  marks an order open before its channel is confirmed
+- Node → Channels confirms before disconnecting a peer and shows cooperative closes
+  correctly
+- Settings can reveal saved provider login credentials when needed
+- High priority on-chain fees use the next block's projected minimum fee rate when
+  available
+- umbrelOS: fix gateway route directory permissions
+
 ## 0.7.2
 
 - A settled hold invoice is credited only with what the node actually received, never on the
