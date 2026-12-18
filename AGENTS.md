@@ -40,6 +40,14 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   through `web/src/lib/format.ts` (`satAmount`, `msatAmount`, `unitLabel`, `unitWord`, or
   `<Amount>`); never append a literal "sats". Mode (system, light, dark) is per browser
   (`allod.mode` in localStorage, `web/src/lib/mode.ts`); "theme" is kept for colour themes.
+  Fiat amounts carry the currency's symbol ("$100", "100 zł") or its code ("USD 100",
+  "100 PLN"), kept on the node as `display.fiat_format` (`fiat_format` in `/api/settings`:
+  `symbol`, the default, or `code`). Each currency's sign, side and spacing come from the
+  table in `web/src/lib/currency.ts`, not from the browser's language (only the euro, and
+  the Canadian dollar and Swiss franc in French, follow it); write fiat through `fiat` or
+  `money` in `format.ts`, never with a literal "$". The wallet app has the same table
+  (`CurrencySigns.kt`; a test compares the two) and its own setting on the phone.
+  There the euro's side follows the SIM card's country, then the phone's region.
   Fiat rates have no source to pick: the node asks Yadio, CoinGecko and blockchain.info
   (`allod-core/src/fiat.rs`) and uses the average of those that quote the currency
   (`GET /api/fiat/rate` lists each one's price); a source that fails is left out for a

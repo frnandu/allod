@@ -9,7 +9,7 @@ import { _resetProgress } from "./lib/eta";
 import { phraseFromSources } from "./lib/entropy";
 import { clearSession, setSession } from "./lib/session";
 import { versionLabel } from "./screens/settings/SettingsLayout";
-import { bitcoinUnit, setBitcoinUnit } from "./lib/format";
+import { bitcoinUnit, setBitcoinUnit, setFiatFormat, setOwnCurrency } from "./lib/format";
 import { setMode } from "./lib/mode";
 import { lockLocalKey, saveLocalKey } from "./lib/signer";
 
@@ -54,6 +54,8 @@ beforeEach(() => {
   clearSession();
   localStorage.clear();
   setBitcoinUnit("sats");
+  setFiatFormat("symbol");
+  setOwnCurrency("USD");
   setMode("system");
   for (const id of NODE_CARDS) localStorage.setItem(`allod.card.${id}`, "open");
   window.history.replaceState(null, "", "/");
@@ -1493,7 +1495,7 @@ describe("setup wizard", () => {
       { id: "coingecko", name: "CoinGecko", host: "api.coingecko.com" },
       { id: "blockchain", name: "blockchain.info", host: "blockchain.info" },
     ];
-    let current = { fiat_currency: "USD", fiat_sources: sources, bitcoin_unit: "sats" };
+    let current = { fiat_currency: "USD", fiat_sources: sources, bitcoin_unit: "sats", fiat_format: "symbol" };
     mockApi({
       "/api/info": () => info(true),
       "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
@@ -1525,7 +1527,7 @@ describe("setup wizard", () => {
     // The saved currency is stated with a live conversion, and listed first.
     expect(screen.getByText("US Dollar (USD)")).toBeTruthy();
     expect(await screen.findByText("≈ $100")).toBeTruthy();
-    expect(screen.getAllByRole("option")[0]!.textContent).toMatch(/US Dollar/);
+    expect(screen.getAllByRole("option")[0]!.textContent).toBe("🇺🇸USD · US Dollar - $");
     // The sources are a quiet note, with each one's price a fold away.
     expect(screen.getByText(/Rates are the average of Yadio, CoinGecko and blockchain.info/)).toBeTruthy();
     expect(screen.getByText("Average of 2 sources")).toBeTruthy();
@@ -1555,6 +1557,38 @@ describe("setup wizard", () => {
     expect(screen.queryByRole("combobox", { name: "Currency" })).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "Show fiat value" }));
     await waitFor(() => expect(patches[3]).toEqual({ fiat_currency: "EUR" }));
+  });
+
+  it("writes fiat amounts with the currency's symbol or its code, on its usual side", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const patches: unknown[] = [];
+    let current = { fiat_currency: "PLN", fiat_sources: [], bitcoin_unit: "sats", fiat_format: "symbol" };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/fiat/currencies": () => ({ currencies: ["PLN", "USD"] }),
+      "/api/fiat/rate": () => ({ currency: "PLN", btc_price: 400_000, sources: [] }),
+      "/api/settings": (init) => {
+        if (init?.method === "PATCH") {
+          const patch = JSON.parse(String(init.body)) as Record<string, string>;
+          patches.push(patch);
+          current = { ...current, ...patch };
+        }
+        return current;
+      },
+    });
+    renderAt("/settings");
+    const code = await screen.findByRole("radio", { name: /Code/ });
+    expect(screen.getByRole("radio", { name: /Symbol/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: /Symbol/ }).textContent).toMatch(/100\szł/);
+    expect(code.textContent).toMatch(/100\sPLN/);
+    expect(await screen.findByText(/^≈ 400\szł$/)).toBeTruthy();
+    fireEvent.click(code);
+    // The screen redraws with the code.
+    expect(await screen.findByText(/^≈ 400\sPLN$/)).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /Code/ }).getAttribute("aria-checked")).toBe("true");
+    expect(patches).toEqual([{ fiat_format: "code" }]);
+    expect(localStorage.getItem("allod.fiat_format")).toBe("code");
   });
 
   it("writes amounts as ₿ (BIP 177) once chosen in Settings > Display", async () => {

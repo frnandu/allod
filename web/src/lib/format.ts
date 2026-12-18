@@ -1,6 +1,7 @@
 // Amount and time formatting. Amounts are millisatoshis internally (SPEC §6.1).
 
 import { useSyncExternalStore } from "react";
+import { currencySymbol, formatCurrency, type FiatFormat } from "./currency";
 
 /**
  * How bitcoin amounts are written (Settings → Display → Bitcoin unit): `sats`
@@ -47,6 +48,66 @@ export function useBitcoinUnit(): BitcoinUnit {
   );
 }
 
+const FIAT_FORMAT_KEY = "allod.fiat_format";
+const FIAT_CURRENCY_KEY = "allod.fiat_currency";
+let fiatFormatNow: FiatFormat = readStored(FIAT_FORMAT_KEY) === "code" ? "code" : "symbol";
+let ownCurrency: string | null = readStored(FIAT_CURRENCY_KEY);
+const fiatListeners = new Set<() => void>();
+
+function readStored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private mode: the node's setting still applies once loaded.
+  }
+}
+
+/**
+ * Whether fiat amounts carry the currency's sign ("$100", "100 zł") or its code ("USD 100",
+ * "100 PLN"): Settings → Display → Fiat currency. Kept on the node, copied here like the unit.
+ */
+export function setFiatFormat(next: FiatFormat) {
+  if (next === fiatFormatNow) return;
+  fiatFormatNow = next;
+  store(FIAT_FORMAT_KEY, next);
+  fiatListeners.forEach((l) => l());
+}
+
+/** The current fiat format; re-renders when it changes. */
+export function useFiatFormat(): FiatFormat {
+  return useSyncExternalStore(
+    (l) => {
+      fiatListeners.add(l);
+      return () => fiatListeners.delete(l);
+    },
+    () => fiatFormatNow,
+  );
+}
+
+/** The owner's display currency, so that prices in US dollars can be told apart from it. */
+export function setOwnCurrency(code: string) {
+  if (code === ownCurrency) return;
+  ownCurrency = code;
+  store(FIAT_CURRENCY_KEY, code);
+}
+
+/**
+ * An amount of fiat money in the owner's format. US dollars are "US$" for an owner whose own
+ * currency is also written "$" (pesos, Canadian dollars, …).
+ */
+export function money(value: number, currency: string, maxDecimals?: number): string {
+  const ambiguous = currency === "USD" && ownCurrency != null && ownCurrency !== "USD" && currencySymbol(ownCurrency) === "$";
+  return formatCurrency(value, currency, { format: fiatFormatNow, maxDecimals, sign: ambiguous ? "US$" : undefined });
+}
+
 /** The unit's name in labels: "Amount (sats)" or "Amount (₿)". */
 export function unitLabel(): string {
   return unit === "bip177" ? "₿" : "sats";
@@ -79,11 +140,7 @@ export function sats(msat: number | null | undefined): string {
 export function fiat(msat: number | null | undefined, rate?: { currency: string; btc_price?: number }): string | null {
   if (msat == null || !rate?.btc_price || rate.currency === "none") return null;
   const value = (msat / 1e11) * rate.btc_price;
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency: rate.currency, maximumFractionDigits: value < 10 ? 2 : 0 }).format(value);
-  } catch {
-    return null;
-  }
+  return money(value, rate.currency, value < 10 ? 2 : 0);
 }
 
 export function ago(unix: number | null | undefined): string {

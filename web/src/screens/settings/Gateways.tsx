@@ -27,7 +27,7 @@ import {
 import { useNow } from "../../lib/useNow";
 import { cn } from "../../lib/utils";
 import { Footer, message, useDomains } from "./Domains";
-import { satAmount, unitWord } from "../../lib/format";
+import { money, satAmount, unitWord } from "../../lib/format";
 
 /**
  * Settings → Gateways (SPEC §12.7, §12.8): small public servers that pass HTTPS through
@@ -530,11 +530,7 @@ function ManualForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Do
 
 /** Money in cents of `currency`, e.g. "€6.15". */
 function fiat(cents: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
-  } catch {
-    return `${(cents / 100).toFixed(2)} ${currency}`;
-  }
+  return money(cents / 100, currency);
 }
 
 function LnvpsForm({ onCancel, onDone }: { onCancel: () => void; onDone: (v: Domains) => void }) {
