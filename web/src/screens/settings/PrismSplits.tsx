@@ -38,6 +38,8 @@ interface Row {
   note: string;
   /** Whether the note field is open; the note itself stays hidden otherwise. */
   noteOpen?: boolean;
+  /** Whether the recipient also gets what the payer wrote. */
+  includeMessage: boolean;
   /** Percent as typed, e.g. "2.5"; parsed into basis points on save. */
   percent: string;
 }
@@ -90,8 +92,16 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+interface DraftSplit {
+  id?: number;
+  destination: string;
+  percent_bps: number;
+  note: string;
+  include_message: boolean;
+}
+
 interface Draft {
-  splits: { id?: number; destination: string; percent_bps: number; note: string }[];
+  splits: DraftSplit[];
   errors: (string | null)[];
   /** Sum of the valid rows, in basis points. */
   totalBps: number;
@@ -100,7 +110,7 @@ interface Draft {
 /** Checks the rows as typed; `splits` holds only the rows that are ready to save. */
 function check(rows: Row[]): Draft {
   const errors: (string | null)[] = [];
-  const splits: { id?: number; destination: string; percent_bps: number; note: string }[] = [];
+  const splits: DraftSplit[] = [];
   let totalBps = 0;
   rows.forEach((r, i) => {
     const destination = r.destination.trim();
@@ -131,7 +141,13 @@ function check(rows: Row[]): Draft {
     }
     totalBps += bps;
     errors.push(null);
-    splits.push({ id: r.id, destination, percent_bps: bps, note: r.note.trim() });
+    splits.push({
+      id: r.id,
+      destination,
+      percent_bps: bps,
+      note: r.note.trim(),
+      include_message: r.includeMessage,
+    });
   });
   const tooMuch = totalBps > 10_000;
   if (tooMuch) {
@@ -155,6 +171,7 @@ function toRows(saved: PrismSplit[]): Row[] {
     destination: s.destination,
     note: s.note ?? "",
     noteOpen: false,
+    includeMessage: s.include_message ?? false,
     percent: fromBps(s.percent_bps),
   }));
 }
@@ -230,7 +247,9 @@ function PayoutRow({ p }: { p: PrismPayout }) {
 export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v: Domains) => void }) {
   const saved = a.prism?.splits ?? [];
   const stats = a.prism?.stats;
-  const savedSig = saved.map((s) => `${s.destination}:${s.percent_bps}:${s.note ?? ""}`).join("|");
+  const savedSig = saved
+    .map((s) => `${s.destination}:${s.percent_bps}:${s.include_message ?? false}:${s.note ?? ""}`)
+    .join("|");
   // Keys for new rows: never reused, so a row keeps its state while others change.
   const [nextKey, setNextKey] = useState(saved.length + 1);
   const [rows, setRows] = useState<Row[]>(() => toRows(saved));
@@ -269,7 +288,8 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
         was !== undefined &&
         s.destination === was.destination &&
         s.percent_bps === was.percent_bps &&
-        s.note === (was.note ?? "")
+        s.note === (was.note ?? "") &&
+        s.include_message === (was.include_message ?? false)
       );
     });
   const ready = draft.errors.every((e) => e === null);
@@ -283,7 +303,7 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
   const add = () => {
     setDirty(true);
     setFlash(null);
-    setRows((rs) => [...rs, { key: nextKey, destination: "", note: "", percent: "" }]);
+    setRows((rs) => [...rs, { key: nextKey, destination: "", note: "", includeMessage: false, percent: "" }]);
     setNextKey((n) => n + 1);
   };
 
@@ -391,7 +411,8 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
           </h3>
           <p className="text-xs text-muted">
             Send part of every payment this address receives on to other wallets. Percentages need not add
-            up to 100%: whatever is left stays here. A split under {satAmount(1)} is skipped.{" "}
+            up to 100%: whatever is left stays here. A split under {satAmount(1)} is skipped. Recipients
+            are told “Split from {a.address}” when their wallet accepts a message.{" "}
             <a
               href={PRISM_ARTICLE}
               target="_blank"
@@ -519,6 +540,19 @@ export function PrismSplits({ a, onDomains }: { a: DomainAddress; onDomains: (v:
                   <PencilSimple size={11} /> Note
                 </button>
               )}
+              <label
+                className="flex w-fit cursor-pointer items-center gap-1.5 text-[11px] text-muted hover:text-fg"
+                title="Payers write to this address, not to this recipient: turn it on only if they may see it"
+              >
+                <input
+                  type="checkbox"
+                  className="accent-[var(--v-accent)]"
+                  checked={r.includeMessage}
+                  onChange={(e) => edit(r.key, { includeMessage: e.target.checked })}
+                  aria-label={`Include the payer's message in split ${i + 1}`}
+                />
+                Include the payer's message
+              </label>
               <div className="flex items-center gap-2">
                 <input
                   type="range"

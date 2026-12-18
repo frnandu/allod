@@ -47,7 +47,9 @@ export function TxRow({ tx, onClick }: { tx: Tx; onClick?: () => void }) {
   const theirAccount = useLinkedAccount(cp?.pubkey);
   const who = personLabel(cp, profile) ?? theirAccount?.name ?? null;
   const title = who ? `${incoming ? "From" : "To"} ${who}` : txTitle(tx);
-  const sub = cp?.comment ?? (who && tx.description ? tx.description : null);
+  // A payment to a Lightning address is described by its comment: said once is enough.
+  const comment = cp?.comment && cp.comment !== title ? cp.comment : null;
+  const sub = comment ?? (who && tx.description ? tx.description : null);
   return (
     <button
       type="button"

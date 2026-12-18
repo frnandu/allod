@@ -60,19 +60,29 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   failure 5 min); with no answer the dialog points at allod.me's install steps.
 - **Prisms**: an own Lightning address can forward a share of every payment it receives to
   other Lightning targets (LNURL, a Lightning address, a BIP-353 name or a BOLT12 offer).
-  Percentages need not add up to 100%: the rest stays in the address's wallet. Each payout's
+  Percentages need not add up to 100%: the rest stays in the address's wallet. A share is
+  rounded down to whole sats (many LNURL services refuse msat fractions). Each payout's
   state is kept (migration `0020`), so a split that could not be sent is retried with backoff
   and the amount that never arrived stays visible. Failed payouts stay separate, each with its
   own destination and amount; they are never merged into one payment. While any remain, the
   address row, Settings navigation and main menu show a warning. A split can carry a note for
   the owner — what or who the destination is — which is never sent and is kept when the splits
-  are saved again. A split keeps its identity when edited, so pointing it at a new destination
+  are saved again. The recipient gets `Split from <address>` as LNURL comment or BOLT12 payer
+  note (`allod-core/src/wallet/payout.rs`), with the payer's message only where the owner
+  turned that on for the split (`include_message`, migration `0038`, off by default; never the
+  payer's name or the percentage). The text is cut or dropped to fit, and never fails a
+  payout. A split keeps its identity when edited, so pointing it at a new destination
   moves what it never sent (pending or failed sats) there; paid history keeps its original
   destination. The owner can clear a split's failed total (it is marked canceled, never paid),
   and `GET /api/addresses/{id}/prism/payouts` lists every payout newest first, one page at a
-  time, for the history shown in the Prism tab. A split may not pay one of
-  Allod's own addresses that forwards back to the prism (checked when saving and again before
-  every payout), so a prism cannot loop money through itself. A destination is checked when
+  time, for the history shown in the Prism tab. A split to one of Allod's own addresses is a
+  ledger transfer (`Wallet::pay_own_address`: no lookup, invoice or fee, also within one
+  balance) whose receiving side names the address, so a prism there splits it in turn; an
+  external name that turns out to be our own offer or invoice is settled internally too. A
+  split may not pay an own address that forwards back to the prism (checked when saving and
+  again before every payout), and no payout pays an address its money already passed through
+  (`payout::refuse_loop` follows the internal payments back, under the ledger lock), so a
+  prism cannot loop money through itself, whatever names hide it. A destination is checked when
   the splits are saved (BIP-353 record, LNURL endpoint, offer syntax); one that answers
   nothing is refused rather than failing on every payment.
 - **Nostr Wallet Connect (NIP-47)**: full method set — `get_info`, `get_balance`, `get_budget`,

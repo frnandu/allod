@@ -332,6 +332,10 @@ pub struct PrismSplitInput {
     /// The owner's own note: what or who the destination is. Omitted: keep the stored one.
     #[serde(default)]
     note: Option<String>,
+    /// Also tell the recipient what the payer wrote. Omitted: keep the stored choice, off
+    /// for a new split.
+    #[serde(default)]
+    include_message: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -368,7 +372,7 @@ pub async fn prism_payouts(
 }
 
 /// `PUT /api/addresses/{id}/prism` with
-/// `{splits: [{id?, destination, percent_bps, note?}]}`: replaces them. Sending the id of
+/// `{splits: [{id?, destination, percent_bps, note?, include_message?}]}`: replaces them. Sending the id of
 /// a stored split edits it in place, so its note and what it failed to send stay with it
 /// (also when its destination changes).
 pub async fn set_prism(
@@ -387,6 +391,7 @@ pub async fn set_prism(
             destination: s.destination,
             percent_bps: s.percent_bps,
             note: s.note,
+            include_message: s.include_message,
         })
         .collect();
     let splits = svc.set_prism_splits_inputs(id, &list).await?;
@@ -395,6 +400,7 @@ pub async fn set_prism(
         "prism_splits_changed",
         json!({"address_id": id, "splits": splits.iter().map(|s| json!({
             "destination": s.destination, "percent_bps": s.percent_bps,
+            "include_message": s.include_message,
         })).collect::<Vec<_>>()}),
         unix_now(),
     )

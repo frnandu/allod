@@ -46,7 +46,10 @@ pub struct StatementQuery {
 }
 
 /// `closed_at` of an app, `NotFound` if it does not exist.
-async fn closed_at(conn: &mut AnyConnection, app_id: i64) -> Result<Option<i64>, WalletError> {
+pub(super) async fn closed_at(
+    conn: &mut AnyConnection,
+    app_id: i64,
+) -> Result<Option<i64>, WalletError> {
     sqlx::query("SELECT closed_at FROM apps WHERE id = $1")
         .bind(app_id)
         .fetch_optional(&mut *conn)

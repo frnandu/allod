@@ -3939,6 +3939,12 @@ describe("accounts", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add note for split 1" }));
     fireEvent.change(screen.getByLabelText("Note for split 1"), { target: { value: "Alice's node" } });
     expect(screen.getByText("BIP-353")).toBeTruthy();
+    // Recipients learn which address a split comes from; what payers wrote is passed on only
+    // where the owner says so.
+    expect(screen.getByText(/Split from pay@example\.org/)).toBeTruthy();
+    const include = screen.getByLabelText("Include the payer's message in split 1") as HTMLInputElement;
+    expect(include.checked).toBe(false);
+    fireEvent.click(include);
     fireEvent.click(screen.getByRole("button", { name: "Add a split" }));
     fireEvent.change(screen.getByLabelText("Destination of split 2"), { target: { value: "bob@example.org" } });
     fireEvent.change(screen.getByLabelText("Percentage of split 2"), { target: { value: "50" } });
@@ -3958,8 +3964,8 @@ describe("accounts", () => {
     await waitFor(() => expect(put).not.toBe(""));
     expect(JSON.parse(put)).toEqual({
       splits: [
-        { destination: "₿alice@example.org", percent_bps: 6000, note: "Alice's node" },
-        { destination: "bob@example.org", percent_bps: 2500, note: "" },
+        { destination: "₿alice@example.org", percent_bps: 6000, note: "Alice's node", include_message: true },
+        { destination: "bob@example.org", percent_bps: 2500, note: "", include_message: false },
       ],
     });
   });
@@ -4585,6 +4591,27 @@ describe("accounts", () => {
     const header = (await screen.findByRole("heading", { name: "Kids" })).parentElement!;
     await waitFor(() => expect(header.querySelector("img")?.getAttribute("src")).toBe(kept));
     expect(await screen.findByRole("button", { name: "Nostr profile Kid" })).toBeTruthy();
+  });
+
+  it("says a payer's comment once in Activity when it is also the description", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const base = { direction: "incoming", payment_type: "internal", state: "SETTLED", amount_msat: 4_000, fee_msat: 0, labels: [], created_at: 1, updated_at: 1, settled_at: 1, self_payment: true, hold: false, jit: false };
+    const split = "Split from prism@example.org";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/transactions": () => ({
+        items: [
+          { ...base, public_id: "s1", description: split, counterparty: { comment: split, source: "lnurl" } },
+          { ...base, public_id: "s2", description: "Coffee", counterparty: { comment: "thanks", source: "lnurl" } },
+        ],
+        total: 2,
+      }),
+      "/api/nip05": () => ({ names: [] }),
+    });
+    renderAt("/activity");
+    const row = (await screen.findByText(split)).closest("button")!;
+    expect(within(row).getAllByText(/Split from/)).toHaveLength(1);
+    expect(screen.getByText("“thanks”")).toBeTruthy();
   });
 
   it("shows each payment's account and connection pictures in Activity and its details", async () => {

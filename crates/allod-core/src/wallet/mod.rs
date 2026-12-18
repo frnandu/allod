@@ -15,6 +15,7 @@ pub mod counterparty;
 pub mod jit;
 pub mod ledger;
 pub mod outbox;
+pub mod payout;
 pub mod store;
 mod zap;
 
@@ -31,6 +32,7 @@ use tokio::sync::{broadcast, Mutex};
 
 use bip321::Instruction;
 pub use jit::{JitAdvisor, JitMode, JitOffer, JitPolicy, ReceivePlan};
+pub use payout::{PayoutNote, PrismAttempt};
 pub use store::{NewTx, OfferRow, Tx};
 
 /// Wallet errors.
@@ -110,7 +112,7 @@ pub struct PayRequest {
     /// Preallocated internal transaction id for crash-safe service workflows.
     pub transaction_id: Option<String>,
     /// Internal prism payout being paid; never populated from API or NWC metadata.
-    pub prism_attempt: Option<(i64, i64)>,
+    pub prism_attempt: Option<PrismAttempt>,
     pub payment: String,
     pub amount_msat: Option<u64>,
     pub max_fee_msat: Option<u64>,
@@ -329,15 +331,6 @@ fn network_matches(node: Network, instruction: &str) -> bool {
         Network::Signet => i == "signet",
         Network::Regtest => i == "regtest",
     }
-}
-
-/// Prism destinations are external payment targets. Resolution may change after validation,
-/// but it must never turn a payout into an internal transfer which can trigger another prism.
-fn reject_prism_self_payment(req: &PayRequest) -> Result<(), WalletError> {
-    if req.prism_attempt.is_some() {
-        return Err(WalletError::BadRequest("prism destination resolved to this wallet".into()));
-    }
-    Ok(())
 }
 
 /// Settled payments of one direction.
@@ -932,10 +925,24 @@ impl Wallet {
         })?;
         let client = self.lnurl();
         let p = client.resolve(target).await.map_err(lnurl_error)?;
-        let comment = req.payer_note.clone().filter(|c| !c.is_empty());
+        let payout_note = req
+            .prism_attempt
+            .as_ref()
+            .and_then(|a| a.note.fit(usize::try_from(p.comment_allowed).unwrap_or(usize::MAX)));
+        let has_payout_note = payout_note.is_some();
+        let mut comment = req.payer_note.clone().filter(|c| !c.is_empty()).or(payout_note);
         let invoice = match zap {
             Some(z) => client.zap_invoice(&p, amount, z).await,
-            None => client.invoice(&p, amount, comment.as_deref()).await,
+            None => match client.invoice(&p, amount, comment.as_deref()).await {
+                // Services count a comment's length differently (bytes, UTF-16 units): the
+                // note of a payout must not be why it fails.
+                Err(allod_lnurl::LnurlError::Service(e)) if has_payout_note => {
+                    tracing::debug!(error = %e, "prism: asking for the invoice without a note");
+                    comment = None;
+                    client.invoice(&p, amount, None).await
+                }
+                r => r,
+            },
         }
         .map_err(lnurl_error)?;
         let d = self.node.decode_invoice(&invoice).await.map_err(bad_input)?;
@@ -1900,14 +1907,14 @@ impl Wallet {
 
     /// Pays a BOLT11 invoice, BOLT12 offer or BIP-321 URI (SPEC §7.2–7.3).
     pub async fn pay(&self, req: PayRequest) -> Result<Tx, WalletError> {
-        if let Some((id, attempt)) = req.prism_attempt {
+        if let Some(prism) = &req.prism_attempt {
             let mut c = self.conn().await?;
             let valid: Option<i64> = sqlx::query_scalar(
                 "SELECT id FROM prism_payouts WHERE id = $1 AND attempts = $2 \
                  AND state = 'PAYING' AND destination = $3",
             )
-            .bind(id)
-            .bind(attempt)
+            .bind(prism.payout_id)
+            .bind(prism.attempt)
             .bind(&req.payment)
             .fetch_optional(&mut *c)
             .await?;
@@ -2001,7 +2008,6 @@ impl Wallet {
             }
             if let Some(incoming) = own.into_iter().next() {
                 drop(c);
-                reject_prism_self_payment(req)?;
                 return self.self_pay_bolt11(req, incoming, amount).await;
             }
         }
@@ -2230,12 +2236,14 @@ impl Wallet {
             return Err(WalletError::WrongNetwork(network.to_string()));
         }
         let amount = resolve_amount(d.amount_msat, req.amount_msat, uri_amount)?;
+        let payer_note = req.payer_note.clone().filter(|n| !n.is_empty()).or_else(|| {
+            req.prism_attempt.as_ref().and_then(|a| a.note.fit(payout::NOTE_MAX_CHARS))
+        });
         {
             let mut c = self.conn().await?;
             if let Some(own) = store::offer_by_id(&mut c, &d.offer_id).await? {
                 drop(c);
-                reject_prism_self_payment(req)?;
-                return self.self_pay_bolt12(req, own, amount).await;
+                return self.self_pay_bolt12(req, own, amount, payer_note).await;
             }
         }
         let reserve = fee_reserve_msat(amount, req.max_fee_msat);
@@ -2255,7 +2263,7 @@ impl Wallet {
                     max_fee_msat: max_fee,
                     offer_id: Some(d.offer_id.clone()),
                     offer: Some(offer.to_string()),
-                    payer_note: req.payer_note.clone().filter(|n| !n.is_empty()),
+                    payer_note: payer_note.clone(),
                     description: d.description.clone().unwrap_or_default(),
                     metadata: req.metadata.clone(),
                     ..Default::default()
@@ -2266,7 +2274,7 @@ impl Wallet {
         let send_amount = if d.amount_msat.is_none() { Some(amount) } else { None };
         let payment_id = match self
             .node
-            .bolt12_send(offer, send_amount, req.payer_note.clone(), Some(reserve))
+            .bolt12_send(offer, send_amount, payer_note, Some(reserve))
             .await
         {
             Ok(id) => id,
@@ -2364,7 +2372,7 @@ impl Wallet {
         req: &PayRequest,
         tx: &Tx,
     ) -> Result<(), WalletError> {
-        let Some((id, attempt)) = req.prism_attempt else {
+        let Some(prism) = &req.prism_attempt else {
             return Ok(());
         };
         let linked = sqlx::query(
@@ -2374,10 +2382,10 @@ impl Wallet {
              AND (a.app_id = $4 OR (a.app_id IS NULL AND $4 IS NULL)))",
         )
         .bind(tx.id)
-        .bind(id)
+        .bind(prism.payout_id)
         .bind(tx.amount_msat)
         .bind(req.app_id)
-        .bind(attempt)
+        .bind(prism.attempt)
         .execute(&mut **dbtx)
         .await?;
         if linked.rows_affected() != 1 {
@@ -2781,6 +2789,9 @@ impl Wallet {
         let a = i(amount);
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
+        if let (Some(prism), Some(address)) = (&req.prism_attempt, incoming.ln_address_id) {
+            payout::refuse_loop(&mut dbtx, prism, address).await?;
+        }
         let payer = Self::wallet_code(&mut dbtx, req.app_id).await?;
         let receiver = Self::wallet_code(&mut dbtx, incoming.app_id).await?;
         budget::check(&mut dbtx, req.app_id, a, t, self.postgres()).await?;
@@ -2958,6 +2969,7 @@ impl Wallet {
         req: &PayRequest,
         offer: OfferRow,
         amount: u64,
+        payer_note: Option<String>,
     ) -> Result<Tx, WalletError> {
         if offer.state != "active" && offer.state != "disabled" {
             return Err(WalletError::BadRequest(format!("this offer is {}", offer.state)));
@@ -2971,6 +2983,16 @@ impl Wallet {
         let a = i(amount);
         let _g = self.write_lock.lock().await;
         let mut dbtx = self.begin().await?;
+        if let Some(prism) = &req.prism_attempt {
+            let address: Option<i64> =
+                sqlx::query_scalar("SELECT id FROM ln_addresses WHERE offer_id = $1 LIMIT 1")
+                    .bind(&offer.offer_id)
+                    .fetch_optional(&mut *dbtx)
+                    .await?;
+            if let Some(address) = address {
+                payout::refuse_loop(&mut dbtx, prism, address).await?;
+            }
+        }
         let payer = Self::wallet_code(&mut dbtx, req.app_id).await?;
         let receiver = Self::wallet_code(&mut dbtx, offer.app_id).await?;
         budget::check(&mut dbtx, req.app_id, a, t, self.postgres()).await?;
@@ -2985,7 +3007,7 @@ impl Wallet {
             preimage: Some(preimage),
             offer_id: Some(offer.offer_id.clone()),
             offer: Some(offer.offer.clone()),
-            payer_note: req.payer_note.clone(),
+            payer_note,
             description: offer.description.clone().unwrap_or_default(),
             self_payment: true,
             settled_at: Some(t),

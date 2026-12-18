@@ -129,7 +129,8 @@ async fn prism_splits_of_an_address() {
             "PUT",
             &path,
             Some(json!({"splits": [
-                {"destination": "bob@pay.example.com", "percent_bps": 6_000, "note": "Bob's node"},
+                {"destination": "bob@pay.example.com", "percent_bps": 6_000, "note": "Bob's node",
+                 "include_message": true},
                 {"destination": "carol@pay.example.com", "percent_bps": 2_500},
             ]})),
         )
@@ -143,6 +144,8 @@ async fn prism_splits_of_an_address() {
     assert_eq!(prism["splits"][1]["kind"], "lnurl");
     assert_eq!(prism["splits"][1]["percent_bps"], 2_500);
     assert_eq!(prism["splits"][1]["note"], json!(null));
+    assert_eq!(prism["splits"][0]["include_message"], true);
+    assert_eq!(prism["splits"][1]["include_message"], false);
 
     // A caller that does not send notes keeps the one stored for that destination.
     let (s, v) = h
@@ -156,7 +159,9 @@ async fn prism_splits_of_an_address() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["domains"][0]["addresses"][0]["prism"]["splits"][0]["note"], "Bob's node");
+    let bob = &v["domains"][0]["addresses"][0]["prism"]["splits"][0];
+    assert_eq!(bob["note"], "Bob's node");
+    assert_eq!(bob["include_message"], true);
 
     // The payout history starts empty, newest first, and pages by the last id.
     let (s, v) = h.req("GET", &format!("{path}/payouts"), None).await;
