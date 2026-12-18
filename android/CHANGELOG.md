@@ -5,6 +5,16 @@ Each release has a `## <version>` section (the app version, `android/version.pro
 them, and the app shows them in "What's new" after updating. Write for users, newest first.
 The app shows the notes as plain text: short one-line bullets, no headings.
 
+## 0.6.0
+
+- Amounts: large centered digits like the balance, with the other unit (sats or fiat) underneath, tap to switch
+- Amounts start in fiat when Home shows your balance in fiat; "." and "," both type the decimal mark and pasted amounts keep their value
+- Receive is one screen: "Reusable" (your addresses and BOLT12 offer) or "Single use" (an invoice), with the QR code fitting small screens
+- An invoice shows how long it can still be paid; once expired, one tap makes a new one
+- Paying a Lightning address that has a BIP-353 record and also answers LNURL lets you choose which to use
+- Payments received from a prism split now show their note in the list and details
+- The Android camera reads QR codes in motion faster, including dense ones
+
 ## 0.5.2
 
 - Android: the camera now reads dense QR codes, such as a wallet connection link
