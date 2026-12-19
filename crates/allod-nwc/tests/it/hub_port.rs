@@ -459,7 +459,7 @@ async fn pay_without_bolt12_support() {
 #[tokio::test]
 async fn isolated_connections_need_no_backend_support() {
     let h = harness().await;
-    let (s, _) = h.connect(&["superuser"], None, false).await;
+    let (s, _) = h.connect(&["superuser", "get_balance"], None, false).await;
     let pk = Keys::generate().public_key().to_hex();
     let r = s
         .call("create_connection", json!({"pubkey": pk, "name": "iso", "request_methods": ["get_balance"], "isolated": true}))

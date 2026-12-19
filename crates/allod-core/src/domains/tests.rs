@@ -1513,6 +1513,8 @@ async fn an_lnvps_gateway_is_bought_paid_once_and_set_up() {
     let cfg = DomainConfig {
         lnvps_url: Some(url),
         tunnel_dir: Some(tunnel.path().to_path_buf()),
+        // The mock VM's addresses are loopbacks: admit them as the regtest flag does.
+        lnurl_http: true,
         ..Default::default()
     };
     let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;
@@ -3443,6 +3445,8 @@ async fn an_shc_gateway_is_bought_through_account_credit_and_set_up() {
     let cfg = DomainConfig {
         shc_url: Some(url),
         tunnel_dir: Some(tunnel.path().to_path_buf()),
+        // The mock server's addresses are loopbacks: admit them as the regtest flag does.
+        lnurl_http: true,
         ..Default::default()
     };
     let t = harness(cfg, async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {}).await;

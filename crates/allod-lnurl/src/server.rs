@@ -101,8 +101,13 @@ impl Callback {
     }
 }
 
-/// Checks the callback's query parameters.
-pub fn parse_callback(q: &HashMap<String, String>) -> Result<Callback, String> {
+/// Checks the callback's query parameters. `zap_key` is the key this server announced
+/// in its payRequest (see `check_zap_request`); `None` when no key is announced, or on
+/// the paying side, where the recipient's server does the check.
+pub fn parse_callback(
+    q: &HashMap<String, String>,
+    zap_key: Option<&str>,
+) -> Result<Callback, String> {
     let amount_msat = q
         .get("amount")
         .and_then(|a| a.parse::<u64>().ok())
@@ -133,7 +138,7 @@ pub fn parse_callback(q: &HashMap<String, String>) -> Result<Callback, String> {
     let zap_request = match q.get("nostr") {
         None => None,
         Some(z) => {
-            check_zap_request(z, amount_msat)?;
+            check_zap_request(z, amount_msat, zap_key)?;
             Some(z.clone())
         }
     };
@@ -141,8 +146,10 @@ pub fn parse_callback(q: &HashMap<String, String>) -> Result<Callback, String> {
 }
 
 /// NIP-57 Appendix D: a valid signature, kind 9734, one `p` tag, relays, at most one
-/// `e` tag, and an `amount` tag (when present) equal to the amount.
-pub fn check_zap_request(raw: &str, amount_msat: u64) -> Result<(), String> {
+/// `e` tag, and an `amount` tag (when present) equal to the amount. When `zap_key` is
+/// given (the key this server announced in its payRequest and signs receipts with), the
+/// request's `p` tag must name it: a receipt must not attest a zap of someone else.
+pub fn check_zap_request(raw: &str, amount_msat: u64, zap_key: Option<&str>) -> Result<(), String> {
     if raw.len() > MAX_ZAP_REQUEST_BYTES {
         return Err("the zap request is too large".into());
     }
@@ -159,6 +166,12 @@ pub fn check_zap_request(raw: &str, amount_msat: u64) -> Result<(), String> {
     };
     if count("p") != 1 {
         return Err("the zap request needs exactly one p tag".into());
+    }
+    if let Some(key) = zap_key {
+        let p = tag_value(&ev, "p").unwrap_or_default();
+        if !p.eq_ignore_ascii_case(key) {
+            return Err("the zap request's p tag is not this address's nostr key".into());
+        }
     }
     if count("e") > 1 {
         return Err("the zap request has more than one e tag".into());
@@ -243,7 +256,10 @@ mod tests {
     use super::*;
 
     fn zap(keys: &Keys, amount: Option<u64>, relays: bool) -> String {
-        let recipient = Keys::generate().public_key();
+        zap_to(keys, Keys::generate().public_key(), amount, relays)
+    }
+
+    fn zap_to(keys: &Keys, recipient: PublicKey, amount: Option<u64>, relays: bool) -> String {
         let mut tags = vec![Tag::public_key(recipient)];
         if relays {
             tags.push(
@@ -264,6 +280,16 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    /// A callback check with no announced zap key.
+    fn cb(map: &HashMap<String, String>) -> Result<Callback, String> {
+        parse_callback(map, None)
+    }
+
+    /// A callback check against an announced zap key.
+    fn cb_key(key: &str, map: &HashMap<String, String>) -> Result<Callback, String> {
+        parse_callback(map, Some(key))
+    }
+
     #[test]
     fn pay_request_and_metadata() {
         let m = metadata("sats@pay.example", "Sats for sats@pay.example");
@@ -280,13 +306,13 @@ mod tests {
 
     #[test]
     fn callback_checks() {
-        assert!(parse_callback(&q(&[])).is_err());
-        assert!(parse_callback(&q(&[("amount", "999")])).is_err());
-        assert!(parse_callback(&q(&[("amount", "100000000001")])).is_err());
+        assert!(cb(&q(&[])).is_err());
+        assert!(cb(&q(&[("amount", "999")])).is_err());
+        assert!(cb(&q(&[("amount", "100000000001")])).is_err());
         let long = "x".repeat(256);
-        assert!(parse_callback(&q(&[("amount", "1000"), ("comment", &long)])).is_err());
-        assert!(parse_callback(&q(&[("amount", "1000"), ("payerdata", "[1]")])).is_err());
-        let c = parse_callback(&q(&[("amount", "21000"), ("comment", " thanks ")])).unwrap();
+        assert!(cb(&q(&[("amount", "1000"), ("comment", &long)])).is_err());
+        assert!(cb(&q(&[("amount", "1000"), ("payerdata", "[1]")])).is_err());
+        let c = cb(&q(&[("amount", "21000"), ("comment", " thanks ")])).unwrap();
         assert_eq!(c.comment.as_deref(), Some("thanks"));
         assert_eq!(c.note().as_deref(), Some("thanks"));
         let m = metadata("a@b.c", "x");
@@ -294,19 +320,20 @@ mod tests {
         assert_eq!(c.record(), json!({"comment": "thanks"}));
 
         let payerdata = format!(r#"{{"value":"{}"}}"#, "x".repeat(MAX_PAYER_DATA_BYTES));
-        let e = parse_callback(&q(&[("amount", "1000"), ("payerdata", &payerdata)])).unwrap_err();
+        let e = cb(&q(&[("amount", "1000"), ("payerdata", &payerdata)])).unwrap_err();
         assert_eq!(e, "payerdata is too large");
 
         let oversized_zap = "x".repeat(MAX_ZAP_REQUEST_BYTES + 1);
-        let e = parse_callback(&q(&[("amount", "1000"), ("nostr", &oversized_zap)])).unwrap_err();
+        let e = cb(&q(&[("amount", "1000"), ("nostr", &oversized_zap)])).unwrap_err();
         assert_eq!(e, "the zap request is too large");
     }
 
     #[test]
     fn zap_requests_are_checked_and_answered_with_a_receipt() {
         let payer = Keys::generate();
-        let z = zap(&payer, Some(21_000), true);
-        let c = parse_callback(&q(&[("amount", "21000"), ("nostr", &z)])).unwrap();
+        let recipient = Keys::generate();
+        let z = zap_to(&payer, recipient.public_key(), Some(21_000), true);
+        let c = cb(&q(&[("amount", "21000"), ("nostr", &z)])).unwrap();
         // The hash covers the request exactly as sent.
         assert_eq!(c.description_hash("ignored"), hex::encode(Sha256::digest(z.as_bytes())));
         assert_eq!(c.note().as_deref(), Some("great post"));
@@ -315,9 +342,15 @@ mod tests {
         assert_eq!(zap_relays(&z), vec!["wss://relay.example".to_string()]);
 
         // Wrong amount, no relays, a tampered event, a wrong kind.
-        assert!(parse_callback(&q(&[("amount", "1000"), ("nostr", &z)])).is_err());
+        assert!(cb(&q(&[("amount", "1000"), ("nostr", &z)])).is_err());
+        // A `p` tag naming another key is refused when the announced key is checked.
+        let other = zap_to(&payer, Keys::generate().public_key(), Some(21_000), true);
+        let announced = recipient.public_key().to_hex();
+        let c = cb_key(&announced, &q(&[("amount", "21000"), ("nostr", &z)])).unwrap();
+        assert_eq!(c.zap_request.as_deref(), Some(z.as_str()));
+        assert!(cb_key(&announced, &q(&[("amount", "21000"), ("nostr", &other)])).is_err());
         let no_relays = zap(&payer, None, false);
-        assert!(parse_callback(&q(&[("amount", "1000"), ("nostr", &no_relays)])).is_err());
+        assert!(cb(&q(&[("amount", "1000"), ("nostr", &no_relays)])).is_err());
         for relay in [
             "ws://relay.example",
             "wss://127.0.0.1:7777",
@@ -334,20 +367,20 @@ mod tests {
                 .finalize(&payer)
                 .unwrap()
                 .as_json();
-            assert!(check_zap_request(&private, 1000).is_err(), "{relay}");
+            assert!(check_zap_request(&private, 1000, None).is_err(), "{relay}");
             assert!(zap_relays(&private).is_empty(), "{relay}");
         }
         let tampered = z.replace("great post", "changed");
-        assert!(parse_callback(&q(&[("amount", "21000"), ("nostr", &tampered)])).is_err());
+        assert!(cb(&q(&[("amount", "21000"), ("nostr", &tampered)])).is_err());
         let note = EventBuilder::new(Kind::TextNote, "hi").finalize(&payer).unwrap().as_json();
-        assert!(parse_callback(&q(&[("amount", "1000"), ("nostr", &note)])).is_err());
+        assert!(cb(&q(&[("amount", "1000"), ("nostr", &note)])).is_err());
 
         let tags = (0..=MAX_ZAP_TAGS)
             .map(|i| Tag::parse(["x".to_string(), i.to_string()]).unwrap())
             .collect::<Vec<_>>();
         let too_many_tags =
             EventBuilder::new(Kind::ZapRequest, "").tags(tags).finalize(&payer).unwrap().as_json();
-        let e = parse_callback(&q(&[("amount", "1000"), ("nostr", &too_many_tags)])).unwrap_err();
+        let e = cb(&q(&[("amount", "1000"), ("nostr", &too_many_tags)])).unwrap_err();
         assert_eq!(e, "the zap request has too many tags");
 
         let zapper = Keys::generate();

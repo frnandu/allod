@@ -944,6 +944,20 @@ impl NwcService {
                 ),
             };
             if let Some(s) = scope {
+                // A caller cannot hand out a permission it does not itself hold (SPEC
+                // §8.4 #13): a `superuser`-only key must not mint a paying child.
+                // `get_info` is answered to every connection (SPEC §9.2); its scope only
+                // adds the Lightning-addresses metadata, so it is carried only when the
+                // caller has it.
+                if !caller.has_scope(s) {
+                    if s != "get_info" {
+                        return Err(NwcError::new(
+                            Code::Restricted,
+                            format!("the connection may not grant the {s} permission"),
+                        ));
+                    }
+                    continue;
+                }
                 if !scopes.iter().any(|x| x == s) {
                     scopes.push(s.into());
                 }
@@ -960,6 +974,12 @@ impl NwcService {
             }
         }
         if !types.is_empty() {
+            if !caller.has_scope("notifications") {
+                return Err(NwcError::new(
+                    Code::Restricted,
+                    "the connection may not grant the notifications permission",
+                ));
+            }
             scopes.push("notifications".into());
         }
         // `isolated`: the new connection gets a new, empty account of its own (made by

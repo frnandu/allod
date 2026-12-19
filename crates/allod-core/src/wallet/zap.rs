@@ -32,7 +32,7 @@ impl Wallet {
         let parsed = bip321::parse(&req.payment)?;
         match event.kind.as_u16() {
             9734 => {
-                server::check_zap_request(signed, amount).map_err(WalletError::BadRequest)?;
+                server::check_zap_request(signed, amount, None).map_err(WalletError::BadRequest)?;
                 // A zap goes through LNURL even if the name also has a BIP-353 record.
                 let Instruction::Lnurl(target) = parsed.instruction else {
                     return Err(WalletError::BadRequest(

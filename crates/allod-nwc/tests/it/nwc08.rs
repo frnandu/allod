@@ -104,7 +104,9 @@ async fn client_finds_the_wallet_and_gets_only_what_it_asked_for() {
 #[tokio::test]
 async fn create_connection_carries_the_clients_state() {
     let h = harness().await;
-    let (wallet_app, _) = h.connect(&["superuser"], None, false).await;
+    let (wallet_app, _) = h
+        .connect(&["superuser", "get_balance", "make_invoice", "notifications"], None, false)
+        .await;
     let keys = Keys::generate();
     let state = "4b7e01".repeat(6);
     let pictures = image_server().await;
@@ -170,7 +172,7 @@ async fn create_connection_carries_the_clients_state() {
 #[tokio::test]
 async fn create_connection_checks_the_state() {
     let h = harness().await;
-    let (wallet_app, _) = h.connect(&["superuser"], None, false).await;
+    let (wallet_app, _) = h.connect(&["superuser", "get_balance"], None, false).await;
     for (extra, why) in [
         (json!({"state": "short"}), "state too short"),
         (json!({"state": "AB".repeat(16)}), "upper case state"),

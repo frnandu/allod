@@ -365,7 +365,13 @@ async fn list_transactions_pages_and_filters() {
 #[tokio::test]
 async fn create_connection_cannot_escalate() {
     let h = harness().await;
-    let (s, s_id) = h.connect(&["superuser", "pay_invoice"], Some(100_000), false).await;
+    let (s, s_id) = h
+        .connect(
+            &["superuser", "pay_invoice", "get_balance", "notifications"],
+            Some(100_000),
+            false,
+        )
+        .await;
     let pk = || Keys::generate().public_key().to_hex();
     let r = s.call("create_connection", json!({"pubkey": pk(), "name": "x", "request_methods": ["create_connection"], "max_amount": 1000})).await;
     assert_eq!(r["error"]["code"], "RESTRICTED");
@@ -381,6 +387,32 @@ async fn create_connection_cannot_escalate() {
     );
     let r = s.call("create_connection", json!({"pubkey": pk(), "name": "x", "request_methods": ["pay_invoice"], "max_amount": 200_000})).await;
     assert_eq!(r["error"]["code"], "QUOTA_EXCEEDED");
+    // A caller cannot grant a permission it does not hold: a `superuser`-only key
+    // manages connections, it does not mint paying ones (the budget-limited grants
+    // above are its own scope).
+    let (esc, _) = h.connect(&["superuser"], None, false).await;
+    let r = esc.call("create_connection", json!({"pubkey": pk(), "name": "esc", "request_methods": ["pay_invoice"], "max_amount": 1000})).await;
+    assert_eq!(r["error"]["code"], "RESTRICTED", "{r}");
+    let r = esc
+        .call(
+            "create_connection",
+            json!({"pubkey": pk(), "name": "esc2", "request_methods": ["get_balance"]}),
+        )
+        .await;
+    assert_eq!(r["error"]["code"], "RESTRICTED", "{r}");
+    let r = esc.call("create_connection", json!({"pubkey": pk(), "name": "esc3", "request_methods": ["get_budget"], "notification_types": ["payment_sent"]})).await;
+    assert_eq!(r["error"]["code"], "RESTRICTED", "{r}");
+    // get_info is answered to every connection: granted without the scope.
+    let ok_pk = pk();
+    let r = esc
+        .call(
+            "create_connection",
+            json!({"pubkey": ok_pk, "name": "esc4", "request_methods": ["get_info"]}),
+        )
+        .await;
+    assert!(r["result"]["wallet_pubkey"].is_string(), "{r}");
+    let bare = h.apps.by_app_pubkey(&ok_pk).await.unwrap().unwrap();
+    assert!(!bare.has_scope("get_info"));
     let new_pk = pk();
     let r = s
         .call(
@@ -429,7 +461,7 @@ async fn create_connection_cannot_escalate() {
     assert_eq!(bounded.budget_renewal, "monthly");
 
     // A connection inside an account hands out that account, never Main.
-    let (iso, iso_id) = h.connect(&["superuser"], None, true).await;
+    let (iso, iso_id) = h.connect(&["superuser", "get_balance"], None, true).await;
     let account = h.apps.get(iso_id).await.unwrap().account_id.unwrap();
     let sibling_pk = pk();
     let r = iso
@@ -464,7 +496,7 @@ async fn create_connection_cannot_escalate() {
 async fn delegated_siblings_share_parent_budget() {
     let h = harness().await;
     *h.node.send.lock().unwrap() = SendBehaviour::Succeed { fee_msat: 0 };
-    let (parent, parent_id) = h.connect(&["superuser"], Some(100_000), false).await;
+    let (parent, parent_id) = h.connect(&["superuser", "pay_invoice"], Some(100_000), false).await;
     let mut children = Vec::new();
     for _ in 0..2 {
         let pubkey = Keys::generate().public_key().to_hex();
@@ -525,7 +557,7 @@ async fn delegated_siblings_share_parent_budget() {
 async fn revoking_keeps_payments_with_their_connection() {
     let h = harness().await;
     *h.node.send.lock().unwrap() = SendBehaviour::Succeed { fee_msat: 0 };
-    let (parent, parent_id) = h.connect(&["superuser"], None, false).await;
+    let (parent, parent_id) = h.connect(&["superuser", "pay_invoice"], None, false).await;
     let (sibling, _) = h.connect(&["list_transactions"], None, false).await;
     let child_pk = Keys::generate().public_key().to_hex();
     let create = json!({"pubkey": child_pk, "name": "child", "request_methods": ["pay_invoice"]});

@@ -7,6 +7,7 @@
 //! the setup script over SSH, the fiat caps and the expiry alerts are shared here.
 
 use std::future::Future;
+use std::net::IpAddr;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
@@ -26,6 +27,17 @@ pub(super) const REFRESH_SECS: i64 = 6 * 3600;
 /// further failure, up to [`STEP_RETRY_MAX_SECS`].
 const STEP_RETRY_SECS: i64 = 60;
 const STEP_RETRY_MAX_SECS: i64 = 900;
+
+/// A globally reachable IPv4 the provider data may name: parsed and checked with
+/// [`allod_lnurl::is_public_ip`], so loopback, private and link-local addresses (a lying
+/// or compromised provider API, or a MITM) never receive the setup script — which
+/// carries the gateway's WireGuard private key — nor become the tunnel's endpoint.
+/// `allow_local` (the regtest/tests flag, [`DomainConfig::lnurl_http`]) admits them,
+/// where mock servers listen on the loopback.
+pub(super) fn public_ipv4(ip: &str, allow_local: bool) -> Option<String> {
+    let ip: IpAddr = ip.trim().parse().ok()?;
+    (allow_local || allod_lnurl::is_public_ip(ip)).then(|| ip.to_string())
+}
 
 /// How long to wait before the next try after `failures` failures in a row.
 pub(super) fn step_backoff(failures: u32) -> i64 {
@@ -265,6 +277,20 @@ impl DomainService {
         ipv6: Option<&str>,
         expires_at: Option<i64>,
     ) {
+        // Only a globally reachable address is kept (never loopback or private: the
+        // setup script carries the gateway's WireGuard private key, so it must only
+        // ever go to the real server); the regtest/tests flag admits mock loopbacks.
+        let ipv4 = ipv4.and_then(|ip| match public_ipv4(ip, self.cfg.lnurl_http) {
+            Some(ip) => Some(ip),
+            None => {
+                tracing::warn!(
+                    gateway = id,
+                    ip,
+                    "provider reported a non-public IPv4; ignoring it"
+                );
+                None
+            }
+        });
         let _ = sqlx::query(
             "UPDATE gateways SET provider_ref = COALESCE($1, provider_ref), ipv4 = COALESCE($2, ipv4), \
              ipv6 = COALESCE($3, ipv6), expires_at = COALESCE($4, expires_at), \
@@ -299,11 +325,21 @@ impl DomainService {
         host_key: Option<&str>,
     ) -> Result<Option<String>, String> {
         let ip = g.ipv4.as_deref().ok_or("no IPv4 yet")?;
+        // Defence in depth against a provider-reported private or link-local address
+        // (also covers gateways stored before the check): never SSH the setup script,
+        // with its WireGuard private key, at anything but a public server.
+        let ip = public_ipv4(ip, self.cfg.lnurl_http)
+            .ok_or("the gateway's IPv4 is not a public address")?;
         let script = self.setup_script(g.id).await.map_err(|e| e.to_string())?;
         let key = self.ssh_key().map_err(|e| e.to_string())?;
         let command = if user == "root" { "sh -s" } else { "sudo sh -s" };
-        tracing::info!(gateway = g.id, ip, user, "running the gateway setup over SSH");
-        let out = ssh::run(ip, user, &key, host_key, command, script.as_bytes()).await?;
+        tracing::info!(
+            gateway = g.id,
+            ip = ip.as_str(),
+            user,
+            "running the gateway setup over SSH"
+        );
+        let out = ssh::run(ip.as_str(), user, &key, host_key, command, script.as_bytes()).await?;
         if out.exit != Some(0) {
             let code = out.exit.map_or("no exit code".into(), |c| format!("exit {c}"));
             return Err(format!(
@@ -319,7 +355,11 @@ impl DomainService {
                 .execute(&self.pool)
                 .await;
         self.trigger();
-        tracing::info!(gateway = g.id, ip, "gateway set up; payments can go through it");
+        tracing::info!(
+            gateway = g.id,
+            ip = ip.as_str(),
+            "gateway set up; payments can go through it"
+        );
         Ok(host_key.map(str::to_string).or(out.host_key))
     }
 
@@ -515,5 +555,29 @@ mod tests {
         let waits: Vec<i64> = (1..=6).map(step_backoff).collect();
         assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
         assert_eq!(step_backoff(u32::MAX), STEP_RETRY_MAX_SECS);
+    }
+
+    #[test]
+    fn only_a_public_ipv4_reaches_the_gateway() {
+        assert_eq!(public_ipv4("64.23.159.177", false).as_deref(), Some("64.23.159.177"));
+        assert_eq!(public_ipv4(" 64.23.159.177 ", false).as_deref(), Some("64.23.159.177"));
+        for bad in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.1",
+            "172.16.0.9",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "example.com",
+            "",
+        ] {
+            assert!(public_ipv4(bad, false).is_none(), "{bad}");
+        }
+        // regtest/tests: mock servers on the loopback are admitted.
+        assert_eq!(public_ipv4("127.0.0.1", true).as_deref(), Some("127.0.0.1"));
+        assert!(public_ipv4("example.com", true).is_none());
     }
 }
