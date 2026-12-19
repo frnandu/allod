@@ -10,7 +10,7 @@ It can:
 - hold several wallets (`nostr+walletconnect://` links: paste, scan, or open the link) and
   switch between them from Home;
 - show the balance in sats or ₿ and, optionally, a fiat currency (the average of CoinGecko,
-  Yadio and Blockchain.info, as in BitBlik; Settings → Display, each source's rate under
+  Yadio and Blockchain.info; Settings → Display, each source's rate under
   Exchange rate). With fiat off no exchange rate is fetched;
 - send to BOLT11 invoices, BOLT12 offers (`lno1…`, paid with NIP-47 `pay`, or `pay_offer`),
   BIP-321 `bitcoin:` URIs with `lightning=`/`lno=`, Lightning addresses and LNURL-pay, and

@@ -19,7 +19,7 @@ data class SourceRate(val source: String, val rate: Double?, val error: String?)
 data class RateInfo(val average: Double, val sources: List<SourceRate>, val fetchedAt: Long)
 
 /**
- * Bitcoin exchange rates for showing amounts in a fiat currency. As in BitBlik, three public
+ * Bitcoin exchange rates for showing amounts in a fiat currency. Three public
  * sources are asked at once (CoinGecko, Yadio, Blockchain.info; no account, nothing about the
  * wallet is sent, only the currency) and the rates that come back are averaged. Cached for
  * five minutes per currency. Nothing is fetched while fiat is off.
