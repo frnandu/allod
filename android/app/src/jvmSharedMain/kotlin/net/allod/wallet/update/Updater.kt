@@ -123,7 +123,7 @@ object Updater {
     suspend fun check(ctx: Context) {
         val s = state.value
         if (s is State.Checking || s is State.Downloading || s is State.Installing) return
-        state.value = State.Checking
+        if (!state.compareAndSet(s, State.Checking)) return
         state.value = try {
             val result = when (val pick = find(ctx)) {
                 is Pick.Update -> State.Available(pick)
@@ -170,14 +170,23 @@ object Updater {
 
     fun canInstall(ctx: Context) = AppPackage.canInstall(ctx)
 
+    /**
+     * Claims the one download, before anything is fetched: the screen reacts to the tap at once
+     * (connecting can take many seconds) and a second tap finds it taken. False when there is
+     * nothing to do now: busy already, or the phone must allow installs first.
+     */
+    internal fun begin(u: Pick.Update, allowed: Boolean): Boolean {
+        val next = if (allowed) State.Downloading(u, 0, u.asset.size) else State.NeedsPermission(u)
+        while (true) {
+            val s = state.value
+            if (s is State.Checking || s is State.Downloading || s is State.Installing) return false
+            if (state.compareAndSet(s, next)) return allowed
+        }
+    }
+
     /** Downloads, checks and installs the update (Android's installer, or [AppPackage] on the desktop). */
     suspend fun downloadAndInstall(ctx: Context, u: Pick.Update) {
-        val s = state.value
-        if (s is State.Downloading || s is State.Installing) return
-        if (!canInstall(ctx)) {
-            state.value = State.NeedsPermission(u)
-            return
-        }
+        if (!begin(u, canInstall(ctx))) return
         try {
             val file = download(ctx, u)
             AppPackage.verify(ctx, file, u)
@@ -216,6 +225,8 @@ object Updater {
     }
 
     private fun fetch(url: String, out: File, u: Pick.Update) {
+        // Another server starts from nothing again.
+        state.value = State.Downloading(u, 0, u.asset.size)
         val max = (u.asset.size ?: 200L * 1024 * 1024) + 1
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000

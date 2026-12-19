@@ -135,13 +135,13 @@ fun UpdateScreen(nav: Nav) {
                 when (val st = s) {
                     is State.Downloading -> {
                         val total = st.total
-                        if (total != null && total > 0) {
+                        if (st.done > 0 && total != null && total > 0) {
                             LinearProgressIndicator(progress = { (st.done.toFloat() / total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                         } else {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
                         Text(
-                            "Downloading ${mb(st.done)}" + (total?.let { " of ${mb(it)}" } ?: ""),
+                            if (st.done == 0L) "Starting the download…" else "Downloading ${mb(st.done)}" + (total?.let { " of ${mb(it)}" } ?: ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
