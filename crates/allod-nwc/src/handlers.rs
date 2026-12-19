@@ -48,6 +48,11 @@ pub fn tx_json(tx: &Tx) -> Value {
     put("created_at", json!(tx.created_at));
     put("expires_at", json!(tx.expires_at));
     put("settled_at", json!(tx.settled_at));
+    // NWC-03: the block by which an accepted hold must be settled. Also in lookups, so a
+    // client that missed the notification or restarted can still act before it.
+    if tx.hold && tx.state == "ACCEPTED" {
+        put("settle_deadline", json!(tx.settle_deadline));
+    }
     if let Some(meta) = tx.metadata.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()) {
         put("metadata", meta);
     }
@@ -500,10 +505,6 @@ pub async fn make_hold_invoice(app: &App, wallet: &Wallet, params: &Value) -> Ha
         opt_str(params, "payment_hash")?.ok_or_else(|| bad("payment_hash is required"))?,
         "payment_hash",
     )?;
-    if params.get("min_cltv_expiry_delta").is_some_and(|v| !v.is_null()) {
-        // ldk-server cannot set it (SPEC O-4); refuse rather than ignore it.
-        return Err(bad("min_cltv_expiry_delta is not supported"));
-    }
     let description = opt_str(params, "description")?.unwrap_or_default().to_string();
     let description_hash =
         opt_str(params, "description_hash")?.map(|h| hex32(h, "description_hash")).transpose()?;
@@ -516,6 +517,7 @@ pub async fn make_hold_invoice(app: &App, wallet: &Wallet, params: &Value) -> Ha
                 description,
                 description_hash,
                 expiry_secs: expiry,
+                min_cltv_expiry_delta: opt_u64(params, "min_cltv_expiry_delta")?,
                 metadata: metadata(params)?,
                 ..Default::default()
             },

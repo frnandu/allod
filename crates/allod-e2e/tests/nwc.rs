@@ -189,7 +189,7 @@ async fn e2e_06_nwc_hold_invoice() -> Result<()> {
             })
             .await?;
         let deadline = n["settle_deadline"].as_i64().expect("settle_deadline");
-        assert!(deadline > height, "deadline {deadline} is in the future (tip {height})");
+        assert!(deadline >= height + 90, "deadline {deadline} is hours away (tip {height})");
         if settle {
             let r = c
                 .call("settle_hold_invoice", json!({"preimage": pre}), Duration::from_secs(30))

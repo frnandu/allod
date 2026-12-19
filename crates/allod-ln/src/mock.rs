@@ -86,6 +86,7 @@ pub struct MockBackend {
     pub last_max_fee: Mutex<Option<u64>>,
     /// Expiry the wallet asked for on the latest invoice.
     last_receive_expiry: Mutex<Option<u32>>,
+    last_hold_cltv_delta: Mutex<Option<u16>>,
     pub network: Network,
 }
 
@@ -115,6 +116,7 @@ impl MockBackend {
             outgoing_timestamp: Mutex::new(None),
             last_max_fee: Mutex::new(None),
             last_receive_expiry: Mutex::new(None),
+            last_hold_cltv_delta: Mutex::new(None),
             bolt12: std::sync::atomic::AtomicBool::new(true),
             hide_list_payments: std::sync::atomic::AtomicBool::new(false),
             payment_page_size: Mutex::new(None),
@@ -185,6 +187,11 @@ impl MockBackend {
     }
 
     /// Expiry the wallet asked for on the latest invoice.
+    /// CLTV delta asked for by the last hold invoice.
+    pub fn last_hold_cltv_delta(&self) -> Option<u16> {
+        *self.last_hold_cltv_delta.lock().unwrap()
+    }
+
     pub fn last_receive_expiry(&self) -> Option<u32> {
         *self.last_receive_expiry.lock().unwrap()
     }
@@ -632,7 +639,9 @@ impl LightningBackend for MockBackend {
         _d: InvoiceDescription,
         _e: u32,
         hash: &str,
+        min_final_cltv_expiry_delta: u16,
     ) -> BackendResult<CreatedInvoice> {
+        *self.last_hold_cltv_delta.lock().unwrap() = Some(min_final_cltv_expiry_delta);
         let invoice = Self::make_invoice(amount_msat, hash);
         let created = CreatedInvoice {
             invoice,

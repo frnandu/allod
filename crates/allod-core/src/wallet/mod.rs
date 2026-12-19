@@ -81,6 +81,14 @@ pub enum WalletEvent {
     BalanceChanged,
 }
 
+/// Smallest final CLTV delta of a hold invoice, in blocks (about a day). Less than this is
+/// left to hold the payment: LDK fails it back 39 blocks before it expires and
+/// `settle_safety_blocks` come off too, leaving about 100 blocks. LDK's default of 42 left
+/// three, so a hold could be canceled half an hour after it was paid.
+pub const MIN_HOLD_CLTV_DELTA: u16 = 144;
+/// Largest delta a caller may ask for. Payers limit the whole route (LDK: 1008 blocks).
+pub const MAX_HOLD_CLTV_DELTA: u16 = 720;
+
 /// Tunables.
 #[derive(Debug, Clone)]
 pub struct WalletConfig {
@@ -133,6 +141,9 @@ pub struct InvoiceRequest {
     pub description: String,
     pub description_hash: Option<String>,
     pub expiry_secs: Option<u32>,
+    /// Hold invoices only: the least final CLTV delta wanted, raised to
+    /// [`MIN_HOLD_CLTV_DELTA`].
+    pub min_cltv_expiry_delta: Option<u64>,
     pub metadata: Option<String>,
     /// Whether the invoice may go through an LSPS2 just-in-time channel (SPEC §7.4):
     /// automatically when the node's channels cannot take the amount (the default),
@@ -1591,6 +1602,15 @@ impl Wallet {
             .amount_msat
             .filter(|a| *a > 0)
             .ok_or_else(|| WalletError::BadRequest("hold invoices need an amount".into()))?;
+        let cltv_delta = u16::try_from(req.min_cltv_expiry_delta.unwrap_or(0))
+            .ok()
+            .filter(|d| *d <= MAX_HOLD_CLTV_DELTA)
+            .ok_or_else(|| {
+                WalletError::BadRequest(format!(
+                    "min_cltv_expiry_delta is limited to {MAX_HOLD_CLTV_DELTA} blocks"
+                ))
+            })?
+            .max(MIN_HOLD_CLTV_DELTA);
         let expiry = req.expiry_secs.unwrap_or(86_400).clamp(60, 31_536_000);
         let desc = match &req.description_hash {
             Some(h) => InvoiceDescription::Hash(h.clone()),
@@ -1610,7 +1630,10 @@ impl Wallet {
             return Err(WalletError::BadRequest("payment_hash is already in use".into()));
         }
         drop(c);
-        let created = self.node.bolt11_receive_for_hash(Some(amount), desc, expiry, &hash).await?;
+        let created = self
+            .node
+            .bolt11_receive_for_hash(Some(amount), desc, expiry, &hash, cltv_delta)
+            .await?;
         if !created.payment_hash.eq_ignore_ascii_case(&hash) {
             return Err(WalletError::Internal(
                 "backend returned a hold invoice with the wrong payment hash".into(),
@@ -3881,6 +3904,21 @@ impl Wallet {
         };
         for tx in late {
             if let Some(h) = &tx.payment_hash {
+                tracing::warn!(
+                    transaction = %tx.public_id, settle_deadline = tx.settle_deadline, height,
+                    "hold invoice reached its settle deadline; returning the payment"
+                );
+                {
+                    let _g = self.write_lock.lock().await;
+                    let mut c = self.conn().await?;
+                    sqlx::query(
+                        "UPDATE transactions SET failure_reason = 'settle deadline passed' \
+                         WHERE id = $1 AND state = 'ACCEPTED'",
+                    )
+                    .bind(tx.id)
+                    .execute(&mut *c)
+                    .await?;
+                }
                 let _ = self.cancel_hold(tx.app_id, h).await;
             }
         }
