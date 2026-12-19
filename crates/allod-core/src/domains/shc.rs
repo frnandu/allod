@@ -27,7 +27,10 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::rented::{FiatCap, Rented, Run, Sent, PAY_RETRY_SECS, REFRESH_SECS, RENEW_BEFORE_SECS};
+use super::rented::{
+    server_ipv4, server_ipv6, FiatCap, Rented, Run, Sent, PAY_RETRY_SECS, REFRESH_SECS,
+    RENEW_BEFORE_SECS,
+};
 use super::{mailbox, now, ssh, store, DomainError, DomainService, Gateway};
 
 pub const DEFAULT_URL: &str = "https://blesta.sovereignhybridcompute.com/user-api/v2";
@@ -336,12 +339,13 @@ fn pick_plan(catalog: &Value, term: &str) -> Option<Plan> {
     best
 }
 
-/// The server's IPv4 (or IPv6), without the prefix length.
-fn vm_ip(vm: &Value, v6: bool) -> Option<String> {
-    vm["ips"].as_array()?.iter().find_map(|a| {
-        let ip = a["ip"].as_str().or(a["cidr"].as_str())?.split('/').next()?.to_string();
-        (ip.contains(':') == v6).then_some(ip)
+/// The server's addresses, without the prefix length.
+fn vm_ips(vm: &Value) -> Vec<String> {
+    let list = vm["ips"].as_array().into_iter().flatten();
+    list.filter_map(|a| {
+        Some(a["ip"].as_str().or(a["cidr"].as_str())?.split('/').next()?.to_string())
     })
+    .collect()
 }
 
 fn vm_expires(vm: &Value) -> Option<i64> {
@@ -1092,8 +1096,10 @@ impl DomainService {
                     if matches!(vm["service_status"].as_str(), Some("canceled")) {
                         return Err("SHC canceled the server".into());
                     }
-                    let ipv4 = vm_ip(&vm, false);
-                    if vm["provisioning_state"] != "ready" || ipv4.is_none() {
+                    let ips = vm_ips(&vm);
+                    let ready = vm["provisioning_state"] == "ready";
+                    let ipv4 = if ready { server_ipv4(&ips, self.cfg.lnurl_http)? } else { None };
+                    if ipv4.is_none() {
                         let why = if p.manual_review && vm["service_status"] == "pending" {
                             "SHC reviews the order by hand first"
                         } else {
@@ -1103,9 +1109,8 @@ impl DomainService {
                         return Ok(());
                     }
                     tracing::info!(gateway = g.id, ipv4 = ?ipv4, "SHC: server running");
-                    let ipv6 = vm_ip(&vm, true);
-                    self.set_gateway(g.id, None, ipv4.as_deref(), ipv6.as_deref(), vm_expires(&vm))
-                        .await;
+                    let ipv6 = server_ipv6(&ips);
+                    self.set_gateway(g.id, None, ipv4.as_deref(), ipv6, vm_expires(&vm)).await;
                     if let Some(u) = vm["os_user"].as_str().filter(|u| !u.is_empty()) {
                         p.plan.username = u.to_string();
                     }
@@ -1125,11 +1130,17 @@ impl DomainService {
                     }
                     if now() - p.refreshed_at > REFRESH_SECS {
                         let vm = self.shc_vm(&account, p).await?;
+                        let ips = vm_ips(&vm);
+                        // Keeps the stored address: a renewal must not wait for this.
+                        let ipv4 = server_ipv4(&ips, self.cfg.lnurl_http).unwrap_or_else(|e| {
+                            tracing::warn!(gateway = g.id, error = %e, "address not updated");
+                            None
+                        });
                         self.set_gateway(
                             g.id,
                             None,
-                            vm_ip(&vm, false).as_deref(),
-                            vm_ip(&vm, true).as_deref(),
+                            ipv4.as_deref(),
+                            server_ipv6(&ips),
                             vm_expires(&vm),
                         )
                         .await;
@@ -1410,8 +1421,7 @@ mod tests {
         let vm = json!({"ips": [{"ip": "23.182.128.79", "cidr": "23.182.128.79/24", "type": "v4"},
                                  {"ip": "2602:fa::5", "type": "v6"}],
                         "date_renews": "2027-02-01T07:57:55+00:00"});
-        assert_eq!(vm_ip(&vm, false).as_deref(), Some("23.182.128.79"));
-        assert_eq!(vm_ip(&vm, true).as_deref(), Some("2602:fa::5"));
+        assert_eq!(vm_ips(&vm), ["23.182.128.79", "2602:fa::5"]);
         assert_eq!(vm_expires(&vm), Some(1_801_468_675));
         assert_eq!(invoice_of(&json!({"invoice": {"invoice_id": 15}})), Some(15));
         assert_eq!(invoice_of(&json!({"invoice_id": 16})), Some(16));

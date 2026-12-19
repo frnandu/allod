@@ -1382,6 +1382,8 @@ struct LnvpsMock {
     vms: usize,
     invoices: usize,
     payment_checks: usize,
+    /// The server's IPv4 (empty: the loopback).
+    ipv4: String,
 }
 
 async fn lnvps_mock() -> (Arc<Mutex<LnvpsMock>>, String) {
@@ -1494,9 +1496,11 @@ async fn lnvps_mock() -> (Arc<Mutex<LnvpsMock>>, String) {
             "/api/v1/vm/42",
             get(|State(m): State<S>, h: HeaderMap| async move {
                 assert!(auth(&m, &h));
+                let ip = Some(m.lock().unwrap().ipv4.clone()).filter(|ip| !ip.is_empty());
+                let ip = ip.unwrap_or_else(|| "127.0.0.1".into());
                 Json(json!({"data": {"id": 42, "status": {"state": "running"},
                     "expires": "2030-01-01T00:00:00Z", "image": {"default_username": "ubuntu"},
-                    "ip_assignments": [{"ip": "127.0.0.1/8"}, {"ip": "::1/128"}]}}))
+                    "ip_assignments": [{"ip": format!("{ip}/24")}, {"ip": "::1/128"}]}}))
             }),
         )
         .with_state(m.clone());
@@ -1580,6 +1584,56 @@ async fn an_lnvps_gateway_is_bought_paid_once_and_set_up() {
     t.svc.rented_upkeep().await;
     assert_eq!(m.lock().unwrap().invoices, 1);
     assert_eq!(before - t.wallet.balance(None).await.unwrap(), spent);
+}
+
+/// A provider that names a private address gets no SSH session (the setup script carries
+/// the tunnel's key); the purchase goes on once it names a public one.
+#[tokio::test]
+async fn a_gateway_waits_until_the_provider_names_a_public_ipv4() {
+    let (m, url) = lnvps_mock().await;
+    m.lock().unwrap().ipv4 = "10.0.0.5".into();
+    let t = harness(
+        DomainConfig { lnvps_url: Some(url), ..Default::default() },
+        async |_: &Db, _: &SecretStore, _: &Arc<AppService>| {},
+    )
+    .await;
+    t.wallet.reconcile().await.unwrap();
+    let fiat = Arc::new(crate::FiatService::new());
+    fiat.preload(crate::RateSource::Yadio, [("EUR".to_string(), 90_000.0)].into()).await;
+    t.svc.set_fiat(fiat);
+    let cap = Some(lnvps::FiatCap { currency: "EUR".into(), amount: 10.0 });
+    let g = t.svc.lnvps_buy(None, 0, true, None, cap).await.unwrap();
+    let load = async || {
+        let row = store::gateway(&t.svc.pool, g).await.unwrap().unwrap();
+        let p: Value = serde_json::from_str(row.provider_data.as_deref().unwrap()).unwrap();
+        (row, p)
+    };
+    for _ in 0..8 {
+        t.svc.rented_upkeep().await;
+        if load().await.0.error.is_some() {
+            break;
+        }
+    }
+    let (row, mut p) = load().await;
+    assert_eq!(p["step"], "provision", "{row:?}");
+    assert_eq!(row.ipv4, None);
+    assert!(row.error.as_deref().unwrap().contains("no public IPv4"), "{row:?}");
+
+    // One pass only: the next would log in to that address.
+    m.lock().unwrap().ipv4 = "64.23.159.177".into();
+    p["next_try_at"] = json!(0);
+    sqlx::query("UPDATE gateways SET provider_data = $1 WHERE id = $2")
+        .bind(p.to_string())
+        .bind(g)
+        .execute(&t.svc.pool)
+        .await
+        .unwrap();
+    t.svc.rented_upkeep().await;
+    let (row, p) = load().await;
+    assert_eq!(p["step"], "setup", "{row:?}");
+    assert_eq!(row.ipv4.as_deref(), Some("64.23.159.177"));
+    assert_eq!(row.error, None);
+    assert_eq!(m.lock().unwrap().invoices, 1);
 }
 
 #[tokio::test]

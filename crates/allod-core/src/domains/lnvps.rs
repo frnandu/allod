@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::rented::{Rented, Run, Sent, PAY_RETRY_SECS, REFRESH_SECS, RENEW_BEFORE_SECS};
+use super::rented::{
+    server_ipv4, server_ipv6, Rented, Run, Sent, PAY_RETRY_SECS, REFRESH_SECS, RENEW_BEFORE_SECS,
+};
 use super::{mailbox, now, ssh, store, DomainError, DomainService, Gateway};
 use crate::wallet::WalletError;
 
@@ -654,15 +656,16 @@ impl DomainService {
                 }
                 "provision" => {
                     let vm = self.lnvps_vm(&keys, g).await?;
-                    let ipv4 = vm_ip(&vm, false);
-                    if vm["status"]["state"] != "running" || ipv4.is_none() {
+                    let ips = vm_ips(&vm);
+                    let running = vm["status"]["state"] == "running";
+                    let ipv4 = if running { server_ipv4(&ips, self.cfg.lnurl_http)? } else { None };
+                    if ipv4.is_none() {
                         tracing::info!(gateway = g.id, state = %vm["status"]["state"], "LNVPS: waiting for the server to start");
                         return Ok(());
                     }
                     tracing::info!(gateway = g.id, ipv4 = ?ipv4, "LNVPS: server running");
-                    let ipv6 = vm_ip(&vm, true);
-                    self.set_gateway(g.id, None, ipv4.as_deref(), ipv6.as_deref(), vm_expires(&vm))
-                        .await;
+                    let ipv6 = server_ipv6(&ips);
+                    self.set_gateway(g.id, None, ipv4.as_deref(), ipv6, vm_expires(&vm)).await;
                     if let Some(u) = vm["image"]["default_username"].as_str() {
                         p.plan.username = u.to_string();
                     }
@@ -683,11 +686,17 @@ impl DomainService {
                     }
                     if now() - p.refreshed_at > REFRESH_SECS {
                         let vm = self.lnvps_vm(&keys, g).await?;
+                        let ips = vm_ips(&vm);
+                        // Keeps the stored address: a renewal must not wait for this.
+                        let ipv4 = server_ipv4(&ips, self.cfg.lnurl_http).unwrap_or_else(|e| {
+                            tracing::warn!(gateway = g.id, error = %e, "address not updated");
+                            None
+                        });
                         self.set_gateway(
                             g.id,
                             None,
-                            vm_ip(&vm, false).as_deref(),
-                            vm_ip(&vm, true).as_deref(),
+                            ipv4.as_deref(),
+                            server_ipv6(&ips),
                             vm_expires(&vm),
                         )
                         .await;
@@ -872,12 +881,10 @@ impl DomainService {
     }
 }
 
-/// The server's IPv4 (or IPv6), without the prefix length.
-fn vm_ip(vm: &Value, v6: bool) -> Option<String> {
-    vm["ip_assignments"].as_array()?.iter().find_map(|a| {
-        let ip = a["ip"].as_str()?.split('/').next()?.to_string();
-        (ip.contains(':') == v6).then_some(ip)
-    })
+/// The server's addresses, without the prefix length.
+fn vm_ips(vm: &Value) -> Vec<String> {
+    let list = vm["ip_assignments"].as_array().into_iter().flatten();
+    list.filter_map(|a| Some(a["ip"].as_str()?.split('/').next()?.to_string())).collect()
 }
 
 /// The paid-until time of a server.
@@ -907,7 +914,6 @@ mod tests {
         let debian = json!([{"id": 6, "distribution": "debian", "version": "13", "default_username": "debian"}]);
         assert_eq!(pick_image(&debian).unwrap().0, 6);
         let vm = json!({"ip_assignments": [{"ip": "2a13:2c0::1/64"}, {"ip": "185.18.0.9/24"}]});
-        assert_eq!(vm_ip(&vm, false).as_deref(), Some("185.18.0.9"));
-        assert_eq!(vm_ip(&vm, true).as_deref(), Some("2a13:2c0::1"));
+        assert_eq!(vm_ips(&vm), ["2a13:2c0::1", "185.18.0.9"]);
     }
 }
