@@ -1,10 +1,15 @@
 package net.allod.wallet.ui
 
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CancellationException
 import net.allod.wallet.LocalContext
 import net.allod.wallet.Context
 import androidx.compose.ui.text.font.FontWeight
@@ -52,22 +58,34 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.allod.wallet.AppLock
 import net.allod.wallet.Fiat
+import net.allod.wallet.PaymentFailure
 import net.allod.wallet.Units
 import net.allod.wallet.PaymentLookup
 import net.allod.wallet.PaymentOutcomeUnknown
+import net.allod.wallet.BalanceView
 import net.allod.wallet.Wallets
+import net.allod.wallet.PAYMENT_SENT
+import net.allod.wallet.canFind
 import net.allod.wallet.findPayment
+import net.allod.wallet.matches
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import net.allod.wallet.paymentFailure
+import org.json.JSONObject
 import net.allod.wallet.pay.normalizeNetwork
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.TextButton
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import net.allod.wallet.formatSats
 import net.allod.wallet.pay.Bip353Exception
 import net.allod.wallet.pay.HumanName
+import net.allod.wallet.pay.Lnurl
 import net.allod.wallet.pay.PayTarget
 import net.allod.wallet.payMethod
 import net.allod.wallet.payTarget
@@ -87,7 +105,7 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
     // A code that just failed is not tried again while it stays in view.
     var lastFailed by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
-    fun resolve(text: String) {
+    fun resolve(text: String, tapped: Boolean = false) {
         val s = text.trim()
         if (s.isEmpty() || busy != null) return
         // A connection request from an app (NWC-08 QR code or link), not a payment.
@@ -100,7 +118,7 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
         scope.launch {
             try {
                 val target = Wallets.resolver().resolve(s)
-                nav.replace(Route.Confirm(target, presetSats))
+                nav.replace(Route.Confirm(target, presetSats, tapped))
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
                 lastFailed = s to System.currentTimeMillis()
@@ -109,15 +127,28 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
         }
     }
 
-    fun scanned(text: String) {
+    fun scanned(text: String, tapped: Boolean = false) {
         // This screen fades out with the camera still on: a code read by then is too late.
         if (nav.current !is Route.Send) return
         val failed = lastFailed
         if (failed != null && failed.first == text.trim() && System.currentTimeMillis() - failed.second < 4000) return
-        resolve(text)
+        resolve(text, tapped)
     }
 
-    val picker = rememberQrPicker({ error = it }, ::resolve)
+    val picker = rememberQrPicker({ error = it }) { resolve(it) }
+    val locked by AppLock.locked.collectAsState()
+    val nfc = rememberTapToPay(
+        active = !locked,
+        onError = { if (busy == null) error = it },
+        onResult = {
+            // A card that pays (LUD-03, as Bolt Cards), held against a phone that wants to pay.
+            if (it.startsWith("lnurlw", ignoreCase = true)) error = "This card pays others: there is nothing to pay on it"
+            else if (nav.current is Route.Send) {
+                TapLight.flash()
+                scanned(it, tapped = true)
+            }
+        },
+    )
 
     ScanSurface(
         title = "Send",
@@ -130,7 +161,8 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
         error = error,
         onDismissError = { error = null },
         onBack = nav::back,
-        onResult = ::scanned,
+        onResult = { scanned(it) },
+        status = { NfcStatus(nfc) { openNfcSettings(ctx) } },
     ) {
         ScanAction("Import", AppIcons.Image, picker)
         ScanAction("Type", AppIcons.Keyboard) { typing = true }
@@ -185,12 +217,39 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
     }
 }
 
+/** Whether one can pay by tap, over the camera: how to when NFC is on, a way to turn it on when off. */
+@Composable
+internal fun NfcStatus(nfc: Nfc, onTurnOn: () -> Unit) {
+    // Phones without NFC have nothing to turn on.
+    if (nfc == Nfc.NONE) return
+    val on = nfc == Nfc.ON
+    Row(
+        Modifier.clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .then(if (on) Modifier else Modifier.clickable(role = Role.Button, onClick = onTurnOn))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(AppIcons.Nfc, null, Modifier.size(20.dp), tint = if (on) Teal else Color.White.copy(alpha = 0.6f))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            if (on) "NFC is on: tap phones to pay" else "NFC is off: no pay by tap",
+            color = Color.White,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (!on) {
+            Spacer(Modifier.width(10.dp))
+            Text("Turn on", color = Teal, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
 /**
  * The confirm screen for something already known (a payment link, Donate): shown at once with
  * placeholders while the address, offer or LNURL is looked up, then the real [ConfirmScreen].
  */
 @Composable
-fun PayToScreen(nav: Nav, input: String, presetSats: Long? = null) {
+fun PayToScreen(nav: Nav, input: String, presetSats: Long? = null, tapped: Boolean = false) {
     var target by remember { mutableStateOf<PayTarget?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
@@ -203,7 +262,7 @@ fun PayToScreen(nav: Nav, input: String, presetSats: Long? = null) {
         }
     }
     target?.let {
-        ConfirmScreen(nav, it, presetSats)
+        ConfirmScreen(nav, it, presetSats, tapped)
         return
     }
 
@@ -215,10 +274,11 @@ fun PayToScreen(nav: Nav, input: String, presetSats: Long? = null) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                if (presetSats != null) AmountDisplay(presetSats) else Placeholder(Modifier.width(200.dp).height(52.dp))
+                if (presetSats != null) AmountDisplay(presetSats, fiat = BalanceView.fiat(presetSats)) else Placeholder(Modifier.width(200.dp).height(52.dp))
             }
             Section {
-                DetailRow("To", if (shown.length > 40) shown.take(20) + "…" + shown.takeLast(12) else shown)
+                // An invoice or offer names nobody, or only once it is read.
+                if (name != null) DetailRow("To", shown) else if (Lnurl.urlOf(shown) != null) PlaceholderRow("To")
                 PlaceholderRow("Type")
                 PlaceholderRow("Description")
             }
@@ -270,18 +330,24 @@ private fun Placeholder(modifier: Modifier) {
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha), RoundedCornerShape(8.dp)))
 }
 
-private fun kindLabel(t: PayTarget) = when (t) {
-    is PayTarget.Invoice -> "Lightning invoice"
+internal fun kindLabel(t: PayTarget) = when (t) {
+    is PayTarget.Invoice, is PayTarget.LnurlTarget -> "Lightning invoice"
     is PayTarget.Offer -> "BOLT12 offer"
-    is PayTarget.LnurlTarget -> "BOLT11 invoice"
 }
+
+/**
+ * The row that says who is paid: its label and the name. Null when nobody is named, as in a bare
+ * invoice. An offer's issuer is whatever its maker wrote, so the label says where it is from.
+ */
+internal fun payeeRow(t: PayTarget): Pair<String, String>? =
+    t.recipient?.let { "To" to it } ?: (t as? PayTarget.Offer)?.offer?.issuer?.let { "To (as stated in the offer)" to it }
 
 /**
  * Step 2: what is paid, to whom, how much; pays on confirmation. A Lightning address with a
  * BIP-353 record (`resolved`) may answer LNURL too: once it does, the Type row lets one switch.
  */
 @Composable
-fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
+fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tapped: Boolean = false) {
     val scope = rememberCoroutineScope()
     val wallets by Wallets.list.collectAsState()
     val activeId by Wallets.activeId.collectAsState()
@@ -305,6 +371,14 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
     var amount by remember { mutableStateOf(initial) }
     var note by remember { mutableStateOf("") }
     var paying by remember { mutableStateOf(false) }
+    // The amount as it was entered, when that was in fiat.
+    var typedFiat by remember { mutableStateOf<String?>(null) }
+    // The amount (and how it is written in fiat, if it is) shown on its way to the phone that was
+    // tapped, while the wallet pays.
+    var sending by remember { mutableStateOf<Pair<Long, String?>?>(null) }
+    // Why that came to nothing: told once what is left of the amount has melted.
+    var failed by remember { mutableStateOf<PaymentFailure?>(null) }
+    var melted by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // Set when the wallet did not answer in time: Pay stays locked while we look the payment up.
     var unknown by remember { mutableStateOf<PaymentLookup?>(null) }
@@ -313,36 +387,54 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
     val method = payMethod(wallet, target)
     val ctx = LocalContext.current
     val rates by Fiat.rates.collectAsState()
+    val asCode by Fiat.asCode.collectAsState()
     val fiatOffer = (target as? PayTarget.Offer)?.offer?.takeIf { it.currency != null }
     if (fiatOffer != null) LaunchedEffect(Unit) { Fiat.ensureRate(ctx, fiatOffer.currency!!) }
     val fiatEstimate = remember(rates, fiatOffer) {
         fiatOffer?.let { o -> Fiat.minorToSats(o.currencyAmount ?: 0, o.currency!!) }
     }
 
+    // How the amount is written in fiat: an offer's own price, the currency chosen on Home for an
+    // amount the payee fixed, or as entered here. Null: in sats.
+    val fiat = when {
+        fiatOffer != null -> Fiat.formatMinor(fiatOffer.currencyAmount ?: 0, fiatOffer.currency!!)
+        fixed != null -> remember(fixed, rates, asCode) { BalanceView.fiat(fixed) }
+        else -> typedFiat
+    }
+    // A tap or a link opens this without Home, which else keeps the rate current.
+    LaunchedEffect(Unit) { Fiat.refresh(ctx) }
+
     LaunchedEffect(unknown) {
         val lookup = unknown ?: return@LaunchedEffect
-        unknownNote = "Checking the wallet's transactions…"
-        // Look for it for about five minutes.
+        val canFind = lookup.canFind(wallet)
+        if (!canFind && !wallet.notifies(PAYMENT_SENT)) {
+            unknownNote = "This connection cannot look up payments, so the app cannot check. Look in the wallet before paying again."
+            return@LaunchedEffect
+        }
+        unknownNote = "Checking with the wallet…"
+        // The wallet tells when it was sent. It does not tell of failures: those are looked up.
+        val sent = MutableStateFlow<JSONObject?>(null)
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            sent.value = Wallets.notices.first { it.walletId == wallet.id && it.type == PAYMENT_SENT && lookup.matches(it.payment) }.payment
+        }
+        // For about five minutes.
         repeat(60) {
-            val tx = runCatching { findPayment(wallet, lookup) }.getOrNull()
-            when (tx?.optString("state")) {
+            val told = sent.value
+            val tx = told ?: if (canFind) runCatching { findPayment(wallet, lookup) }.getOrNull() else null
+            when (if (told != null) "settled" else tx?.optString("state")) {
                 "settled" -> {
                     Wallets.paymentEvents.tryEmit(wallet.id)
-                    nav.replace(Route.Paid(tx.optLong("amount"), tx.optLong("fees_paid").takeIf { tx.has("fees_paid") }, target.recipient))
+                    nav.replace(Route.Paid(tx!!.optLong("amount"), tx.optLong("fees_paid").takeIf { tx.has("fees_paid") }, target.recipient, tapped, fiat))
                     return@LaunchedEffect
                 }
                 "failed" -> {
                     unknown = null
-                    error = "The payment failed" + (tx.optString("failure_reason").ifEmpty { null }?.let { ": $it" } ?: "") + ". You can try again."
+                    error = paymentFailure(tx!!.optString("failure_reason")).toString()
                     return@LaunchedEffect
                 }
                 "pending" -> unknownNote = "The payment is still in progress…"
-                else -> if (!wallet.can("list_transactions")) {
-                    unknownNote = "This connection cannot list transactions, so the app cannot check. Look in the wallet before paying again."
-                    return@LaunchedEffect
-                }
             }
-            delay(5_000)
+            withTimeoutOrNull(5_000) { sent.first { it != null } }
         }
         unknownNote = "Still no result. Check Transactions before paying again."
     }
@@ -380,13 +472,35 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
     }
     val balance = balances[wallet.id]
 
+    // As PaidScreen starts, which takes over from this without a transition (AppNav).
+    sending?.let { (sats, written) ->
+        val why = failed
+        val again = {
+            sending = null
+            failed = null
+        }
+        BackHandler(enabled = why != null, onBack = again)
+        if (why != null && melted) {
+            FailedPane(why, sats, written, target.recipient, onAgain = again, onClose = nav::home, onTransactions = { nav.reset(); nav.go(Route.Transactions) })
+            return
+        }
+        AmountInTheMiddle(
+            bottom = {
+                Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
+                    if (why == null) Text("Sending…", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+        ) { TravelingAmount(sats, written, if (why == null) Travel.SENDING else Travel.MELTS) { melted = true } }
+        return
+    }
+
     AppScreen("Confirm payment", onBack = nav::back) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (fixed != null) {
-                Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) { AmountDisplay(fixed) }
+                Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) { AmountDisplay(fixed, fiat = fiat) }
             } else if (fiatOffer != null) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(Fiat.formatMinor(fiatOffer.currencyAmount ?: 0, fiatOffer.currency!!), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
@@ -397,10 +511,10 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
                     )
                 }
             } else if (needsAmount) {
-                AmountInput(amount, { amount = it }, supporting = lnurlRange)
+                AmountInput(amount, { amount = it }, supporting = lnurlRange, onFiat = { typedFiat = it })
             }
             Section {
-                DetailRow("To", target.recipient ?: kindLabel(target))
+                payeeRow(target)?.let { (label, who) -> DetailRow(label, who) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         DetailRow("Type", kindLabel(target) + if (target is PayTarget.Offer && method.getOrNull() == "pay_invoice") " (paid with its invoice)" else "")
@@ -426,7 +540,8 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
                     }
                 }
                 if (!description.isNullOrBlank()) DetailRow("Description", description)
-                (target as? PayTarget.Offer)?.offer?.issuer?.let { DetailRow("Issuer", it) }
+                // Above already, unless the payee is known by another name.
+                if (target.recipient != null) (target as? PayTarget.Offer)?.offer?.issuer?.let { DetailRow("Issuer", it) }
                 val canChange = wallets.size > 1 && !paying && unknown == null
                 Row(
                     Modifier.fillMaxWidth()
@@ -490,7 +605,7 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Result unknown", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "The wallet did not answer in time. The payment may still go through, so paying again could pay twice.",
+                            "The wallet has not confirmed the payment. It may still go through, so paying again could pay twice.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -507,24 +622,34 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
                 onClick = {
                     paying = true
                     error = null
+                    // As confirmed: a new rate does not change what is shown from here on.
+                    val written = fiat
                     scope.launch {
                         // Settings → Security: fingerprint or screen lock first (above the limit, if one is set).
                         if (AppLock.paymentNeedsUnlock(sats)) {
-                            val what = (sats?.let { "Pay ${formatSats(it)}" } ?: "Pay") + (target.recipient?.let { " to $it" } ?: "")
+                            val what = ((written ?: sats?.let { formatSats(it) })?.let { "Pay $it" } ?: "Pay") + (target.recipient?.let { " to $it" } ?: "")
                             if (!AppLock.authenticate(ctx, "Confirm payment", what)) {
                                 paying = false
                                 return@launch
                             }
                         }
+                        failed = null
+                        melted = false
+                        if (tapped && animationsEnabled(ctx)) sending = sats?.let { it to written }
                         try {
                             val paid = payTarget(wallet, target, amount?.times(1000), note.take(noteLimit).ifBlank { null })
                             Wallets.paymentEvents.tryEmit(wallet.id)
-                            nav.replace(Route.Paid(paid.amountMsat, paid.feesMsat, target.recipient))
+                            nav.replace(Route.Paid(paid.amountMsat, paid.feesMsat, target.recipient, tapped, written))
                         } catch (e: PaymentOutcomeUnknown) {
                             unknown = e.lookup
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            error = e.message ?: "Payment failed"
+                            val why = paymentFailure(e)
+                            if (sending != null) failed = why else error = why.toString()
                         }
+                        // Paid: this screen is gone, its last picture stays until the next one is there.
+                        if (nav.current !is Route.Paid && failed == null) sending = null
                         paying = false
                     }
                 },
@@ -537,7 +662,7 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null) {
                     Text("Paying…")
                 } else {
                     val label = when {
-                        fiatOffer != null -> "Pay ${Fiat.formatMinor(fiatOffer.currencyAmount ?: 0, fiatOffer.currency!!)}"
+                        fiat != null -> "Pay $fiat"
                         sats != null -> "Pay ${formatSats(sats)}"
                         else -> "Pay"
                     }
@@ -599,20 +724,28 @@ private fun WalletPicker(target: PayTarget, selectedId: String, onPick: (String)
     }
 }
 
-/** Step 3: done. */
+/** Step 3: done. After a tap, the amount is first shown leaving for the other phone. */
 @Composable
-fun PaidScreen(nav: Nav, amountMsat: Long, feesMsat: Long?, recipient: String?) {
+fun PaidScreen(nav: Nav, amountMsat: Long, feesMsat: Long?, recipient: String?, tapped: Boolean = false, fiat: String? = null) {
     val ctx = LocalContext.current
+    var leaving by rememberSaveable { mutableStateOf(tapped && animationsEnabled(ctx)) }
+    if (leaving) {
+        // Nothing above the amount: it goes over the screen's top edge.
+        AmountInTheMiddle(
+            bottom = { GradientButton(onClick = nav::home, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Done") } },
+        ) { TravelingAmount(amountMsat / 1000, fiat, Travel.LEAVES) { leaving = false } }
+        return
+    }
     val donation = net.allod.wallet.Donate.isDonation(recipient)
     if (donation) LaunchedEffect(Unit) { net.allod.wallet.Donate.donated(ctx) }
     AppScreen("", onBack = null) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Column(Modifier.weight(1f).fillMaxWidth().then(if (tapped) Modifier.fadesIn() else Modifier), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 SuccessMark()
                 Spacer(Modifier.height(24.dp))
                 Text("Paid", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
-                AmountDisplay(amountMsat / 1000, big = false)
+                AmountDisplay(amountMsat / 1000, big = false, second = !tapped, fiat = fiat)
                 recipient?.let {
                     Spacer(Modifier.height(8.dp))
                     Text("to $it", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
@@ -628,6 +761,63 @@ fun PaidScreen(nav: Nav, amountMsat: Long, feesMsat: Long?, recipient: String?) 
             }
             GradientButton(onClick = nav::home, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Done") }
         }
+    }
+}
+
+/** Fades its content in when first shown. */
+@Composable
+internal fun Modifier.fadesIn(): Modifier {
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { alpha.animateTo(1f, tween(450)) }
+    return graphicsLayer { this.alpha = alpha.value }
+}
+
+/** After a tap: why the payment came to nothing. Whether to try again is the owner's to decide. */
+@Composable
+internal fun FailedPane(
+    why: PaymentFailure,
+    sats: Long,
+    fiat: String?,
+    recipient: String?,
+    onAgain: () -> Unit,
+    onClose: () -> Unit,
+    onTransactions: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(24.dp).fadesIn(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            FailureMark()
+            Spacer(Modifier.height(24.dp))
+            Text(why.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            val amount = fiat ?: formatSats(sats)
+            Text(if (recipient == null) amount else "$amount to $recipient", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(20.dp))
+            Text(why.what + if (why.certain) " Nothing was paid." else "", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+            why.said?.let {
+                Spacer(Modifier.height(12.dp))
+                Text("The wallet said: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+        }
+        if (why.certain) {
+            GradientButton(onClick = onAgain, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Try again") }
+            Spacer(Modifier.height(12.dp))
+            GradientOutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Close") }
+        } else {
+            GradientButton(onClick = onTransactions, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Open transactions") }
+            Spacer(Modifier.height(12.dp))
+            GradientOutlinedButton(onClick = onAgain, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Back to the payment") }
+        }
+    }
+}
+
+@Composable
+private fun FailureMark() {
+    Surface(shape = CircleShape, color = Tint.dangerBg, modifier = Modifier.size(112.dp)) {
+        Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, null, Modifier.size(64.dp), tint = Danger) }
     }
 }
 

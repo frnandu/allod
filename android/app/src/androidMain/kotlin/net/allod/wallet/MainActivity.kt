@@ -2,6 +2,7 @@ package net.allod.wallet
 
 import android.content.Intent
 import android.graphics.Color
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import androidx.fragment.app.FragmentActivity
@@ -73,6 +74,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // Two phones that both show a code to be paid: neither should turn into the payer.
+        if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED && TapTag.justShown()) return
         pending.value = intent
     }
 
@@ -83,6 +86,6 @@ class MainActivity : FragmentActivity() {
             return
         }
         val data = intent.dataString ?: return
-        handleIncomingLink(nav, data)
+        handleIncomingLink(nav, data, tapped = intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED)
     }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shown by Android's settings and when it asks which app to use for a tap. -->
+    <string name="tap_service">Receive by tap</string>
+</resources>

@@ -25,6 +25,7 @@ fun AppRoot(nav: Nav) {
     val locked by AppLock.locked.collectAsState()
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.safeDrawingPadding()) { AppNav(nav) }
+        TapLight.Overlay()
         // Covers the app (and keeps its state) until the user unlocks.
         if (locked) LockScreen()
         // Once after an update: what's new, and a zap to the app.
@@ -37,9 +38,9 @@ fun AppRoot(nav: Nav) {
 
 /**
  * A link the app was opened with: a wallet connection, an app asking for a connection
- * (NWC-08), or something to pay (lightning:, bitcoin:, lnurlp:).
+ * (NWC-08), or something to pay (lightning:, bitcoin:, lnurlp:). `tapped`: read over NFC.
  */
-fun handleIncomingLink(nav: Nav, data: String) {
+fun handleIncomingLink(nav: Nav, data: String, tapped: Boolean = false) {
     val scheme = data.substringBefore(':').lowercase()
     when {
         scheme.startsWith("nostr+walletconnect") || scheme == "nostrwalletconnect" -> nav.go(Route.AddWallet(data))
@@ -51,8 +52,9 @@ fun handleIncomingLink(nav: Nav, data: String) {
         }
         // lightning:, bitcoin:, lnurlp: — pay it.
         else -> {
+            if (tapped) TapLight.flash()
             nav.reset()
-            nav.go(Route.PayTo(data))
+            nav.go(Route.PayTo(data, tapped = tapped))
         }
     }
 }

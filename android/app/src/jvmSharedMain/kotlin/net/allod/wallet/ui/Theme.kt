@@ -274,6 +274,9 @@ object AppIcons {
     val Money by lazy {
         icon("money", "M11.8,10.9c-2.27,-0.59 -3,-1.2 -3,-2.15 0,-1.09 1.01,-1.85 2.7,-1.85 1.78,0 2.44,0.85 2.5,2.1h2.21c-0.07,-1.72 -1.12,-3.3 -3.21,-3.81V3h-3v2.16c-1.94,0.42 -3.5,1.68 -3.5,3.61 0,2.31 1.91,3.46 4.7,4.13 2.5,0.6 3,1.48 3,2.41 0,0.69 -0.49,1.79 -2.7,1.79 -2.06,0 -2.87,-0.92 -2.98,-2.1h-2.2c0.12,2.19 1.76,3.42 3.68,3.83V21h3v-2.15c1.95,-0.37 3.5,-1.5 3.5,-3.55 0,-2.84 -2.43,-3.81 -4.7,-4.4z")
     }
+    val Nfc by lazy {
+        icon("nfc", "M20,2L4,2c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2L22,4c0,-1.1 -0.9,-2 -2,-2zM20,20L4,20L4,4h16v16zM18,6h-5c-1.1,0 -2,0.9 -2,2v2.28c-0.6,0.35 -1,0.98 -1,1.72 0,1.1 0.9,2 2,2s2,-0.9 2,-2c0,-0.74 -0.4,-1.38 -1,-1.72L13,8h3v8L8,16L8,8h2L10,6L6,6v12h12L18,6z")
+    }
     val Bolt by lazy {
         icon("bolt", "M11,21h-1l1,-7H7.5c-0.88,0 -0.33,-0.75 -0.31,-0.78C8.48,10.94 10.42,7.54 13.01,3h1l-1,7h3.51c0.4,0 0.62,0.19 0.4,0.66C12.97,17.55 11,21 11,21z")
     }
@@ -442,9 +445,12 @@ private fun qrMatrix(text: String): com.google.zxing.common.BitMatrix {
     return com.google.zxing.qrcode.QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 0))
 }
 
-/** A big centered amount: "21,000 sats" or "₿21,000" (BIP-177) and, under it, its fiat value. */
+/**
+ * A big centered amount: "21,000 sats" or "₿21,000" (BIP-177) and, under it (`second`),
+ * its fiat value. With `fiat`, that is the big one, as written there, and sats are under it.
+ */
 @Composable
-fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Boolean = false) {
+fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Boolean = false, second: Boolean = true, fiat: String? = null) {
     val currency by Fiat.currency.collectAsState()
     val rates by Fiat.rates.collectAsState()
     val bip177 by Units.bip177.collectAsState()
@@ -456,6 +462,14 @@ fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Bo
         else -> MaterialTheme.typography.headlineMedium
     }
     val weight = if (hero) FontWeight.ExtraBold else FontWeight.Bold
+    val secondStyle = if (hero) heroSecondStyle() else MaterialTheme.typography.titleMedium
+    if (fiat != null) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(prefix + fiat, style = numberStyle, fontWeight = weight, maxLines = 1)
+            if (second) Text(net.allod.wallet.formatSats(sats), style = secondStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Row(verticalAlignment = Alignment.Bottom) {
             if (bip177) {
@@ -470,8 +484,8 @@ fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Bo
                 )
             }
         }
-        val fiat = remember(sats, currency, rates, asCode) { Fiat.formatSats(sats) }
-        if (fiat != null) Text(fiat, style = if (hero) heroSecondStyle() else MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val value = remember(sats, currency, rates, asCode) { Fiat.formatSats(sats) }
+        if (second && value != null) Text(value, style = secondStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
