@@ -111,12 +111,18 @@ confirmed it.
   ignored, since the phones often still touch.
 
 On contact both phones light up at the top edge. Then they show the money going over
-(`ui/TravelingAmount.kt`): while the payer's wallet pays, grains rise from the amount; once
-paid, it wears away from the top and streams over the screen's top edge, and on the payee's
-phone the stream comes in over the top edge and builds the amount up. Until then the payee sees
-the amount unfilled, with a few grains that slowly begin to fill it (never half of it), or a
-bolt when the code has no amount. After 90 seconds (or Back) the code shows again, and a later
-payment still arrives the same way.
+(`ui/TravelingAmount.kt`): while the payer's wallet pays, grains rise from the amount and
+slowly begin to empty it from the top (never half of it); once paid, the rest streams over the
+screen's top edge, and on the payee's phone the stream comes in over the top edge and builds
+the amount up. Until then the payee sees the amount unfilled, with a few grains that slowly
+begin to fill it (never half of it), or a bolt when the code has no amount. Back shows the code
+again, and a later payment still arrives the same way.
+
+When it comes to nothing, no new grains follow; once the last ones have arrived, what is left
+in the digits melts into a puddle, and the phone says why: the payer's in plain words and the
+wallet's own (`paymentFailure` in `Payer.kt`), the payee's after 90 seconds only that nothing
+arrived, since no one tells it more. A payment the wallet is still working on has not failed:
+it is looked up until its outcome is known.
 
 The amount leaves, and arrives, only once that phone's own wallet confirmed the payment, so
 neither shows money that did not move; the payee's wallet tells its phone with a NWC

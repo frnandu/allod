@@ -1,5 +1,6 @@
 package net.allod.wallet.ui
 
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.text.font.FontWeight
 import net.allod.wallet.AppLock
 import androidx.compose.animation.AnimatedVisibility
@@ -273,7 +274,7 @@ fun ReceiveScreen(nav: Nav) {
     // reading it.
     var awaiting by remember { mutableStateOf(false) }
     var left by remember { mutableStateOf(AWAIT_SECONDS) }
-    // Waited in vain: said over the code, until the next tap.
+    // Waited in vain: what has come in melts, and it is said so, until the next tap.
     var late by remember { mutableStateOf(false) }
     val lastTap by tappedAt.collectAsState()
     LaunchedEffect(awaiting, lastTap) {
@@ -285,13 +286,11 @@ fun ReceiveScreen(nav: Nav) {
             left--
         }
         // A payment that comes later is still noticed, and shown arriving.
-        if (received == null) {
-            awaiting = false
-            late = true
-        }
+        if (received == null) late = true
     }
     val onTap = {
         tappedAt.value = System.currentTimeMillis()
+        late = false
         awaiting = animate && noticed
     }
     // What came in is written as it was asked for; when no amount was, in the currency chosen on Home.
@@ -323,14 +322,6 @@ fun ReceiveScreen(nav: Nav) {
                 return@AppScreen
             }
             FitColumn(Modifier.fillMaxSize().padding(padding)) {
-                if (late) {
-                    Text(
-                        "No payment came after the tap yet. It still shows here when it does.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
                 if (reusable.isNotEmpty() && canInvoice) {
                     MiniSwitch(listOf("Reusable", "Single use"), if (code == Code.Invoice) 1 else 0, enabled = true, Modifier.fillMaxWidth(), wide = true) { i ->
                         single = i == 1
@@ -405,7 +396,14 @@ fun ReceiveScreen(nav: Nav) {
         }
     }
     AnimatedVisibility(arriving, enter = fadeIn(tween(350)), exit = fadeOut(tween(200))) {
-        ArrivingPane(amount, written, received, left, onShowCode = { awaiting = false }, onDone = nav::home)
+        val expired = remember(raw, late) { code == Code.Invoice && raw != null && Bolt11.decode(raw).isExpired() }
+        val why = when {
+            !late -> null
+            expired -> "The invoice expired before it was paid. Make a new one and tap again."
+            // The payer's wallet tells nobody else what went wrong.
+            else -> "Nothing came in within $AWAIT_SECONDS seconds of the tap. The other wallet may have failed to pay, or still be trying: only that phone can tell.\n\nIf the payment comes later, it still shows here."
+        }
+        ArrivingPane(amount, written, received, left, why, onShowCode = { awaiting = false }, onDone = nav::home)
     }
     if (choosing) {
         CodePicker(
@@ -425,12 +423,12 @@ fun ReceiveScreen(nav: Nav) {
 
 /**
  * After another phone tapped this one: the amount (`expected`, if the code had one; `fiat`: as it
- * is written, if in fiat) unfilled,
- * with the first grains coming in, until the payment is there (`received`); then the rest of it
- * comes in and it is confirmed. `left`: the seconds until it goes back to the code by itself.
+ * is written, if in fiat) unfilled, with the first grains coming in, until the payment is there
+ * (`received`); then the rest of it comes in and it is confirmed. `left`: for how many seconds it
+ * is still awaited. `late`: why it is not anymore; what had come in melts, and then this is said.
  */
 @Composable
-internal fun ArrivingPane(expected: Long?, fiat: String?, received: Long?, left: Long, onShowCode: () -> Unit, onDone: () -> Unit) {
+internal fun ArrivingPane(expected: Long?, fiat: String?, received: Long?, left: Long, late: String?, onShowCode: () -> Unit, onDone: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     var settled by remember { mutableStateOf(false) }
     val rest by animateFloatAsState(if (settled) 1f else 0f, tween(450))
@@ -441,48 +439,70 @@ internal fun ArrivingPane(expected: Long?, fiat: String?, received: Long?, left:
         settled = true
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
+    var melted by remember(late) { mutableStateOf(false) }
+    val onMelted = { melted = true }
     BackHandler(enabled = received == null, onBack = onShowCode)
     // No title bar: the amount comes in over the screen's top edge.
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Column(Modifier.graphicsLayer { alpha = rest }, horizontalAlignment = Alignment.CenterHorizontally) {
-                    SuccessMark()
-                    Spacer(Modifier.height(24.dp))
-                    Text(if (settled) "Received" else "", style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.height(12.dp))
-                }
-                Box(Modifier.heightIn(min = 88.dp), contentAlignment = Alignment.Center) {
-                    val asAsked = received == null || received == expected
-                    if (expected != null && (asAsked || everWaited)) {
-                        val travel = if (received == null) Travel.WAITING else if (asAsked) Travel.ARRIVES else Travel.GIVES_WAY
-                        TravelingAmount(expected, asked, travel, onEnd = onSettled)
-                    } else if (everWaited) {
-                        TravelingUnknown(known = received != null)
-                    }
-                    // Not known before, or not what was asked for.
-                    if (received != null && !asAsked) TravelingAmount(received, fiat, Travel.ARRIVES, hurried = everWaited, onEnd = onSettled)
-                }
-                Text(
-                    when {
-                        received != null -> ""
-                        left > 15 -> "Waiting for the payment…"
-                        else -> "Waiting for the payment…\nBack to the code in ${countdown(left)}"
-                    },
-                    Modifier.padding(top = 12.dp),
-                    textAlign = TextAlign.Center,
-                    // Room for both lines, so the amount does not move.
-                    minLines = 2,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        val button = @Composable {
             if (received == null) {
                 GradientOutlinedButton(onClick = onShowCode, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Show the code") }
             } else {
                 // Nothing to be done with until the check mark and "Received" are there.
                 val done = rest == 1f
                 GradientButton(onClick = onDone, enabled = done, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if (done) "Done" else "Receiving…") }
+            }
+        }
+        if (late != null && melted && received == null) {
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.weight(1f).fillMaxWidth().fadesIn(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Surface(shape = CircleShape, color = Tint.warnBg, modifier = Modifier.size(112.dp)) {
+                        Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Warning, null, Modifier.size(56.dp), tint = Tint.warn) }
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Text("No payment arrived", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(12.dp))
+                    Text(late, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                }
+                button()
+            }
+        } else AmountInTheMiddle(
+            above = {
+                Column(Modifier.graphicsLayer { alpha = rest }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    SuccessMark()
+                    Spacer(Modifier.height(24.dp))
+                    Text(if (settled) "Received" else "", style = MaterialTheme.typography.headlineSmall)
+                }
+            },
+            below = {
+                if (received == null && late == null) {
+                    Text(
+                        "Waiting for the payment…" + if (left > 15) "" else "\n${countdown(left)} left",
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            bottom = button,
+        ) {
+            // As high as an amount, for the bolt that stands for one.
+            Box(Modifier.heightIn(min = 108.dp), contentAlignment = Alignment.Center) {
+                val asAsked = received == null || received == expected
+                // One that comes after all has nothing to go on from: it arrives as a whole.
+                val afterAll = late != null && received != null
+                key(afterAll) {
+                    val waited = everWaited && !afterAll
+                    val unpaid = if (late != null) Travel.MELTS else Travel.WAITING
+                    if (expected != null && (asAsked || waited)) {
+                        val travel = if (received == null) unpaid else if (asAsked) Travel.ARRIVES else Travel.GIVES_WAY
+                        TravelingAmount(expected, asked, travel, onEnd = if (received == null) onMelted else onSettled)
+                    } else if (waited) {
+                        TravelingUnknown(if (received == null) unpaid else Travel.GIVES_WAY, onEnd = onMelted)
+                    }
+                    // Not known before, or not what was asked for.
+                    if (received != null && !asAsked) TravelingAmount(received, fiat, Travel.ARRIVES, hurried = waited, onEnd = onSettled)
+                }
             }
         }
         if (received == null) {

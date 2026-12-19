@@ -1,5 +1,6 @@
 package net.allod.wallet.ui
 
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.IconButton
@@ -48,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CancellationException
 import net.allod.wallet.LocalContext
 import net.allod.wallet.Context
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.allod.wallet.AppLock
 import net.allod.wallet.Fiat
+import net.allod.wallet.PaymentFailure
 import net.allod.wallet.Units
 import net.allod.wallet.PaymentLookup
 import net.allod.wallet.PaymentOutcomeUnknown
@@ -69,6 +72,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import net.allod.wallet.paymentFailure
 import org.json.JSONObject
 import net.allod.wallet.pay.normalizeNetwork
 import androidx.compose.material3.Checkbox
@@ -372,6 +376,9 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
     // The amount (and how it is written in fiat, if it is) shown on its way to the phone that was
     // tapped, while the wallet pays.
     var sending by remember { mutableStateOf<Pair<Long, String?>?>(null) }
+    // Why that came to nothing: told once what is left of the amount has melted.
+    var failed by remember { mutableStateOf<PaymentFailure?>(null) }
+    var melted by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     // Set when the wallet did not answer in time: Pay stays locked while we look the payment up.
     var unknown by remember { mutableStateOf<PaymentLookup?>(null) }
@@ -422,7 +429,7 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                 }
                 "failed" -> {
                     unknown = null
-                    error = "The payment failed" + (tx!!.optString("failure_reason").ifEmpty { null }?.let { ": $it" } ?: "") + ". You can try again."
+                    error = paymentFailure(tx!!.optString("failure_reason")).toString()
                     return@LaunchedEffect
                 }
                 "pending" -> unknownNote = "The payment is still in progress…"
@@ -466,13 +473,24 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
     val balance = balances[wallet.id]
 
     // As PaidScreen starts, which takes over from this without a transition (AppNav).
-    if (sending != null) {
-        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { TravelingAmount(sending!!.first, sending!!.second, Travel.SENDING) }
-            Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
-                Text("Sending…", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    sending?.let { (sats, written) ->
+        val why = failed
+        val again = {
+            sending = null
+            failed = null
         }
+        BackHandler(enabled = why != null, onBack = again)
+        if (why != null && melted) {
+            FailedPane(why, sats, written, target.recipient, onAgain = again, onClose = nav::home, onTransactions = { nav.reset(); nav.go(Route.Transactions) })
+            return
+        }
+        AmountInTheMiddle(
+            bottom = {
+                Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
+                    if (why == null) Text("Sending…", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+        ) { TravelingAmount(sats, written, if (why == null) Travel.SENDING else Travel.MELTS) { melted = true } }
         return
     }
 
@@ -587,7 +605,7 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Result unknown", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "The wallet did not answer in time. The payment may still go through, so paying again could pay twice.",
+                            "The wallet has not confirmed the payment. It may still go through, so paying again could pay twice.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -615,6 +633,8 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                                 return@launch
                             }
                         }
+                        failed = null
+                        melted = false
                         if (tapped && animationsEnabled(ctx)) sending = sats?.let { it to written }
                         try {
                             val paid = payTarget(wallet, target, amount?.times(1000), note.take(noteLimit).ifBlank { null })
@@ -622,11 +642,14 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                             nav.replace(Route.Paid(paid.amountMsat, paid.feesMsat, target.recipient, tapped, written))
                         } catch (e: PaymentOutcomeUnknown) {
                             unknown = e.lookup
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            error = e.message ?: "Payment failed"
+                            val why = paymentFailure(e)
+                            if (sending != null) failed = why else error = why.toString()
                         }
                         // Paid: this screen is gone, its last picture stays until the next one is there.
-                        if (nav.current !is Route.Paid) sending = null
+                        if (nav.current !is Route.Paid && failed == null) sending = null
                         paying = false
                     }
                 },
@@ -708,12 +731,9 @@ fun PaidScreen(nav: Nav, amountMsat: Long, feesMsat: Long?, recipient: String?, 
     var leaving by rememberSaveable { mutableStateOf(tapped && animationsEnabled(ctx)) }
     if (leaving) {
         // Nothing above the amount: it goes over the screen's top edge.
-        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                TravelingAmount(amountMsat / 1000, fiat, Travel.LEAVES) { leaving = false }
-            }
-            GradientButton(onClick = nav::home, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Done") }
-        }
+        AmountInTheMiddle(
+            bottom = { GradientButton(onClick = nav::home, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Done") } },
+        ) { TravelingAmount(amountMsat / 1000, fiat, Travel.LEAVES) { leaving = false } }
         return
     }
     val donation = net.allod.wallet.Donate.isDonation(recipient)
@@ -746,10 +766,59 @@ fun PaidScreen(nav: Nav, amountMsat: Long, feesMsat: Long?, recipient: String?, 
 
 /** Fades its content in when first shown. */
 @Composable
-private fun Modifier.fadesIn(): Modifier {
+internal fun Modifier.fadesIn(): Modifier {
     val alpha = remember { Animatable(0f) }
     LaunchedEffect(Unit) { alpha.animateTo(1f, tween(450)) }
     return graphicsLayer { this.alpha = alpha.value }
+}
+
+/** After a tap: why the payment came to nothing. Whether to try again is the owner's to decide. */
+@Composable
+internal fun FailedPane(
+    why: PaymentFailure,
+    sats: Long,
+    fiat: String?,
+    recipient: String?,
+    onAgain: () -> Unit,
+    onClose: () -> Unit,
+    onTransactions: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(24.dp).fadesIn(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            FailureMark()
+            Spacer(Modifier.height(24.dp))
+            Text(why.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            val amount = fiat ?: formatSats(sats)
+            Text(if (recipient == null) amount else "$amount to $recipient", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(20.dp))
+            Text(why.what + if (why.certain) " Nothing was paid." else "", style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+            why.said?.let {
+                Spacer(Modifier.height(12.dp))
+                Text("The wallet said: $it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+        }
+        if (why.certain) {
+            GradientButton(onClick = onAgain, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Try again") }
+            Spacer(Modifier.height(12.dp))
+            GradientOutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Close") }
+        } else {
+            GradientButton(onClick = onTransactions, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Open transactions") }
+            Spacer(Modifier.height(12.dp))
+            GradientOutlinedButton(onClick = onAgain, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Back to the payment") }
+        }
+    }
+}
+
+@Composable
+private fun FailureMark() {
+    Surface(shape = CircleShape, color = Tint.dangerBg, modifier = Modifier.size(112.dp)) {
+        Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, null, Modifier.size(64.dp), tint = Danger) }
+    }
 }
 
 @Composable

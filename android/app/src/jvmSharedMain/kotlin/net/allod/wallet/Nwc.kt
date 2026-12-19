@@ -70,7 +70,7 @@ data class Budget(val usedMsat: Long, val totalMsat: Long, val renewsAt: Long?, 
 }
 
 /** An error the wallet service returned (NIP-47 `error`), or `RELAY` / `TIMEOUT` from this client. */
-class NwcException(val code: String, message: String) : Exception("$code: $message") {
+class NwcException(val code: String, val said: String) : Exception("$code: $said") {
     /** No answer in time: the request may still have been carried out. */
     val outcomeUnknown get() = code == "TIMEOUT" || message.orEmpty().contains("timed out")
 }
