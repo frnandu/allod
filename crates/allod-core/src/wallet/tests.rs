@@ -1091,6 +1091,10 @@ async fn hold_settle_refuses_failed_and_late_htlcs() {
     assert!(error.to_string().contains("settle deadline"), "{error}");
     assert_eq!(t.wallet.transaction(&late.public_id).await.unwrap().state, "ACCEPTED");
     assert!(t.node.claimed().is_empty(), "nothing is claimed after the deadline");
+    t.wallet.reconcile().await.unwrap();
+    let late = t.wallet.transaction(&late.public_id).await.unwrap();
+    assert_eq!(late.state, "CANCELED");
+    assert_eq!(late.failure_reason.as_deref(), Some("settle deadline passed"));
     assert_eq!(t.wallet.balance(Some(owner)).await.unwrap(), 0);
     assert_healthy(&t).await;
 }

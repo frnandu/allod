@@ -177,13 +177,26 @@ async fn hold_invoices_ownership_and_notifications() {
         )
         .await;
     assert_eq!(r["result"]["state"], "pending", "{r}");
-    let r = a
-        .call(
-            "make_hold_invoice",
-            json!({"amount": 10_000, "payment_hash": preimage(9).1, "min_cltv_expiry_delta": 144}),
-        )
-        .await;
-    assert_eq!(r["error"]["code"], "BAD_REQUEST");
+    assert_eq!(h.node.last_hold_cltv_delta(), Some(144), "about a day unless more is asked");
+    for (seed, asked, used) in [(9, 18, 144), (10, 300, 300)] {
+        let r = a
+            .call(
+                "make_hold_invoice",
+                json!({"amount": 10_000, "payment_hash": preimage(seed).1, "min_cltv_expiry_delta": asked}),
+            )
+            .await;
+        assert_eq!(r["result"]["state"], "pending", "{r}");
+        assert_eq!(h.node.last_hold_cltv_delta(), Some(used));
+    }
+    for too_long in [721, 70_000] {
+        let r = a
+            .call(
+                "make_hold_invoice",
+                json!({"amount": 10_000, "payment_hash": preimage(11).1, "min_cltv_expiry_delta": too_long}),
+            )
+            .await;
+        assert_eq!(r["error"]["code"], "BAD_REQUEST", "{r}");
+    }
 
     // Another app cannot touch it.
     let r = b.call("settle_hold_invoice", json!({"preimage": pre})).await;
@@ -196,10 +209,14 @@ async fn hold_invoices_ownership_and_notifications() {
     assert_eq!(n["state"], "accepted");
     let deadline = n["settle_deadline"].as_i64().unwrap();
     assert!(deadline < 1_000, "settle_deadline below the claim deadline: {deadline}");
+    let r = a.call("lookup_invoice", json!({"payment_hash": hash})).await;
+    assert_eq!(r["result"]["state"], "accepted", "{r}");
+    assert_eq!(r["result"]["settle_deadline"], deadline, "{r}");
     let r = a.call("settle_hold_invoice", json!({"preimage": pre})).await;
     assert_eq!(r["result"], json!({}), "{r}");
     let r = a.call("lookup_invoice", json!({"payment_hash": hash})).await;
     assert_eq!(r["result"]["state"], "settled");
+    assert!(r["result"].get("settle_deadline").is_none(), "{r}");
     assert!(h.node.claimed().iter().any(|(id, p)| id == &hash && p == &pre));
 
     // Cancel path.

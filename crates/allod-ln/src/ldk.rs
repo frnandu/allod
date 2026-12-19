@@ -790,6 +790,7 @@ impl LightningBackend for LdkServerBackend {
         desc: InvoiceDescription,
         expiry_secs: u32,
         payment_hash: &str,
+        min_final_cltv_expiry_delta: u16,
     ) -> BackendResult<CreatedInvoice> {
         let r = call(
             UNARY_TIMEOUT,
@@ -798,7 +799,7 @@ impl LightningBackend for LdkServerBackend {
                 description: Some(description(desc)),
                 expiry_secs,
                 payment_hash: payment_hash.into(),
-                min_final_cltv_expiry_delta: None,
+                min_final_cltv_expiry_delta: Some(min_final_cltv_expiry_delta.into()),
             }),
         )
         .await?;
@@ -807,6 +808,13 @@ impl LightningBackend for LdkServerBackend {
             self.client.decode_invoice(DecodeInvoiceRequest { invoice: r.invoice.clone() }),
         )
         .await?;
+        // A server that does not know the field ignores it. Such an invoice could be
+        // canceled minutes after it is paid, so it must not reach a payer.
+        if d.min_final_cltv_expiry_delta < u64::from(min_final_cltv_expiry_delta) {
+            return Err(BackendError::Unsupported(
+                "hold invoices with a long enough CLTV delta; update ldk-server",
+            ));
+        }
         Ok(CreatedInvoice {
             invoice: r.invoice,
             payment_hash: d.payment_hash,

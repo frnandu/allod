@@ -144,12 +144,17 @@ pub trait LightningBackend: Send + Sync + 'static {
         description: InvoiceDescription,
         expiry_secs: u32,
     ) -> BackendResult<CreatedInvoice>;
+    /// Creates a hold invoice. `min_final_cltv_expiry_delta` (blocks) decides how long the
+    /// payment can be held: LDK fails it back 39 blocks before it expires, so LDK's own
+    /// default of 42 leaves about three. An invoice with a smaller delta than asked for
+    /// must be an error, never returned.
     async fn bolt11_receive_for_hash(
         &self,
         amount_msat: Option<u64>,
         description: InvoiceDescription,
         expiry_secs: u32,
         payment_hash: &str,
+        min_final_cltv_expiry_delta: u16,
     ) -> BackendResult<CreatedInvoice>;
     /// Claims a held payment with its preimage; ldk-node claims whatever it holds for it.
     async fn bolt11_claim_for_id(&self, payment_id: &str, preimage: &str) -> BackendResult<()>;
