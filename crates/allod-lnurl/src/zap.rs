@@ -276,7 +276,7 @@ mod tests {
                 .sign(&Keys::generate())
                 .unwrap()
                 .as_json();
-        assert!(crate::server::check_zap_request(&raw, 5000, None).is_ok());
+        assert!(crate::server::check_zap_request(&raw, 5000).is_ok());
     }
 
     #[test]

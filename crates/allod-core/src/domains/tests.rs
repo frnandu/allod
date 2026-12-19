@@ -4044,8 +4044,10 @@ async fn an_address_can_pay_into_another_wallet_over_nwc() {
     let capture = Arc::new(Capture(Mutex::new(Vec::new())));
     t.svc.set_zap_publisher(capture.clone());
     let zapper = ::nostr::prelude::Keys::generate();
+    // `p` is the zapped person's key (NIP-57), not the `nostrPubkey` that signs receipts.
+    let recipient = ::nostr::prelude::Keys::generate().public_key().to_hex();
     let zap = allod_lnurl::zap::request_template(
-        &zap_pubkey,
+        &recipient,
         21_000,
         "gm",
         &["wss://zap.example".to_string()],
@@ -4131,9 +4133,8 @@ async fn zaps_follow_the_other_wallets_notifications() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 
-    let pr = t.svc.lnurl_pay_request("pay.example.com", "ext").await.unwrap();
     let zap = allod_lnurl::zap::request_template(
-        pr["nostrPubkey"].as_str().unwrap(),
+        &::nostr::prelude::Keys::generate().public_key().to_hex(),
         21_000,
         "gm",
         &["wss://zap.example".to_string()],

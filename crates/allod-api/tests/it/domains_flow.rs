@@ -388,8 +388,7 @@ async fn lightning_addresses_answer_lnurl() {
     assert_eq!(p["tag"], "payRequest");
     assert_eq!(p["callback"], "https://pay.example.com/lnurlp/sats/callback");
     assert_eq!(p["allowsNostr"], true);
-    let announced = p["nostrPubkey"].as_str().unwrap().to_string();
-    assert_eq!(announced.len(), 64);
+    assert_eq!(p["nostrPubkey"].as_str().unwrap().len(), 64);
     let metadata = p["metadata"].as_str().unwrap().to_string();
     assert!(metadata.contains(r#"["text/identifier","sats@pay.example.com"]"#), "{metadata}");
     let (s, e) = lnurl_get(&h, "other.example.com", "/.well-known/lnurlp/sats").await;
@@ -432,7 +431,7 @@ async fn lightning_addresses_answer_lnurl() {
     let keys = Keys::generate();
     let zap = EventBuilder::new(Kind::ZapRequest, "")
         .tags([
-            Tag::public_key(PublicKey::from_hex(&announced).unwrap()),
+            Tag::public_key(Keys::generate().public_key()),
             Tag::parse(["relays", "wss://relay.example"]).unwrap(),
             Tag::parse(["amount", "5000"]).unwrap(),
         ])

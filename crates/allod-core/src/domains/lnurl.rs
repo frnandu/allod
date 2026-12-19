@@ -116,10 +116,7 @@ impl DomainService {
             .lnurl_target(host, username)
             .await
             .ok_or_else(|| LnurlFailure::new(404, "no such Lightning address"))?;
-        // The key the payRequest announced (and signs receipts with): zap requests must
-        // name it, so Allod never attests a zap of someone else.
-        let zap = self.apps.get().and_then(|a| a.zap_key().ok()).map(|k| k.public_hex);
-        let c = server::parse_callback(q, zap.as_deref()).map_err(|e| LnurlFailure::new(400, e))?;
+        let c = server::parse_callback(q).map_err(|e| LnurlFailure::new(400, e))?;
         if t.external_nwc {
             return self.external_callback(&t, &c).await;
         }
