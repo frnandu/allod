@@ -161,3 +161,19 @@ export function parseSats(input: string): number | null {
   const v = Number(input.replace(/[\s,_]/g, ""));
   return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
 }
+
+/** Parses a limit in sats, where 0 counts ("none at all"); `null` if empty or no number. */
+export function parseSatsLimit(input: string): number | null {
+  const digits = input.replace(/[\s,_]/g, "");
+  return /^\d+$/.test(digits) && Number.isSafeInteger(Number(digits)) ? Number(digits) : null;
+}
+
+/**
+ * The most whole sats a balance can send over Lightning: the node keeps the routing fee's
+ * limit aside first (`fee_reserve_msat` in allod-core: 1 %, at least 10 sats, or the
+ * payer's own limit), because the fee comes on top of the amount.
+ */
+export function maxSendSats(balanceMsat: number, maxFeeSats?: number | null): number {
+  const left = maxFeeSats != null ? balanceMsat - maxFeeSats * 1000 : Math.min(balanceMsat - 10_000, Math.floor((balanceMsat * 100) / 101));
+  return Math.max(0, Math.floor(left / 1000));
+}

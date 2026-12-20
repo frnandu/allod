@@ -4879,6 +4879,73 @@ describe("accounts", () => {
     await waitFor(() => expect(paid).not.toBe(""));
     expect(JSON.parse(paid).from_app_id).toBe(5);
   });
+
+  it("offers the most an account can send, leaving room for the fee, and takes 0 as a fee limit", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    let paid = "";
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/accounts": () => ({ items: [{ ...account, balance_msat: 1_000_000 }], total: 1 }),
+      "/api/balances": () => balances,
+      "/api/contacts": () => ({ contacts: [], discovering: false }),
+      "/api/payments/decode": () => ({
+        kind: "bolt12",
+        amount_msat: null,
+        description: "tips",
+        payee: null,
+        expires_at: null,
+        is_expired: false,
+        network_ok: true,
+        self_payment: false,
+        address: null,
+      }),
+      "/api/payments": (init) => {
+        paid = String(init?.body);
+        return { public_id: "x", state: "SETTLED", amount_msat: 1_000_000, fee_msat: 0, settled_at: 1 };
+      },
+    });
+    renderAt("/send");
+    fireEvent.change(await screen.findByLabelText("Pay from"), { target: { value: "5" } });
+    fireEvent.change(screen.getByPlaceholderText(/lnbc/), { target: { value: "lno1test" } });
+    fireEvent.click(screen.getByRole("button", { name: /Review/ }));
+    const amount = (await screen.findByLabelText(/^Amount/)) as HTMLInputElement;
+    fireEvent.change(amount, { target: { value: "1000" } });
+    expect(screen.getByText(/You can send up to 990 sats/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Max: 990 sats" }));
+    expect(amount.value).toBe("990");
+    expect(screen.queryByText(/You can send up to/)).toBeNull();
+
+    const fee = screen.getByLabelText(/Maximum routing fee/);
+    fireEvent.change(fee, { target: { value: "none" } });
+    expect((screen.getByRole("button", { name: /^Pay$/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(fee, { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: `Max: ${(1000).toLocaleString()} sats` }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pay$/ }));
+    await waitFor(() => expect(paid).not.toBe(""));
+    expect(JSON.parse(paid)).toMatchObject({ from_app_id: 5, amount_msat: 1_000_000, max_fee_msat: 0 });
+  });
+
+  it("shows a settled payment as one statement line with its fee", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const line = { memo: "", created_at: 1, transaction_id: "x", direction: "outgoing", payment_type: "bolt11" };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: true } }),
+      "/api/accounts": () => ({ items: [account], total: 1 }),
+      "/api/accounts/5": () => ({ ...account, connections: [] }),
+      "/api/accounts/5/statement": () => ({
+        items: [{ ...line, posting_id: 2, entry_kind: "payment_sent", description: "coffee", amount_msat: -300_120, fee_msat: 120, balance_msat: 70_000_000 }],
+        total: 1,
+        balance_msat: 70_000_000,
+      }),
+      "/api/balances": () => balances,
+    });
+    renderAt("/accounts/5");
+    expect(await screen.findByText("coffee")).toBeTruthy();
+    expect(screen.getByText("Payment sent · fee 1 sats")).toBeTruthy();
+    expect(screen.getByText("−300")).toBeTruthy();
+  });
 });
 
 describe("versionLabel", () => {
