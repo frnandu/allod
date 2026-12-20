@@ -14,7 +14,8 @@ export function SuperuserToggle({ checked, onChange }: { checked: boolean; onCha
       <span>
         <span className="block text-sm">Allow creating app connections</span>
         <span className="block text-xs text-muted">
-          Grants the NWC create_connection method. Apps such as Alby Go can use it to connect other apps to this wallet.
+          Grants the NWC create_connection method. Apps such as Allod or Alby Go can use it to connect other apps to this wallet,
+          with at most the permissions chosen here.
         </span>
       </span>
     </label>
@@ -25,9 +26,9 @@ export function SuperuserToggle({ checked, onChange }: { checked: boolean; onCha
 export function SuperuserWarning() {
   return (
     <Alert tone="danger" title="Powerful connection permission">
-      This app can create new connections with payment access. Child connections may spend funds available to this wallet.
-      A parent budget does not currently cap their combined spending, so a compromised app could create many spending
-      connections. Grant this only to an app you trust, and revoke it if you no longer need this access.
+      This app can create connections for other apps and pass its own permissions on to them. If it can send payments, so
+      can they: together they stay within its budget, but without a budget nothing limits them. Grant this only to an app
+      you trust, and revoke it if you no longer need this access.
     </Alert>
   );
 }

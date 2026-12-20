@@ -7,6 +7,7 @@
 //! the setup script over SSH, the fiat caps and the expiry alerts are shared here.
 
 use std::future::Future;
+use std::net::Ipv4Addr;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
@@ -26,6 +27,34 @@ pub(super) const REFRESH_SECS: i64 = 6 * 3600;
 /// further failure, up to [`STEP_RETRY_MAX_SECS`].
 const STEP_RETRY_SECS: i64 = 60;
 const STEP_RETRY_MAX_SECS: i64 = 900;
+
+/// `ip` if it is a globally reachable IPv4. The setup script carries the gateway's
+/// WireGuard private key, so provider data must not point SSH (or the tunnel) at this host
+/// or its local network. It cannot tell whose public server an address is: that still
+/// rests on the provider. `allow_local` (the regtest/tests flag,
+/// [`DomainConfig::lnurl_http`]) admits mock servers on the loopback.
+pub(super) fn public_ipv4(ip: &str, allow_local: bool) -> Option<String> {
+    let ip: Ipv4Addr = ip.trim().parse().ok()?;
+    (allow_local || allod_lnurl::is_public_ip(ip.into())).then(|| ip.to_string())
+}
+
+/// The first public IPv4 among a server's addresses. `None` while the provider has not
+/// assigned an IPv4 yet; an error when it lists only private ones, so the owner sees why
+/// the gateway waits (the step is tried again and asks the provider anew).
+pub(super) fn server_ipv4(ips: &[String], allow_local: bool) -> Result<Option<String>, String> {
+    if let Some(ip) = ips.iter().find_map(|ip| public_ipv4(ip, allow_local)) {
+        return Ok(Some(ip));
+    }
+    match ips.iter().find(|ip| ip.parse::<Ipv4Addr>().is_ok()) {
+        Some(ip) => Err(format!("the provider lists no public IPv4 for the server, only {ip}")),
+        None => Ok(None),
+    }
+}
+
+/// The first IPv6 among a server's addresses.
+pub(super) fn server_ipv6(ips: &[String]) -> Option<&str> {
+    ips.iter().map(String::as_str).find(|ip| ip.contains(':'))
+}
 
 /// How long to wait before the next try after `failures` failures in a row.
 pub(super) fn step_backoff(failures: u32) -> i64 {
@@ -299,11 +328,19 @@ impl DomainService {
         host_key: Option<&str>,
     ) -> Result<Option<String>, String> {
         let ip = g.ipv4.as_deref().ok_or("no IPv4 yet")?;
+        // Again here: the row may be older than the check in the provision step.
+        let ip = public_ipv4(ip, self.cfg.lnurl_http)
+            .ok_or("the gateway's IPv4 is not a public address")?;
         let script = self.setup_script(g.id).await.map_err(|e| e.to_string())?;
         let key = self.ssh_key().map_err(|e| e.to_string())?;
         let command = if user == "root" { "sh -s" } else { "sudo sh -s" };
-        tracing::info!(gateway = g.id, ip, user, "running the gateway setup over SSH");
-        let out = ssh::run(ip, user, &key, host_key, command, script.as_bytes()).await?;
+        tracing::info!(
+            gateway = g.id,
+            ip = ip.as_str(),
+            user,
+            "running the gateway setup over SSH"
+        );
+        let out = ssh::run(ip.as_str(), user, &key, host_key, command, script.as_bytes()).await?;
         if out.exit != Some(0) {
             let code = out.exit.map_or("no exit code".into(), |c| format!("exit {c}"));
             return Err(format!(
@@ -319,7 +356,11 @@ impl DomainService {
                 .execute(&self.pool)
                 .await;
         self.trigger();
-        tracing::info!(gateway = g.id, ip, "gateway set up; payments can go through it");
+        tracing::info!(
+            gateway = g.id,
+            ip = ip.as_str(),
+            "gateway set up; payments can go through it"
+        );
         Ok(host_key.map(str::to_string).or(out.host_key))
     }
 
@@ -515,5 +556,41 @@ mod tests {
         let waits: Vec<i64> = (1..=6).map(step_backoff).collect();
         assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
         assert_eq!(step_backoff(u32::MAX), STEP_RETRY_MAX_SECS);
+    }
+
+    #[test]
+    fn only_a_public_ipv4_reaches_the_gateway() {
+        assert_eq!(public_ipv4("64.23.159.177", false).as_deref(), Some("64.23.159.177"));
+        assert_eq!(public_ipv4(" 64.23.159.177 ", false).as_deref(), Some("64.23.159.177"));
+        for bad in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.1",
+            "172.16.0.9",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "example.com",
+            "",
+        ] {
+            assert!(public_ipv4(bad, false).is_none(), "{bad}");
+        }
+        // regtest/tests: mock servers on the loopback are admitted.
+        assert_eq!(public_ipv4("127.0.0.1", true).as_deref(), Some("127.0.0.1"));
+        assert!(public_ipv4("example.com", true).is_none());
+    }
+
+    #[test]
+    fn a_servers_public_ipv4_is_picked_among_its_addresses() {
+        let ips = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let both = ips(&["2a13:2c0::1", "10.0.0.5", "64.23.159.177"]);
+        assert_eq!(server_ipv4(&both, false).unwrap().as_deref(), Some("64.23.159.177"));
+        assert_eq!(server_ipv6(&both), Some("2a13:2c0::1"));
+        // Not assigned yet: wait. Only a private one: say so.
+        assert_eq!(server_ipv4(&ips(&["2a13:2c0::1"]), false), Ok(None));
+        assert_eq!(server_ipv4(&[], false), Ok(None));
+        assert!(server_ipv4(&ips(&["10.0.0.5"]), false).unwrap_err().contains("10.0.0.5"));
     }
 }

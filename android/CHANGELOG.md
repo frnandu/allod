@@ -5,6 +5,14 @@ Each release has a `## <version>` section (the app version, `android/version.pro
 them, and the app shows them in "What's new" after updating. Write for users, newest first.
 The app shows the notes as plain text: short one-line bullets, no headings.
 
+## 0.7.0
+
+- New: NFC tap to pay: hold two phones together to pay or get paid, no scanning
+- The amount flies from one phone to the other as it moves
+- Failed tap payments say why, and never double-pay
+- Prices show the usual currency symbol on its usual side, or the code if you prefer
+- Fix: "Download and install" reacts at once and only once
+
 ## 0.6.0
 
 - Amounts: large centered digits like the balance, with the other unit (sats or fiat) underneath, tap to switch

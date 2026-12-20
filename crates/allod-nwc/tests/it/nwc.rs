@@ -260,7 +260,7 @@ async fn duplicate_and_expired_requests_bypassing_the_relay() {
 #[tokio::test]
 async fn create_connection_replay_cannot_restore_revoked_key() {
     let h = harness().await;
-    let (parent, _) = h.connect(&["superuser"], None, false).await;
+    let (parent, _) = h.connect(&["superuser", "pay_invoice"], None, false).await;
     let make = |pubkey: &str, expiry: Option<u64>, created_at: Option<u64>| {
         let body = json!({
             "method": "create_connection",
