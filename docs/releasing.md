@@ -122,6 +122,11 @@ one. (`packaging/startos` in this repository is an older copy: do not release fr
   is production: ask the owner before running anything there, and check which folder the
   web server serves (`--dir`, default `~/allod-release`) before writing to it. Then check
   that `curl -fsSL https://allod.me/install.sh | sha256sum` is the release's `install.sh`.
+  The same run also puts the newest app release (`me.allod`: APK, `.deb`, AppImage) in
+  `app/` next to it, under their real names with a `SHA256SUMS`, and drops older ones
+  (`--no-app` skips that). The web server must serve `/app/*` from that folder; the
+  landing page's download links and checksums point at `https://allod.me/app/<file>`, so
+  update them (`landing/index.html`) with every app release, after the files are served.
 - Appliance images (ISO, Raspberry Pi) are not built by a release: start the Appliance
   images workflow by hand when they are wanted.
 
