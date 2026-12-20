@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use allod_core::wallet::accounts::StatementQuery;
 use allod_core::wallet::{PayRequest, WalletConfig, WalletError};
 use allod_core::Wallet;
 use allod_db::Db;
@@ -116,6 +117,22 @@ async fn postgres_concurrent_processes_cannot_overdraw() {
         if budget > 0 {
             assert_eq!(wallet.budget(app_id).await.unwrap().unwrap().used_budget, 110_000);
         }
+
+        // The statement's SQL on this dialect: the settled payment is one line.
+        let payment =
+            MockBackend::make_invoice(Some(20_000), &sha256_hex(format!("{unique}-s").as_bytes()));
+        let tx = wallet
+            .pay(PayRequest { app_id: Some(app_id), payment, ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(tx.state, "SETTLED");
+        let q = StatementQuery { limit: 10, ..Default::default() };
+        let st = wallet.statement(Some(app_id), &q).await.unwrap();
+        let kinds: Vec<_> = st.items.iter().map(|l| l.entry_kind.as_str()).collect();
+        assert_eq!(kinds, ["payment_sent", "payment_reserve", "transfer"], "{case}");
+        assert_eq!((st.total, st.items[0].fee_msat), (3, Some(tx.fee_msat)));
+        assert_eq!(st.items[0].amount_msat, -20_000 - tx.fee_msat);
+        assert_eq!(st.items[0].balance_msat, st.balance_msat);
     }
     drop(lock);
     db.close().await;

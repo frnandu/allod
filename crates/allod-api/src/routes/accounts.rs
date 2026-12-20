@@ -82,8 +82,9 @@ pub struct StatementParams {
     offset: Option<i64>,
 }
 
-/// `GET /api/accounts/{id}/statement?from=&until=&limit=&offset=` → ledger postings
-/// with the balance after each, newest first. `main` is the Main account.
+/// `GET /api/accounts/{id}/statement?from=&until=&limit=&offset=` → the
+/// account's movements with the balance after each, newest first; a settled payment is one
+/// line with its `fee_msat`. `main` is the Main account.
 pub async fn statement(
     State(state): State<AppState>,
     _auth: Auth,

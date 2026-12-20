@@ -619,6 +619,64 @@ async fn proven_success_repairs_previously_released_payment() {
     assert_healthy(&t).await;
 }
 
+async fn lines(t: &T, app_id: Option<i64>) -> Vec<(String, i64, Option<i64>, i64)> {
+    let q = crate::wallet::accounts::StatementQuery { limit: 50, ..Default::default() };
+    let st = t.wallet.statement(app_id, &q).await.unwrap();
+    assert_eq!(st.total, st.items.len() as i64);
+    assert_eq!(st.items.first().map_or(0, |l| l.balance_msat), st.balance_msat);
+    // Pages cut between lines, not inside one.
+    for (n, l) in st.items.iter().enumerate() {
+        let q = crate::wallet::accounts::StatementQuery {
+            limit: 1,
+            offset: n as i64,
+            ..Default::default()
+        };
+        let page = t.wallet.statement(app_id, &q).await.unwrap();
+        assert_eq!((page.items[0].posting_id, page.total), (l.posting_id, st.total));
+        assert_eq!(page.items[0].balance_msat, l.balance_msat);
+    }
+    let line = |l: crate::wallet::accounts::StatementLine| {
+        (l.entry_kind, l.amount_msat, l.fee_msat, l.balance_msat)
+    };
+    st.items.into_iter().map(line).collect()
+}
+
+/// A settled payment is one line with what it cost; the reserve shows only while it is in
+/// flight, and a failed one shows that its money came back.
+#[tokio::test]
+async fn statement_shows_a_settled_payment_once() {
+    let t = setup().await;
+    let a = add_account(&t, "statement").await;
+    t.wallet.transfer(None, Some(a), 200_000, "fund".into()).await.unwrap();
+    let pay = |seed, max_fee_msat| PayRequest {
+        app_id: Some(a),
+        payment: external_invoice(50_000, seed),
+        max_fee_msat,
+        ..Default::default()
+    };
+    *t.node.send.lock().unwrap() = SendBehaviour::Succeed { fee_msat: 1_000 };
+    t.wallet.pay(pay(61, None)).await.unwrap();
+    // The whole reserve was the fee: nothing came back.
+    t.wallet.pay(pay(62, Some(1_000))).await.unwrap();
+    *t.node.send.lock().unwrap() = SendBehaviour::Fail;
+    t.wallet.pay(pay(63, None)).await.unwrap();
+    *t.node.send.lock().unwrap() = SendBehaviour::Hang;
+    assert_eq!(t.wallet.pay(pay(64, None)).await.unwrap().state, "PENDING");
+    let l = |kind: &str, amount, fee, balance| (kind.to_string(), amount, fee, balance);
+    assert_eq!(
+        lines(&t, Some(a)).await,
+        [
+            l("payment_reserve", -60_000, None, 38_000),
+            l("payment_release", 60_000, None, 98_000),
+            l("payment_reserve", -60_000, None, 38_000),
+            l("payment_sent", -51_000, Some(1_000), 98_000),
+            l("payment_sent", -51_000, Some(1_000), 149_000),
+            l("transfer", 200_000, None, 200_000),
+        ]
+    );
+    assert_healthy(&t).await;
+}
+
 /// A reconcile that runs while a sent payment still looks failed books the node's lower
 /// balance to Main. When the payment is later proven settled, the payer is debited and
 /// that loss goes back to Main, so the payment is counted once (it used to be twice).
@@ -659,6 +717,11 @@ async fn late_success_after_reconcile_is_not_counted_twice() {
     assert_eq!(t.wallet.balance(Some(payer)).await.unwrap(), 100_000 - 60_000);
     assert_eq!(t.wallet.balance(None).await.unwrap(), 1_000_000_000 - 100_000);
     assert_healthy(&t).await;
+    assert_eq!(
+        lines(&t, Some(payer)).await[0],
+        ("payment_sent".to_string(), -60_000, Some(0), 40_000),
+        "reserved, released and settled after all: one line"
+    );
 
     // Books and node agree again: a later reconcile changes nothing, and a replayed
     // success event does not return the loss a second time.
@@ -1213,6 +1276,9 @@ async fn internal_hold_invoice_settles_and_cancels() {
     t.wallet.settle_hold(Some(acct), &pre).await.unwrap();
     assert_eq!(t.wallet.balance(Some(acct)).await.unwrap(), 9_000);
     assert_eq!(t.wallet.transaction(&out.public_id).await.unwrap().state, "SETTLED");
+    assert_eq!(lines(&t, Some(acct)).await, [("receive_settle".to_string(), 9_000, None, 9_000)]);
+    let paid = lines(&t, None).await.remove(0);
+    assert_eq!((paid.0.as_str(), paid.1, paid.2), ("payment_sent", -9_000, Some(0)));
     assert_healthy(&t).await;
 
     let hash2 = sha256_hex(&[3; 32]);

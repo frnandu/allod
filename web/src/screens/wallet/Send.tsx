@@ -11,9 +11,9 @@ import { Field } from "../../components/ui/extras";
 import { Input, Textarea } from "../../components/ui/input";
 import { Avatar } from "../../components/Person";
 import { ZapPublication } from "../../components/ZapPublication";
-import { appIdOf, useLinkedAccount, type AccountId } from "../../lib/account";
+import { appIdOf, useAccounts, useLinkedAccount, type AccountId } from "../../lib/account";
 import { api, fetcher, type Balances, type Decoded, type PayTarget, type Profile, type Tx } from "../../lib/api";
-import { dateTime, msatAmount, parseSats, satAmount, unitLabel } from "../../lib/format";
+import { dateTime, maxSendSats, msatAmount, parseSats, parseSatsLimit, satAmount, unitLabel } from "../../lib/format";
 import { prepareZap } from "../../lib/zap";
 import { ContactSuggestions, TargetChoice, useContactMatches, usePastedContact } from "./ContactSearch";
 
@@ -47,6 +47,16 @@ export function Send() {
   );
   const zappable = !!preview && !!target && (target.kind === "bolt12" ? !!target.zappable && !preview.self_payment : !!lnurlZaps.data?.zaps);
   const zapping = zappable && zapWanted;
+  const { open: accounts } = useAccounts();
+  const feeLimit = parseSatsLimit(maxFee);
+  const balance = payFrom === "main" ? balances.data?.main_spendable_msat : accounts.find((a) => a.id === payFrom)?.balance_msat;
+  // A payment inside the node has no fee; any other needs room for it on top.
+  const internal = !!preview?.self_payment;
+  const badFee = !internal && !!maxFee.trim() && feeLimit == null;
+  const balanceMax = balance == null ? null : internal ? Math.floor(balance / 1000) : maxSendSats(balance, feeLimit);
+  const max = balanceMax == null ? null : Math.min(balanceMax, preview?.max_msat != null ? Math.floor(preview.max_msat / 1000) : Infinity);
+  const wanted = preview?.amount_msat ? Math.ceil(preview.amount_msat / 1000) : parseSats(amount);
+  const short = balanceMax != null && wanted != null && wanted > balanceMax;
 
   async function review(target = payment) {
     setError(null);
@@ -81,8 +91,7 @@ export function Send() {
       const a = parseSats(amount);
       if (!preview?.amount_msat && a) body.amount_msat = a * 1000;
       if (note.trim() && !zapping) body.payer_note = note.trim();
-      const f = parseSats(maxFee);
-      if (f) body.max_fee_msat = f * 1000;
+      if (feeLimit != null && !internal) body.max_fee_msat = feeLimit * 1000;
       if (contact && target) {
         body.recipient = { pubkey: contact.pubkey, name: contact.name };
       }
@@ -117,7 +126,7 @@ export function Send() {
           {result.payer_proof && <p className="break-all font-mono text-[11px] text-muted">Payer proof: {result.payer_proof}</p>}
           <div className="flex justify-center gap-3">
             <Link to="/" className="inline-flex h-10 items-center rounded-full border border-line px-5 text-sm">Done</Link>
-            <Button variant="secondary" onClick={() => { setResult(null); setPreview(null); setPayment(""); setAmount(""); setNote(""); setRecipient(null); setZapWanted(false); setAnonymous(false); }}>
+            <Button variant="secondary" onClick={() => { setResult(null); setPreview(null); setPayment(""); setAmount(""); setNote(""); setMaxFee(""); setRecipient(null); setZapWanted(false); setAnonymous(false); }}>
               Send another
             </Button>
           </div>
@@ -198,12 +207,19 @@ export function Send() {
               {preview.is_expired && <Alert tone="danger" title="Expired">This invoice has expired.</Alert>}
               {preview.kind === "onchain" && <Alert tone="info" title="On-chain payment">Use Node → On-chain to send to a Bitcoin address.</Alert>}
               {!preview.amount_msat && preview.kind !== "onchain" && (
-                <Field
-                  label={`Amount (${unitLabel()})`}
-                  hint={preview.min_msat != null && preview.max_msat != null ? `Between ${msatAmount(preview.min_msat)} and ${msatAmount(preview.max_msat)}.` : undefined}
-                >
-                  <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 5,000" />
-                </Field>
+                <div className="space-y-1">
+                  <Field
+                    label={`Amount (${unitLabel()})`}
+                    hint={preview.min_msat != null && preview.max_msat != null ? `Between ${msatAmount(preview.min_msat)} and ${msatAmount(preview.max_msat)}.` : undefined}
+                  >
+                    <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 5,000" />
+                  </Field>
+                  {max != null && max > 0 && (
+                    <Button size="sm" variant="ghost" onClick={() => setAmount(String(max))}>
+                      Max: {satAmount(max)}
+                    </Button>
+                  )}
+                </div>
               )}
               {zappable && (
                 <div className="space-y-2 text-sm">
@@ -236,7 +252,7 @@ export function Send() {
                 </Field>
               )}
               {preview.kind !== "onchain" && !preview.self_payment && (
-                <Field label={`Maximum routing fee (${unitLabel()}, optional)`} hint={`Default: 1% of the amount, at least ${satAmount(10)}.`}>
+                <Field label={`Maximum routing fee (${unitLabel()}, optional)`} hint={badFee ? "Enter a whole number, or leave it empty for the default." : `Default: 1% of the amount, at least ${satAmount(10)}. With 0, only a route without a fee is used.`}>
                   <Input inputMode="numeric" value={maxFee} onChange={(e) => setMaxFee(e.target.value)} />
                 </Field>
               )}
@@ -244,6 +260,14 @@ export function Send() {
           )}
 
           <AccountSelect label="Pay from" value={payFrom} onChange={setFrom} mainBalanceMsat={balances.data?.main_spendable_msat} />
+
+          {preview && preview.kind !== "onchain" && short && (
+            <Alert tone="warn" title="More than this balance can send">
+              {internal || feeLimit === 0
+                ? `It holds ${satAmount(balanceMax)}.`
+                : `You can send up to ${satAmount(balanceMax)}: the rest of the ${msatAmount(balance)} is kept for the routing fee. What the fee does not use comes back.`}
+            </Alert>
+          )}
 
           {error && <Alert tone="danger" title="Could not send">{error}</Alert>}
 
@@ -255,7 +279,7 @@ export function Send() {
             <Button
               size="lg"
               className="w-full"
-              disabled={busy || !preview.network_ok || preview.is_expired || preview.kind === "onchain" || (!preview.amount_msat && !parseSats(amount))}
+              disabled={busy || badFee || !preview.network_ok || preview.is_expired || preview.kind === "onchain" || (!preview.amount_msat && !parseSats(amount))}
               onClick={() => void pay()}
             >
               {busy ? <Spinner size={18} className="animate-spin" /> : <PaperPlaneTilt size={18} />} {zapping ? "Zap" : "Pay"}
