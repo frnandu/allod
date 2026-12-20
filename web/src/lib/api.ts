@@ -308,6 +308,7 @@ export async function logout() {
     await fetch("/api/auth/logout", { method: "POST", headers: authHeaders() });
   } finally {
     // Forget the signer choice too: otherwise SignIn would restore it and log straight back in.
+    // A paired signer app stays paired; SignIn offers it behind a click.
     forgetSigner();
     clearSession();
     // A key kept in this browser needs its password again after signing out.

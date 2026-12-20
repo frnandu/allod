@@ -11,6 +11,8 @@ import { clearSession, setSession } from "./lib/session";
 import { versionLabel } from "./screens/settings/SettingsLayout";
 import { bitcoinUnit, setBitcoinUnit, setFiatFormat, setOwnCurrency } from "./lib/format";
 import { setMode } from "./lib/mode";
+import { bytesToHex } from "nostr-tools/utils";
+import { Nip46Client } from "./lib/nip46";
 import { lockLocalKey, saveLocalKey } from "./lib/signer";
 
 const sk = generateSecretKey();
@@ -234,6 +236,73 @@ describe("gate", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(signedBy).toBe(getPublicKey(sk)));
     expect(await screen.findByText("This Nostr key is not an owner of this node.")).toBeTruthy();
+  });
+
+  it("asks to confirm with the signer app paired before, without pairing again", async () => {
+    const signerSk = generateSecretKey();
+    const pairing = { sk: bytesToHex(generateSecretKey()), remote: getPublicKey(signerSk), relays: [], enc: "nip44", pubkey: pk };
+    // As after an expired session: the signer is still the chosen one.
+    localStorage.setItem("allod.signer", JSON.stringify({ kind: "bunker" }));
+    localStorage.setItem("allod.remotesigner", JSON.stringify(pairing));
+    let answer: ((e: Error) => void) | undefined;
+    const signEvent = vi.spyOn(Nip46Client.prototype, "signEvent").mockImplementation(
+      () => new Promise((_, reject) => (answer = reject)),
+    );
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/auth/challenge": () => ({ challenge: "challenge-1" }),
+    });
+    renderAt("/");
+    expect(await screen.findByText("Welcome back. Confirm the sign-in with your signer app.")).toBeTruthy();
+    expect(screen.getByText(nip19.npubEncode(pk).slice(0, 14), { exact: false })).toBeTruthy();
+    expect(screen.queryByText("Show QR code")).toBeNull();
+    expect(signEvent).not.toHaveBeenCalled();
+
+    // One click sends the request; cancelling goes back without an error.
+    fireEvent.click(screen.getByRole("button", { name: "Continue with your signer app" }));
+    expect(await screen.findByText("Approve the request in your signer app…")).toBeTruthy();
+    await waitFor(() => expect(signEvent).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    answer!(new Error("closed"));
+    expect(await screen.findByRole("button", { name: "Continue with your signer app" })).toBeTruthy();
+    expect(screen.queryByText("Sign-in failed")).toBeNull();
+
+    // The other ways stay one click away; forgetting the signer leaves only those.
+    fireEvent.click(screen.getByRole("button", { name: "Use another sign-in method" }));
+    expect(await screen.findByText("Show QR code")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the signer you used before" }));
+    fireEvent.click(screen.getByRole("button", { name: "Forget this signer" }));
+    expect(await screen.findByText("Show QR code")).toBeTruthy();
+    expect(localStorage.getItem("allod.remotesigner")).toBeNull();
+    signEvent.mockRestore();
+  });
+
+  it("asks to confirm with the paired signer app after signing out", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    // Saved by an older version: the pairing inside the signer choice.
+    localStorage.setItem(
+      "allod.signer",
+      JSON.stringify({ kind: "bunker", sk: bytesToHex(generateSecretKey()), remote: pk, relays: [], enc: "nip44" }),
+    );
+    const signEvent = vi
+      .spyOn(Nip46Client.prototype, "signEvent")
+      .mockImplementation(async (t) => finalizeEvent(t, sk));
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/auth/logout": () => null,
+      "/api/auth/challenge": () => ({ challenge: "challenge-1" }),
+      "/api/auth/login": () => ({ token: "t2", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk }),
+    });
+    renderAt("/");
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    const go = await screen.findByRole("button", { name: "Continue with your signer app" });
+    expect(signEvent).not.toHaveBeenCalled();
+    fireEvent.click(go);
+    expect(await screen.findByRole("button", { name: "Sign out" })).toBeTruthy();
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    // The signature told whose key the signer holds.
+    expect(JSON.parse(localStorage.getItem("allod.remotesigner")!).pubkey).toBe(pk);
+    signEvent.mockRestore();
   });
 
   it("signs in directly after a signer is chosen", async () => {

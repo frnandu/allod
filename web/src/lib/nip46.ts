@@ -51,6 +51,7 @@ export class Nip46Client {
   private sub: { close: () => void } | null = null;
   private serial = 0;
   private userPubkey: string | null = null;
+  private closed = false;
   onAuthUrl?: (url: string) => void;
 
   constructor(sk: Uint8Array, session: RemoteSession, pool = new SimplePool()) {
@@ -92,6 +93,7 @@ export class Nip46Client {
   }
 
   async request(method: string, params: string[]): Promise<string> {
+    if (this.closed) throw new Error("closed");
     this.ensureSubscribed();
     const id = `allod-${Date.now().toString(36)}-${++this.serial}`;
     const content = encryptWith(this.session.enc, this.sk, this.session.remote, JSON.stringify({ id, method, params }));
@@ -106,6 +108,8 @@ export class Nip46Client {
       }, REQUEST_TIMEOUT_MS);
       this.pending.set(id, { resolve, reject, timer });
     });
+    // close() may reject it while the request is still being published.
+    reply.catch(() => {});
     const sent = await Promise.allSettled(this.pool.publish(this.session.relays, event));
     if (!sent.some((r) => r.status === "fulfilled")) {
       const p = this.pending.get(id);
@@ -134,7 +138,9 @@ export class Nip46Client {
     return signed;
   }
 
+  /** Drops what is still waiting for the signer; the client cannot be used afterwards. */
   async close() {
+    this.closed = true;
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(new Error("closed"));

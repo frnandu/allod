@@ -1,4 +1,5 @@
 import type { EventTemplate, NostrEvent } from "nostr-tools";
+import { nip19 } from "nostr-tools";
 import * as nip04 from "nostr-tools/nip04";
 import * as nip44 from "nostr-tools/nip44";
 import * as nip49 from "nostr-tools/nip49";
@@ -6,13 +7,17 @@ import type { SimplePool } from "nostr-tools/pool";
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from "nostr-tools/pure";
 import { bytesToHex } from "nostr-tools/utils";
 import { afterEach, describe, expect, it } from "vitest";
-import { waitForNostrConnect, type Encryption } from "./nip46";
+import { Nip46Client, waitForNostrConnect, type Encryption } from "./nip46";
 import {
   chooseLocalKey,
+  choosePairedSigner,
   deleteLocalKey,
+  forgetPairedSigner,
+  forgetSigner,
   localKeySigner,
   lockLocalKey,
   newSecretKey,
+  pairedSigner,
   parseSecretKey,
   restoreSigner,
   saveLocalKey,
@@ -93,6 +98,47 @@ describe("waitForNostrConnect", () => {
     const p = waitForNostrConnect(generateSecretKey(), [], "s", abort.signal);
     abort.abort();
     await expect(p).rejects.toThrow("Pairing cancelled");
+  });
+});
+
+describe("paired signer app", () => {
+  afterEach(() => localStorage.clear());
+
+  const session = { remote: signerPk, relays: ["wss://relay.example"], enc: "nip44" };
+  const clientSk = bytesToHex(generateSecretKey());
+
+  it("stays paired when the signer choice is forgotten, until it is forgotten itself", () => {
+    const pubkey = getPublicKey(userSk);
+    localStorage.setItem("allod.signer", JSON.stringify({ kind: "bunker" }));
+    localStorage.setItem("allod.remotesigner", JSON.stringify({ sk: clientSk, pubkey, ...session }));
+    expect(restoreSigner()?.kind).toBe("bunker");
+
+    forgetSigner();
+    expect(restoreSigner()).toBeNull();
+    expect(pairedSigner()).toEqual({ npub: nip19.npubEncode(pubkey) });
+
+    expect(choosePairedSigner().kind).toBe("bunker");
+    expect(restoreSigner()?.kind).toBe("bunker");
+
+    forgetPairedSigner();
+    expect(pairedSigner()).toBeNull();
+    expect(restoreSigner()).toBeNull();
+    expect(() => choosePairedSigner()).toThrow("No signer app");
+  });
+
+  it("keeps a pairing saved by an older version", () => {
+    localStorage.setItem("allod.signer", JSON.stringify({ kind: "bunker", sk: clientSk, ...session }));
+    forgetSigner();
+    expect(localStorage.getItem("allod.signer")).toBeNull();
+    expect(pairedSigner()).toEqual({ npub: null });
+    expect(JSON.parse(localStorage.getItem("allod.remotesigner")!)).toEqual({ sk: clientSk, ...session });
+  });
+
+  it("sends nothing to the signer once closed", async () => {
+    const { pool } = fakePool("nip44");
+    const client = new Nip46Client(generateSecretKey(), { remote: signerPk, relays: [], enc: "nip44" }, pool);
+    await client.close();
+    await expect(client.signEvent(template)).rejects.toThrow("closed");
   });
 });
 
