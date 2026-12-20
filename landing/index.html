@@ -898,10 +898,15 @@ docker compose up -d</code></pre>
           <button class="copy" type="button">Copy</button>
 <pre><code>echo "26d519cdc077227f8b4343104e080f8918ce7bc783f4c0321d4b3d2342d170c3  allod-android-0.6.0.apk" | sha256sum -c</code></pre>
         </div>
-        <p>The SHA-256 of the signing certificate, for AppVerifier or <code>apksigner verify --print-certs</code>:</p>
+        <p>The APK is signed with a key whose certificate has this SHA-256 (for AppVerifier):</p>
         <div class="cmd">
           <button class="copy" type="button">Copy</button>
 <pre><code>62a7cc013e9467b058bca1f9a3a6efebd62684526bcc458c65cc7c4d253406a2</code></pre>
+        </div>
+        <p>To read it from the file with <code>apksigner</code> (Android SDK build-tools), the line it prints must show the same value:</p>
+        <div class="cmd">
+          <button class="copy" type="button">Copy</button>
+<pre><code>apksigner verify --print-certs allod-android-0.6.0.apk | grep "certificate SHA-256"</code></pre>
         </div>
         <p>The app then updates itself from signed releases on Nostr.</p>
       </li>
