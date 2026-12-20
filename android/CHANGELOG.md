@@ -12,6 +12,13 @@ The app shows the notes as plain text: short one-line bullets, no headings.
 - Failed tap payments say why, and never double-pay
 - Prices show the usual currency symbol on its usual side, or the code if you prefer
 - Fix: "Download and install" reacts at once and only once
+- Fix: a long balance no longer gets cut off, also with large text on a small phone
+- Fix: turning the phone no longer sends you back to Home, and a payment cannot be left halfway with Back
+- Fix: Transactions no longer stops with an error on a repeated entry, and keeps your place after opening one
+- Fix: sheets and dialogs are hidden while the app is locked
+- Pay stays at the bottom of the screen, a failed tap payment says why at once, and a typed address is kept after an error
+- "Copied" shows when you copy, the screen stays on while Receive waits, errors read well in dark mode, buttons have more contrast
+- Quicker screen changes, and a check mark that pops with a tap when paid
 
 ## 0.6.0
 

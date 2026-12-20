@@ -35,6 +35,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TooltipBox
@@ -45,7 +46,6 @@ import androidx.compose.foundation.layout.Box
 import net.allod.wallet.WalletAddress
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.material3.Surface
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -303,11 +303,13 @@ fun ReceiveScreen(nav: Nav) {
         }
     }
     val arriving = awaiting || animate && received != null && tappedAt.value != null
-    if (!arriving || received == null) Box(if (arriving) Modifier.clearAndSetSemantics {} else Modifier) {
+    // A code waiting to be paid stays on screen: the phone must not go dark in front of the payer.
+    val awake = if (received == null) Modifier.keepScreenOn() else Modifier
+    if (!arriving || received == null) Box((if (arriving) Modifier.clearAndSetSemantics {} else Modifier).then(awake)) {
         AppScreen("Receive", onBack = nav::back) { padding ->
             if (received != null) {
                 CenteredColumn(padding) {
-                    SuccessMark()
+                    SuccessMark(haptic = true)
                     Spacer(Modifier.height(24.dp))
                     Text("Received", style = MaterialTheme.typography.headlineSmall)
                     Spacer(Modifier.height(12.dp))
@@ -469,7 +471,8 @@ internal fun ArrivingPane(expected: Long?, fiat: String?, received: Long?, left:
         } else AmountInTheMiddle(
             above = {
                 Column(Modifier.graphicsLayer { alpha = rest }, horizontalAlignment = Alignment.CenterHorizontally) {
-                    SuccessMark()
+                    // Faded in with the rest, and tapped by the phone already (onSettled).
+                    SuccessMark(pop = false)
                     Spacer(Modifier.height(24.dp))
                     Text(if (settled) "Received" else "", style = MaterialTheme.typography.headlineSmall)
                 }
@@ -574,7 +577,7 @@ private fun Bolt12Info() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CodePicker(codes: List<Code>, names: List<WalletAddress>, selected: Code, onPick: (Code) -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Text("Receive with", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             for (c in codes) {
@@ -749,10 +752,11 @@ private fun CodePane(
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        GradientOutlinedButton(onClick = { copyText(ctx, label, code) }) {
-            Icon(AppIcons.Copy, null, Modifier.size(18.dp))
+        var copied by rememberCopied()
+        GradientOutlinedButton(onClick = { copyText(ctx, label, code); copied = true }) {
+            Icon(if (copied) Icons.Default.Check else AppIcons.Copy, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Copy")
+            Text(if (copied) "Copied" else "Copy")
         }
         GradientOutlinedButton(onClick = { shareText(ctx, code) }) {
             Icon(Icons.Default.Share, null, Modifier.size(18.dp))

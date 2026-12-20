@@ -212,7 +212,7 @@ fun WhatsNewSheet(nav: Nav, info: Updater.WhatsNew, onClose: () -> Unit) {
     }
     LaunchedEffect(Unit) { total = net.allod.wallet.update.AppZaps.total() }
 
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose) {
+    AppBottomSheet(onDismissRequest = onClose) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),

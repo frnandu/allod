@@ -2,6 +2,7 @@ package net.allod.wallet.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,6 +10,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import net.allod.wallet.Wallets
@@ -76,9 +79,15 @@ class Nav {
     }
 }
 
+/** How long one screen takes to give way to the next: screens are changed all the time. */
+internal const val SCREEN_FADE_IN_MS = 180
+internal const val SCREEN_FADE_OUT_MS = 120
+
 @Composable
 fun AppNav(nav: Nav) {
-    BackHandler(enabled = nav.stack.size > 1) { nav.back() }
+    // Behind the lock screen Back is not for the screens: it leaves the app as it does anywhere.
+    val locked by net.allod.wallet.AppLock.locked.collectAsState()
+    BackHandler(enabled = nav.stack.size > 1 && !locked) { nav.back() }
     val saveable = rememberSaveableStateHolder()
     // The phones often still touch while a payment is confirmed: reading the same code again
     // must not start over.
@@ -90,12 +99,12 @@ fun AppNav(nav: Nav) {
             // Home and Transactions sit side by side (swipe between them); the rest fade.
             when {
                 initialState == Route.Home && targetState == Route.Transactions ->
-                    slideInHorizontally { it } togetherWith slideOutHorizontally { -it / 3 } + fadeOut()
+                    slideInHorizontally { it } togetherWith slideOutHorizontally { -it / 3 } + fadeOut(tween(SCREEN_FADE_OUT_MS))
                 initialState == Route.Transactions && targetState == Route.Home ->
-                    slideInHorizontally { -it / 3 } + fadeIn() togetherWith slideOutHorizontally { it }
+                    slideInHorizontally { -it / 3 } + fadeIn(tween(SCREEN_FADE_IN_MS)) togetherWith slideOutHorizontally { it }
                 // Both show the amount on its way to the other phone, at the same place.
                 targetState.let { it is Route.Paid && it.tapped } -> EnterTransition.None togetherWith ExitTransition.None
-                else -> fadeIn() togetherWith fadeOut()
+                else -> fadeIn(tween(SCREEN_FADE_IN_MS)) togetherWith fadeOut(tween(SCREEN_FADE_OUT_MS))
             }
         },
         label = "screen",

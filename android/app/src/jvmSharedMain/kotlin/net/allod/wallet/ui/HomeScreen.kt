@@ -32,7 +32,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -182,23 +181,27 @@ fun HomeScreen(nav: Nav) {
                     Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    // Little padding inside: with large text both words must still fit side by side.
+                    val inside = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)
                     FilledTonalButton(
                         onClick = { nav.go(Route.Receive) },
                         modifier = Modifier.weight(1f).height(64.dp),
                         shape = RoundedCornerShape(20.dp),
+                        contentPadding = inside,
                     ) {
                         Icon(AppIcons.ArrowDown, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Receive", style = MaterialTheme.typography.titleMedium)
+                        Text("Receive", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     }
                     GradientButton(
                         onClick = { nav.go(Route.Send(null)) },
                         modifier = Modifier.weight(1f).height(64.dp),
                         shape = RoundedCornerShape(20.dp),
+                        contentPadding = inside,
                     ) {
                         Icon(AppIcons.ArrowUp, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Send", style = MaterialTheme.typography.titleMedium)
+                        Text("Send", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                     }
                 }
             }
@@ -206,7 +209,7 @@ fun HomeScreen(nav: Nav) {
     }
 
     if (switcher) {
-        ModalBottomSheet(onDismissRequest = { switcher = false }) {
+        AppBottomSheet(onDismissRequest = { switcher = false }) {
             Column(Modifier.padding(bottom = 24.dp)) {
                 Text("Wallets", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                 for (w in wallets) {
@@ -267,12 +270,13 @@ private fun BalanceDisplay(sats: Long) {
     ) {
         when {
             mode == BalanceView.Mode.HIDDEN -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(BalanceView.MASK, style = heroStyle(4), fontWeight = FontWeight.ExtraBold)
+                Text(BalanceView.MASK, style = heroStyle(4), fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 Text("Tap to show", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // Fiat view without a currency (turned off since): sats instead.
             mode == BalanceView.Mode.FIAT && currency != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(fiat ?: "…", style = heroStyle((fiat ?: "…").length), fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                val shown = fiat ?: "…"
+                FitToWidth(heroStyle(shown.length).copy(fontWeight = FontWeight.ExtraBold), shown) { style -> Text(shown, style = style, maxLines = 1, softWrap = false) }
                 Text(net.allod.wallet.formatSats(sats), style = heroSecondStyle(), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             else -> AmountDisplay(sats, hero = true)

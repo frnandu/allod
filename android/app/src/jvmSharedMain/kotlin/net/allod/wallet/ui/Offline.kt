@@ -1,6 +1,5 @@
 package net.allod.wallet.ui
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,7 +32,7 @@ fun OfflineIndicator(walletId: String) {
         Icon(AppIcons.CloudOff, title, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (details) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { details = false },
             confirmButton = { TextButton(onClick = { details = false }) { Text("OK") } },
             title = { Text(title) },

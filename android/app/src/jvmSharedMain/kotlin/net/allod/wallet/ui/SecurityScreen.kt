@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -180,7 +179,7 @@ fun SecurityScreen(nav: Nav) {
     if (amountDialog) {
         var text by remember { mutableStateOf(threshold.toString()) }
         val value = text.filter(Char::isDigit).toLongOrNull()
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { amountDialog = false },
             title = { Text("Ask above") },
             // Any amount, also between or beyond the slider's steps.

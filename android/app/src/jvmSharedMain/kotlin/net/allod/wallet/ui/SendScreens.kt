@@ -81,7 +81,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import net.allod.wallet.formatSats
 import net.allod.wallet.pay.Bip353Exception
 import net.allod.wallet.pay.HumanName
@@ -102,6 +101,8 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var typing by remember { mutableStateOf(false) }
+    // What was typed stays when it could not be paid: a mistyped address is corrected, not typed again.
+    var typed by rememberSaveable { mutableStateOf("") }
     // A code that just failed is not tried again while it stays in view.
     var lastFailed by remember { mutableStateOf<Pair<String, Long>?>(null) }
 
@@ -154,7 +155,8 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
         title = "Send",
         hint = "Point at an invoice, offer or address",
         cameraReason = "Allow the camera to scan invoices, offers and addresses, or use the buttons below.",
-        active = busy == null && !typing,
+        // Not behind the lock screen: a code read there would carry on to the next screen unseen.
+        active = busy == null && !typing && !locked,
         // A link opened from elsewhere goes straight on: no camera prompt for it.
         askCamera = initial.isNullOrBlank(),
         busy = busy,
@@ -174,17 +176,16 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
     LaunchedEffect(Unit) { if (!initial.isNullOrBlank()) resolve(initial) }
 
     if (typing) {
-        var text by remember { mutableStateOf("") }
         val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { typing = false }) {
+        AppBottomSheet(onDismissRequest = { typing = false }) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Pay to", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
+                    value = typed,
+                    onValueChange = { typed = it },
                     label = { Text("Invoice, offer, address or bitcoin: link") },
                     placeholder = { Text("lno1…, lnbc1…, name@domain") },
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
@@ -195,7 +196,7 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
                     ),
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
                         typing = false
-                        resolve(text)
+                        resolve(typed)
                     }),
                 )
                 Text(
@@ -206,9 +207,9 @@ fun SendScreen(nav: Nav, initial: String?, presetSats: Long? = null) {
                 GradientButton(
                     onClick = {
                         typing = false
-                        resolve(text)
+                        resolve(typed)
                     },
-                    enabled = text.isNotBlank(),
+                    enabled = typed.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) { Text("Continue") }
             }
@@ -479,12 +480,23 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
             sending = null
             failed = null
         }
-        BackHandler(enabled = why != null, onBack = again)
+        // The payment is on its way: Back does not leave it. Once it failed, Back is "Try again".
+        BackHandler(enabled = true) { if (why != null) again() }
         if (why != null && melted) {
             FailedPane(why, sats, written, target.recipient, onAgain = again, onClose = nav::home, onTransactions = { nav.reset(); nav.go(Route.Transactions) })
             return
         }
         AmountInTheMiddle(
+            // The reason is there as the payment fails; the melting amount is only what goes with it.
+            below = {
+                if (why != null) {
+                    Column(Modifier.padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(why.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Danger)
+                        Spacer(Modifier.height(4.dp))
+                        Text(why.what, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            },
             bottom = {
                 Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
                     if (why == null) Text("Sending…", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -494,9 +506,14 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
         return
     }
 
-    AppScreen("Confirm payment", onBack = nav::back) { padding ->
+    val sats = fixed ?: fiatEstimate ?: amount
+    // Not while paying: leaving would drop the answer to a payment that may still go through.
+    BackHandler(enabled = paying) {}
+    AppScreen("Confirm payment", onBack = if (paying) ({}) else nav::back) { padding ->
+      // Pay stays at the bottom, in reach, whatever is above it (the keyboard, a note, warnings).
+      Column(Modifier.fillMaxSize().padding(padding)) {
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (fixed != null) {
@@ -587,7 +604,6 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                     Text(w, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            val sats = fixed ?: fiatEstimate ?: amount
             if (balance != null && sats != null && sats > balance) {
                 Text("More than the balance (${formatSats(balance)})", color = Danger, style = MaterialTheme.typography.bodyMedium)
             }
@@ -599,7 +615,6 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            ErrorText(error)
             if (unknown != null) {
                 Surface(color = Tint.warnBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -616,7 +631,22 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                         TextButton(onClick = { nav.reset(); nav.go(Route.Transactions) }) { Text("Open transactions") }
                     }
                 }
-                return@Column
+            }
+        }
+        if (unknown == null) Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp)) {
+            // Next to the button, where it is seen however far the details are scrolled.
+            if (error != null) {
+                ErrorText(error)
+                Spacer(Modifier.height(12.dp))
+            }
+            if (paying) {
+                Text(
+                    "This can take a minute. Stay here to see how it went.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                )
             }
             GradientButton(
                 onClick = {
@@ -670,6 +700,7 @@ fun ConfirmScreen(nav: Nav, resolved: PayTarget, presetSats: Long? = null, tappe
                 }
             }
         }
+      }
     }
 
     if (picking) {
@@ -692,7 +723,7 @@ private fun WalletPicker(target: PayTarget, selectedId: String, onPick: (String)
     val wallets by Wallets.list.collectAsState()
     val balances by Wallets.balances.collectAsState()
     LaunchedEffect(Unit) { wallets.forEach { w -> launch { runCatching { Wallets.refreshBalance(w.id) } } } }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AppBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(bottom = 24.dp)) {
             Text("Pay from", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
             for (w in wallets) {
@@ -741,7 +772,7 @@ fun PaidScreen(nav: Nav, amountMsat: Long, feesMsat: Long?, recipient: String?, 
     AppScreen("", onBack = null) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.weight(1f).fillMaxWidth().then(if (tapped) Modifier.fadesIn() else Modifier), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                SuccessMark()
+                SuccessMark(haptic = true)
                 Spacer(Modifier.height(24.dp))
                 Text("Paid", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
@@ -821,9 +852,20 @@ private fun FailureMark() {
     }
 }
 
+/**
+ * The check mark of a payment that is done: it pops in (unless animations are off or `pop` is
+ * false, for a mark that is faded in around it), and `haptic` taps the phone once.
+ */
 @Composable
-fun SuccessMark() {
-    Surface(shape = CircleShape, color = Tint.positiveBg, modifier = Modifier.size(112.dp)) {
+fun SuccessMark(pop: Boolean = true, haptic: Boolean = false) {
+    val animate = pop && animationsEnabled(LocalContext.current)
+    val scale = remember { Animatable(if (animate) 0.6f else 1f) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    LaunchedEffect(Unit) {
+        if (haptic) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+        if (animate) scale.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 380f))
+    }
+    Surface(shape = CircleShape, color = Tint.positiveBg, modifier = Modifier.size(112.dp).graphicsLayer { scaleX = scale.value; scaleY = scale.value }) {
         Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.Check, null, Modifier.size(64.dp), tint = Positive) }
     }
 }

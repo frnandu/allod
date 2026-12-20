@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -199,7 +198,7 @@ private fun AddressDialog(
     var failedFor by remember { mutableStateOf<String?>(null) }
     val value = text.trim().lowercase()
     val name = net.allod.wallet.pay.HumanName.parse(value)
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Lightning address") },
         text = {
@@ -379,7 +378,7 @@ fun PaymentSettingsScreen(nav: Nav) {
 
     if (dnsDialog) {
         var value by remember { mutableStateOf(dns) }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { dnsDialog = false },
             title = { Text("DNS server") },
             text = { OutlinedTextField(value, { value = it.trim() }, label = { Text("IP address[:port]") }, singleLine = true) },
@@ -467,7 +466,7 @@ fun WalletListScreen(nav: Nav) {
 private fun RelayRow(url: String, state: RelayState, divider: Boolean) {
     val (label, color) = when (state) {
         RelayState.ONLINE -> "Online" to Positive
-        RelayState.CONNECTING -> "Connecting" to Color(0xFFF57C00) // orange
+        RelayState.CONNECTING -> "Connecting" to Tint.warn
         RelayState.OFFLINE -> "Offline" to Danger
     }
     if (divider) HorizontalDivider(Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -612,7 +611,7 @@ fun WalletDetailScreen(nav: Nav, id: String) {
     }
     if (rename) {
         var name by remember { mutableStateOf(w.name) }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { rename = false },
             title = { Text("Wallet name") },
             text = { OutlinedTextField(name, { name = it.take(40) }, singleLine = true) },
@@ -621,7 +620,7 @@ fun WalletDetailScreen(nav: Nav, id: String) {
         )
     }
     if (confirmExport) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { confirmExport = false },
             title = { Text("Export ${w.name}'s connection?") },
             text = {
@@ -655,7 +654,7 @@ fun WalletDetailScreen(nav: Nav, id: String) {
         )
     }
     if (confirmRemove) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { confirmRemove = false },
             title = { Text("Remove ${w.name}?") },
             text = { Text("This phone forgets the connection and stops its notifications. The funds stay in the wallet; revoke the connection in the wallet too if it should no longer work.") },
