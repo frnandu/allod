@@ -857,6 +857,9 @@ export interface GossipSidecarStatus {
     last_scan_secs?: number | null;
     last_scan_height?: number | null;
     last_scan_txouts?: number | null;
+    /** When the checks were last brought up to bitcoind's tip, and that block's height. */
+    checked_at?: number | null;
+    checked_height?: number | null;
     unspent_channels: number;
     missing_channels: number;
     pending_channels: number;

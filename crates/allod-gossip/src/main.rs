@@ -2,6 +2,7 @@
 //! funding outputs against bitcoind's UTXO set, and serves the result to ldk-node as
 //! Rapid Gossip Sync snapshots (SPEC §2.3.2, rule 5).
 
+mod follow;
 mod peers;
 mod rgs;
 mod verify;
@@ -39,6 +40,7 @@ use rand::seq::SliceRandom;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
+use crate::follow::{BlockRef, Closure, Followed, FundingChecks};
 use crate::peers::{Candidate, Source};
 use crate::rgs::{Inclusion, SnapshotStats};
 use crate::verify::{Bitcoind, ChainSync, Check, Verdict};
@@ -63,12 +65,15 @@ const SUMMARY_INTERVAL: Duration = Duration::from_secs(300);
 /// peers to go quiet; a saved graph is served meanwhile, but checking it alone would leave
 /// out every channel the peers are still sending.
 const LIVE_SYNC_WAIT: Duration = Duration::from_secs(900);
+/// How often the funding checks look for new blocks and new channels.
+const FOLLOW_INTERVAL: Duration = Duration::from_secs(15);
+/// Following the chain may fail this long (bitcoind restarting, or busy) before the status
+/// reports it.
+const FOLLOW_GRACE: Duration = Duration::from_secs(300);
 /// A scan runs before its interval is up once this many channels wait for one...
 const EARLY_RESCAN_PENDING: usize = 250;
 /// ...and at least this long after the previous scan (each one reads the whole UTXO set).
 const EARLY_RESCAN_AFTER: Duration = Duration::from_secs(300);
-/// How often the scan loop checks whether the next scan is due.
-const RESCAN_POLL: Duration = Duration::from_secs(30);
 /// How long `ALLOD_GOSSIP_VERIFY=auto` waits for bitcoind before serving unverified.
 const BITCOIND_WAIT_ATTEMPTS: u32 = 24;
 
@@ -109,8 +114,10 @@ struct Args {
     bitcoind_user: String,
     #[arg(long, env = "BITCOIND_RPC_PASS", default_value = "", hide_env_values = true)]
     bitcoind_pass: String,
-    /// Seconds between UTXO scans. Each scan reads the whole UTXO set (minutes).
-    #[arg(long, env = "ALLOD_GOSSIP_SCAN_INTERVAL_SECS", default_value_t = 1800)]
+    /// Seconds between full UTXO scans. Each one reads the whole UTXO set (minutes). New
+    /// blocks and new channels are checked as they come; a scan catches what that cannot,
+    /// such as a channel whose funding block is pruned.
+    #[arg(long, env = "ALLOD_GOSSIP_SCAN_INTERVAL_SECS", default_value_t = 86_400)]
     scan_interval_secs: u64,
     /// The graph counts as synced once it has not changed for this long.
     #[arg(long, env = "ALLOD_GOSSIP_SETTLE_SECS", default_value_t = 45)]
@@ -171,6 +178,9 @@ struct VerifyStatus {
     last_scan_secs: Option<u64>,
     last_scan_height: Option<u32>,
     last_scan_txouts: Option<u64>,
+    /// When the checks were last brought up to bitcoind's tip, and that block's height.
+    checked_at: Option<u64>,
+    checked_height: Option<u32>,
     unspent_channels: usize,
     missing_channels: usize,
     pending_channels: usize,
@@ -229,9 +239,23 @@ struct PeerStatus {
 
 #[derive(Serialize, Deserialize, Default)]
 struct StoredVerdicts {
+    /// Height and time of the last full scan.
     height: Option<u32>,
     scanned_at: Option<u64>,
+    /// The block the checks hold for. Absent in a file from a version that only scanned.
+    #[serde(default)]
+    tip: Option<BlockRef>,
+    #[serde(default)]
+    closures: Vec<Closure>,
     verdicts: Vec<(u64, Verdict)>,
+}
+
+#[derive(Default)]
+struct ToCheck {
+    checks: Vec<Check>,
+    /// Left out: no signed announcement kept, or keys that are not valid points.
+    unannounced: usize,
+    bad_keys: usize,
 }
 
 struct App {
@@ -258,7 +282,7 @@ struct App {
     live_synced: AtomicBool,
     settle: Duration,
     ready_at: AtomicU64,
-    verdicts: RwLock<HashMap<u64, Verdict>>,
+    checks: RwLock<FundingChecks>,
     status: Mutex<Status>,
     /// The last snapshot built, reused for [`SNAPSHOT_CACHE`] and then dropped.
     snapshot: Mutex<Option<(Instant, Bytes)>>,
@@ -356,7 +380,7 @@ impl App {
     fn ready(&self) -> bool {
         self.settled.load(Ordering::Relaxed)
             && match self.verify_state() {
-                VERIFY_ON => !self.verdicts.read().expect("lock").is_empty(),
+                VERIFY_ON => !self.checks.read().expect("lock").verdicts.is_empty(),
                 VERIFY_OFF => true,
                 _ => false,
             }
@@ -371,16 +395,18 @@ impl App {
         }
         if self.bitcoind.is_some() {
             let status = self.status.lock().expect("lock").verify.clone();
-            let stored = StoredVerdicts {
-                height: status.last_scan_height,
-                scanned_at: status.last_scan_finished_at,
-                verdicts: self
-                    .verdicts
-                    .read()
-                    .expect("lock")
-                    .iter()
-                    .map(|(k, v)| (*k, *v))
-                    .collect(),
+            let stored = {
+                let checks = self.checks.read().expect("lock");
+                StoredVerdicts {
+                    // Taken with the tip: a scan may finish between the two locks.
+                    height: checks
+                        .tip
+                        .map_or(status.last_scan_height, |_| Some(checks.scan_height)),
+                    scanned_at: status.last_scan_finished_at,
+                    tip: checks.tip,
+                    closures: checks.closures.clone(),
+                    verdicts: checks.verdicts.iter().map(|(k, v)| (*k, *v)).collect(),
+                }
             };
             if let Err(e) = write_atomic_with(&self.data_dir.join(VERDICTS_FILE), |out| {
                 serde_json::to_writer(out, &stored).map_err(std::io::Error::other)
@@ -397,10 +423,17 @@ impl App {
             return;
         };
         let count = stored.verdicts.len();
-        *self.verdicts.write().expect("lock") = stored.verdicts.into_iter().collect();
+        *self.checks.write().expect("lock") = FundingChecks {
+            verdicts: stored.verdicts.into_iter().collect(),
+            tip: stored.tip,
+            scan_height: stored.height.unwrap_or(0),
+            closures: stored.closures,
+            ..Default::default()
+        };
         let mut status = self.status.lock().expect("lock");
         status.verify.last_scan_height = stored.height;
         status.verify.last_scan_finished_at = stored.scanned_at;
+        status.verify.checked_height = stored.tip.map(|t| t.height);
         tracing::info!(channels = count, height = ?stored.height, "loaded saved funding checks");
     }
 
@@ -409,11 +442,11 @@ impl App {
         let graph = self.graph.read_only();
         let channels = graph.channels().len();
         let nodes = graph.nodes().len();
-        let verdicts = self.verdicts.read().expect("lock");
+        let checks = self.checks.read().expect("lock");
         let (mut unspent, mut missing, mut pending, mut capacity) = (0, 0, 0, 0u64);
         for scid in graph.channels().unordered_iter().map(|(scid, _)| scid) {
-            match verdicts.get(scid) {
-                Some(Verdict::Unspent { funding_sats }) => {
+            match checks.verdicts.get(scid) {
+                Some(Verdict::Unspent { funding_sats, .. }) => {
                     unspent += 1;
                     capacity += funding_sats;
                 }
@@ -421,7 +454,7 @@ impl App {
                 None => pending += 1,
             }
         }
-        drop(verdicts);
+        drop(checks);
         drop(graph);
         let mut status = self.status.lock().expect("lock");
         status.graph_channels = channels;
@@ -456,11 +489,38 @@ impl App {
         status.verify.unspent_capacity_sats = capacity;
     }
 
-    /// Channels in the graph that no funding scan has checked yet.
-    fn pending_channels(&self) -> usize {
+    /// Channels to check, with the funding script their announcement implies: all of them,
+    /// or only those without a verdict.
+    fn channels_to_check(&self, only_new: bool) -> ToCheck {
         let graph = self.graph.read_only();
-        let verdicts = self.verdicts.read().expect("lock");
-        graph.channels().unordered_iter().filter(|(scid, _)| !verdicts.contains_key(*scid)).count()
+        let checks = self.checks.read().expect("lock");
+        let mut out = ToCheck::default();
+        for (scid, info) in graph.channels().unordered_iter() {
+            if only_new && checks.verdicts.contains_key(scid) {
+                continue;
+            }
+            // Channels from a loaded graph always carry their signed announcement; one
+            // without it cannot be checked and is never served while checks are on.
+            let Some(announcement) = info.announcement_message.as_ref() else {
+                out.unannounced += 1;
+                continue;
+            };
+            let contents = &announcement.contents;
+            match verify::funding_script(&contents.bitcoin_key_1, &contents.bitcoin_key_2) {
+                Some(script_pubkey) => out.checks.push(Check { scid: *scid, script_pubkey }),
+                None => out.bad_keys += 1,
+            }
+        }
+        out
+    }
+
+    /// Forgets the checks of channels that left the graph: one announced again under the
+    /// same id may name other keys, so it is checked again.
+    fn forget_removed_channels(&self) {
+        let graph = self.graph.read_only();
+        let mut checks = self.checks.write().expect("lock");
+        checks.verdicts.retain(|scid, _| graph.channel(*scid).is_some());
+        checks.unavailable.retain(|scid| graph.channel(*scid).is_some());
     }
 
     /// The graph's counts have not changed for the settle time.
@@ -503,20 +563,20 @@ impl App {
     fn build_snapshot(&self) -> (Bytes, SnapshotStats, u64) {
         let started = Instant::now();
         // Read under the lock rather than cloned: a build takes tens of milliseconds.
-        let verdicts = self.verdicts.read().expect("lock");
+        let checks = self.checks.read().expect("lock");
         let verify = self.verify_state() == VERIFY_ON;
         let (bytes, stats) = rgs::encode(&self.graph, self.chain_hash, unix_now(), |scid| {
             if !verify {
                 return Inclusion::Include { funding_sats: None };
             }
-            match verdicts.get(&scid) {
-                Some(Verdict::Unspent { funding_sats }) => {
+            match checks.verdicts.get(&scid) {
+                Some(Verdict::Unspent { funding_sats, .. }) => {
                     Inclusion::Include { funding_sats: Some(*funding_sats) }
                 }
                 _ => Inclusion::Skip,
             }
         });
-        drop(verdicts);
+        drop(checks);
         (Bytes::from(bytes), stats, started.elapsed().as_millis() as u64)
     }
 
@@ -829,32 +889,95 @@ fn spawn_background(app: Arc<App>, scan_interval: Duration) {
                 return;
             }
             wait_for_live_sync(&a).await;
-            loop {
-                wait_for_chain_sync(&a, &bitcoind).await;
-                match run_scan(&a, &bitcoind).await {
-                    Ok(()) => {
-                        a.mark_ready_if_needed();
-                        tracing::info!(
-                            in_secs = scan_interval.as_secs(),
-                            early_when_pending = EARLY_RESCAN_PENDING,
-                            "next funding scan scheduled"
-                        );
-                        wait_for_next_scan(&a, scan_interval).await;
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "funding scan failed");
-                        a.status.lock().expect("lock").verify.last_error = Some(e);
-                        a.mark_ready_if_needed();
-                        tracing::info!(
-                            in_secs = SCAN_RETRY.as_secs(),
-                            "funding scan retry scheduled"
-                        );
-                        tokio::time::sleep(SCAN_RETRY).await;
-                    }
-                }
-            }
+            keep_checks_current(&a, &bitcoind, scan_interval).await;
         });
     }
+}
+
+/// Follows the chain block by block and checks new channels as they are announced; runs a
+/// full scan first when there is nothing to follow from, then once per `scan_interval` and
+/// whenever following cannot answer.
+async fn keep_checks_current(app: &Arc<App>, bitcoind: &Bitcoind, scan_interval: Duration) {
+    let mut last_attempt: Option<Instant> = None;
+    let mut failing_since: Option<Instant> = None;
+    loop {
+        let (lost, waiting) = match follow_once(app, bitcoind).await {
+            Ok((lost, waiting)) => {
+                if failing_since.take().is_some_and(|t| t.elapsed() >= FOLLOW_GRACE) {
+                    app.status.lock().expect("lock").verify.last_error = None;
+                }
+                (lost, waiting)
+            }
+            Err(e) => {
+                let since = *failing_since.get_or_insert_with(Instant::now);
+                tracing::debug!(error = %e, "funding checks could not follow the chain");
+                if since.elapsed() >= FOLLOW_GRACE {
+                    let mut status = app.status.lock().expect("lock");
+                    if status.verify.last_error.is_none() {
+                        tracing::warn!(error = %e, "funding checks cannot follow the chain");
+                    }
+                    status.verify.last_error = Some(e);
+                }
+                (None, 0)
+            }
+        };
+        let last_scan = app.status.lock().expect("lock").verify.last_scan_finished_at;
+        let since_scan = Duration::from_secs(unix_now().saturating_sub(last_scan.unwrap_or(0)));
+        let reason =
+            lost.or_else(|| rescan_due(since_scan, scan_interval, waiting, app.graph_quiet()));
+        if let Some(reason) = reason {
+            if last_attempt.is_none_or(|t| t.elapsed() >= SCAN_RETRY) {
+                tracing::info!(reason, waiting, "full funding scan starts");
+                wait_for_chain_sync(app, bitcoind).await;
+                if let Err(e) = run_scan(app, bitcoind).await {
+                    tracing::warn!(
+                        error = %e,
+                        retry_secs = SCAN_RETRY.as_secs(),
+                        "funding scan failed"
+                    );
+                    app.status.lock().expect("lock").verify.last_error = Some(e);
+                }
+                last_attempt = Some(Instant::now());
+                app.mark_ready_if_needed();
+            }
+        }
+        tokio::time::sleep(FOLLOW_INTERVAL).await;
+    }
+}
+
+/// Brings the checks to bitcoind's tip and checks new channels. Returns why a full scan is
+/// needed, if it is, and how many channels wait for one.
+async fn follow_once(
+    app: &Arc<App>,
+    bitcoind: &Bitcoind,
+) -> Result<(Option<&'static str>, usize), String> {
+    let (blocks, closed) = match follow::follow_blocks(bitcoind, &app.checks).await? {
+        Followed::Current { blocks, closed } => (blocks, closed),
+        Followed::Lost(reason) => return Ok((Some(reason), 0)),
+    };
+    app.forget_removed_channels();
+    let new = app.channels_to_check(true).checks;
+    let checked = follow::check_new(bitcoind, &app.checks, new).await?;
+    let height = app.checks.read().expect("lock").tip.map(|t| t.height);
+    {
+        let mut status = app.status.lock().expect("lock");
+        status.verify.checked_at = Some(unix_now());
+        status.verify.checked_height = height;
+    }
+    if closed + checked.unspent + checked.missing > 0 {
+        tracing::info!(
+            height,
+            blocks,
+            closed,
+            new_unspent = checked.unspent,
+            new_missing = checked.missing,
+            waiting_for_scan = checked.waiting,
+            "funding checks updated"
+        );
+        // New funding data: the next request gets a fresh snapshot.
+        *app.snapshot.lock().expect("lock") = None;
+    }
+    Ok((None, checked.waiting))
 }
 
 /// Holds the first funding scan until peers have delivered their gossip, so channels
@@ -878,8 +1001,9 @@ async fn wait_for_live_sync(app: &Arc<App>) {
     }
 }
 
-/// Why the next scan is due, if it is: its interval is up, or enough channels wait for a
-/// check, the last scan is a while ago and the graph is not changing right now.
+/// Why the next full scan is due, if it is: its interval is up, or enough channels wait for
+/// one (their funding blocks are pruned), the last scan is a while ago and the graph is not
+/// changing right now.
 fn rescan_due(
     since_last: Duration,
     interval: Duration,
@@ -892,25 +1016,6 @@ fn rescan_due(
         Some("unchecked channels")
     } else {
         None
-    }
-}
-
-async fn wait_for_next_scan(app: &Arc<App>, interval: Duration) {
-    let started = Instant::now();
-    loop {
-        tokio::time::sleep(RESCAN_POLL.min(interval.saturating_sub(started.elapsed()))).await;
-        let since_last = started.elapsed();
-        let pending = if since_last >= EARLY_RESCAN_AFTER { app.pending_channels() } else { 0 };
-        if let Some(reason) = rescan_due(since_last, interval, pending, app.graph_quiet()) {
-            if reason != "interval" {
-                tracing::info!(
-                    pending,
-                    after_secs = since_last.as_secs(),
-                    "funding scan starts early: channels are waiting for a check"
-                );
-            }
-            return;
-        }
     }
 }
 
@@ -981,25 +1086,7 @@ async fn wait_for_chain_sync(app: &Arc<App>, bitcoind: &Bitcoind) {
 }
 
 async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
-    let (checks, unannounced, bad_keys) = {
-        let graph = app.graph.read_only();
-        let mut checks = Vec::new();
-        let (mut unannounced, mut bad_keys) = (0usize, 0usize);
-        for (scid, info) in graph.channels().unordered_iter() {
-            // Channels from a loaded graph always carry their signed announcement; one
-            // without it cannot be checked and is never served while checks are on.
-            let Some(announcement) = info.announcement_message.as_ref() else {
-                unannounced += 1;
-                continue;
-            };
-            let contents = &announcement.contents;
-            match verify::funding_script(&contents.bitcoin_key_1, &contents.bitcoin_key_2) {
-                Some(script_pubkey) => checks.push(Check { scid: *scid, script_pubkey }),
-                None => bad_keys += 1,
-            }
-        }
-        (checks, unannounced, bad_keys)
-    };
+    let ToCheck { checks, unannounced, bad_keys } = app.channels_to_check(false);
     let previous_txouts = app.status.lock().expect("lock").verify.last_scan_txouts;
     let started = Instant::now();
     {
@@ -1060,13 +1147,14 @@ async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
     let secs = started.elapsed().as_secs();
     // Compared under the lock rather than against a copy of the previous checks.
     let (unspent, capacity, newly_missing, newly_unspent, first_seen) = {
-        let previous = app.verdicts.read().expect("lock");
+        let checks = app.checks.read().expect("lock");
+        let previous = &checks.verdicts;
         let (mut unspent, mut capacity, mut newly_missing, mut newly_unspent, mut first_seen) =
             (0usize, 0u64, 0usize, 0usize, 0usize);
         for (scid, verdict) in &scan.verdicts {
             let before = previous.get(scid);
             match verdict {
-                Verdict::Unspent { funding_sats } => {
+                Verdict::Unspent { funding_sats, .. } => {
                     unspent += 1;
                     capacity += funding_sats;
                     if matches!(before, Some(Verdict::Missing)) {
@@ -1110,9 +1198,11 @@ async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
         status.verify.last_scan_secs = Some(secs);
         status.verify.last_scan_height = Some(scan.height);
         status.verify.last_scan_txouts = Some(scan.txouts);
+        status.verify.checked_at = Some(unix_now());
+        status.verify.checked_height = Some(scan.height);
         status.verify.last_error = None;
     }
-    *app.verdicts.write().expect("lock") = scan.verdicts;
+    app.checks.write().expect("lock").replace(scan);
     // New funding data: the next request gets a fresh snapshot.
     *app.snapshot.lock().expect("lock") = None;
     let a = Arc::clone(app);
@@ -1297,7 +1387,7 @@ async fn main() {
         live_synced: AtomicBool::new(false),
         settle: Duration::from_secs(args.settle_secs.max(5)),
         ready_at: AtomicU64::new(0),
-        verdicts: RwLock::new(HashMap::new()),
+        checks: RwLock::new(FundingChecks::default()),
         status: Mutex::new(Status {
             network: args.network.clone(),
             started_at: unix_now(),
@@ -1356,6 +1446,27 @@ mod tests {
         assert_eq!(rescan_due(at(60), interval, 4714, true), None);
         assert_eq!(rescan_due(at(600), interval, 4714, false), None);
         assert_eq!(rescan_due(at(600), interval, EARLY_RESCAN_PENDING - 1, true), None);
+    }
+
+    #[test]
+    fn saved_checks_of_older_versions_load_without_a_block_to_follow_from() {
+        let old = r#"{"height":900000,"scanned_at":1,
+            "verdicts":[[1,{"Unspent":{"funding_sats":5}}],[2,"Missing"]]}"#;
+        let stored: StoredVerdicts = serde_json::from_str(old).unwrap();
+        assert_eq!(stored.tip, None);
+        assert!(matches!(stored.verdicts[0].1, Verdict::Unspent { funding_sats: 5, .. }));
+
+        let hash = "00000000000000000001215cda883305caf54fe0355d96192f64d6608a53eb8e";
+        let txid = "ab".repeat(32).parse().unwrap();
+        let new = StoredVerdicts {
+            tip: Some(BlockRef { height: 980_912, hash: hash.parse().unwrap() }),
+            verdicts: vec![(1, Verdict::Unspent { funding_sats: 5, txid })],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(json.contains(hash), "{json}");
+        let back: StoredVerdicts = serde_json::from_str(&json).unwrap();
+        assert_eq!((back.tip, back.verdicts), (new.tip, new.verdicts));
     }
 
     #[test]

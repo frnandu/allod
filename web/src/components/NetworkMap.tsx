@@ -266,6 +266,8 @@ function SidecarDetails({ sidecar }: { sidecar: GossipSidecarStatus }) {
         <p className="text-xs text-muted">
           {verify.scanning
             ? `Checking channels against the chain${verify.scan_progress != null ? ` (${Math.round(verify.scan_progress)}%)` : ""}…`
+            : verify.checked_at
+              ? `Channels checked ${ago(verify.checked_at)}${verify.checked_height ? ` at block ${verify.checked_height.toLocaleString()}` : ""}${verify.last_scan_finished_at ? `; last full scan ${ago(verify.last_scan_finished_at)}` : ""}.`
             : verify.last_scan_finished_at
               ? `Channels checked ${ago(verify.last_scan_finished_at)}${verify.last_scan_height ? ` at block ${verify.last_scan_height.toLocaleString()}` : ""}${verify.last_scan_secs != null ? ` in ${duration(verify.last_scan_secs)}` : ""}.`
               : "Channels not checked yet."}{" "}

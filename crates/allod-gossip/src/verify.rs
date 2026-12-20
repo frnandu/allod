@@ -5,12 +5,19 @@
 //! the UTXO set then finds every still-unspent funding output with its txid, output
 //! index, amount and confirmation height. This works on a pruned node: it reads the
 //! chainstate, never old blocks.
+//!
+//! That pass costs bitcoind minutes of CPU, so it only runs on a first start, once a day
+//! and where blocks cannot answer. In between, [`crate::follow`] keeps the result current
+//! from each new block and checks new channels one by one.
 
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::time::Duration;
 
+use lightning::bitcoin::consensus::encode::deserialize_hex;
+use lightning::bitcoin::hashes::Hash as _;
 use lightning::bitcoin::secp256k1::PublicKey;
-use lightning::bitcoin::ScriptBuf;
+use lightning::bitcoin::{Block, BlockHash, ScriptBuf, Txid};
 use lightning::ln::chan_utils::make_funding_redeemscript;
 use lightning::routing::gossip::NodeId;
 use serde::de::DeserializeOwned;
@@ -22,9 +29,37 @@ const BITCOIND_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
     /// The funding output is unspent and matches the short channel id.
-    Unspent { funding_sats: u64 },
+    Unspent {
+        funding_sats: u64,
+        /// The funding transaction; the output index is part of the short channel id.
+        /// All zeros in a file saved by a version that did not keep it: such checks are
+        /// served, but carry no block to follow from, so a full scan replaces them.
+        #[serde(default = "Txid::all_zeros", with = "hex_string")]
+        txid: Txid,
+    },
     /// No matching unspent output: closed, never confirmed, or a fake announcement.
     Missing,
+}
+
+/// Hashes as their usual hex string (the `bitcoin` crate's own serde support is off).
+pub mod hex_string {
+    use std::fmt::Display;
+    use std::str::FromStr;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<T: Display, S: Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(value)
+    }
+
+    pub fn deserialize<'de, T, D>(d: D) -> Result<T, D::Error>
+    where
+        T: FromStr,
+        T::Err: Display,
+        D: Deserializer<'de>,
+    {
+        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
+    }
 }
 
 /// One channel to check.
@@ -36,6 +71,11 @@ pub struct Check {
 
 pub fn scid_block(scid: u64) -> u32 {
     (scid >> 40) as u32
+}
+
+/// Position of the funding transaction in its block.
+pub fn scid_tx_index(scid: u64) -> usize {
+    ((scid >> 16) & 0xff_ffff) as usize
 }
 
 pub fn scid_vout(scid: u64) -> u32 {
@@ -76,6 +116,8 @@ pub struct ChainSync {
 #[derive(Debug, Clone)]
 pub struct ScanResult {
     pub height: u32,
+    /// The block the scanned UTXO set belongs to.
+    pub block: BlockHash,
     pub txouts: u64,
     /// Unspent outputs bitcoind returned for the requested scripts.
     pub unspents: usize,
@@ -118,9 +160,11 @@ pub fn match_unspents(checks: &[Check], unspents: &[Unspent]) -> HashMap<u64, Ve
         .into_iter()
         .map(|(scid, unspent)| {
             let verdict = match unspent {
-                Some(u) if claims[&(u.txid.as_str(), u.vout)] == 1 => {
-                    Verdict::Unspent { funding_sats: btc_to_sats(u.amount) }
-                }
+                Some(u) if claims[&(u.txid.as_str(), u.vout)] == 1 => Txid::from_str(&u.txid)
+                    .map_or(Verdict::Missing, |txid| Verdict::Unspent {
+                        funding_sats: btc_to_sats(u.amount),
+                        txid,
+                    }),
                 _ => Verdict::Missing,
             };
             (scid, verdict)
@@ -128,11 +172,11 @@ pub fn match_unspents(checks: &[Check], unspents: &[Unspent]) -> HashMap<u64, Ve
         .collect()
 }
 
-fn btc_to_sats(btc: f64) -> u64 {
+pub fn btc_to_sats(btc: f64) -> u64 {
     (btc * 100_000_000.0).round() as u64
 }
 
-fn hex_decode(s: &str) -> Option<Vec<u8>> {
+pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
     if s.len() % 2 != 0 {
         return None;
     }
@@ -140,7 +184,7 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-fn hex_encode(bytes: &[u8]) -> String {
+pub fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -188,7 +232,65 @@ struct RpcReply<T> {
 
 #[derive(Deserialize)]
 struct RpcError {
+    code: Option<i64>,
     message: Option<String>,
+}
+
+/// bitcoind's `RPC_MISC_ERROR`: `getblock` for a block that is pruned or not downloaded.
+const RPC_MISC_ERROR: i64 = -1;
+/// `RPC_INVALID_ADDRESS_OR_KEY`: a block hash bitcoind does not know.
+const RPC_UNKNOWN_BLOCK: i64 = -5;
+
+/// A failed call: `code` is set when bitcoind itself refused it.
+#[derive(Debug, PartialEq, Eq)]
+struct CallError {
+    code: Option<i64>,
+    text: String,
+}
+
+impl From<CallError> for String {
+    fn from(e: CallError) -> Self {
+        e.text
+    }
+}
+
+/// `None` when bitcoind answered with one of `codes`, which mean it does not have the thing
+/// asked for; any other failure stays an error.
+fn unless_refused<T>(result: Result<T, CallError>, codes: &[i64]) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(CallError { code: Some(code), .. }) if codes.contains(&code) => Ok(None),
+        Err(e) => Err(e.text),
+    }
+}
+
+/// A block's place in the chain, from `getblockheader`.
+#[derive(Debug, Deserialize)]
+pub struct Header {
+    pub height: u32,
+    /// -1 for a block that is no longer in the active chain.
+    pub confirmations: i64,
+    pub previousblockhash: Option<String>,
+}
+
+/// The fields of `getblock` with verbosity 1 this sidecar reads.
+#[derive(Deserialize)]
+struct BlockTxids {
+    tx: Vec<String>,
+}
+
+/// An unspent output from `gettxout`.
+#[derive(Debug, Deserialize)]
+pub struct TxOut {
+    /// BTC, as Core reports it.
+    pub value: f64,
+    #[serde(rename = "scriptPubKey")]
+    pub script_pubkey: TxOutScript,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TxOutScript {
+    pub hex: String,
 }
 
 /// The fields of `getblockchaininfo` this sidecar reads.
@@ -212,6 +314,7 @@ struct ScanProgress {
 struct ScanReply {
     success: bool,
     height: u32,
+    bestblock: String,
     txouts: u64,
     unspents: Vec<Unspent>,
 }
@@ -223,24 +326,33 @@ fn parse_reply<T: DeserializeOwned>(
     method: &str,
     status: u16,
     bytes: &[u8],
-) -> Result<Option<T>, String> {
+) -> Result<Option<T>, CallError> {
     let reply: RpcReply<T> = serde_json::from_slice(bytes).map_err(|e| {
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(300)]);
-        format!("bitcoind {method}: HTTP {status}: {} ({e})", text.trim())
+        let text = format!("bitcoind {method}: HTTP {status}: {} ({e})", text.trim());
+        CallError { code: None, text }
     })?;
-    if let Some(message) = reply.error.and_then(|e| e.message) {
-        return Err(format!("bitcoind {method}: {message}"));
+    if let Some(RpcError { code, message: Some(message) }) = reply.error {
+        return Err(CallError { code, text: format!("bitcoind {method}: {message}") });
     }
     Ok(reply.result)
 }
 
-/// Minimal bitcoind JSON-RPC client for `scantxoutset`.
+/// How long one block or block header may take: bitcoind can hold its chain lock for
+/// minutes while it validates history after a fast sync.
+const BLOCK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Minimal bitcoind JSON-RPC client for the funding checks.
 #[derive(Clone)]
 pub struct Bitcoind {
     url: String,
     user: String,
     pass: String,
     http: reqwest::Client,
+}
+
+fn parse_hash(hash: &str) -> Result<BlockHash, String> {
+    BlockHash::from_str(hash).map_err(|e| format!("bitcoind sent a bad block hash: {e}"))
 }
 
 impl Bitcoind {
@@ -255,7 +367,8 @@ impl Bitcoind {
         method: &str,
         params: P,
         timeout: Duration,
-    ) -> Result<Option<T>, String> {
+    ) -> Result<Option<T>, CallError> {
+        let failed = |e: String| CallError { code: None, text: format!("bitcoind {method}: {e}") };
         let body = RpcRequest { jsonrpc: "1.0", id: "allod-gossip", method, params };
         let response = self
             .http
@@ -265,11 +378,11 @@ impl Bitcoind {
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("bitcoind {method}: {e}"))?;
+            .map_err(|e| failed(e.to_string()))?;
         let status = response.status();
         let bytes = allod_lnurl::bounded_response_bytes(response, BITCOIND_RESPONSE_LIMIT)
             .await
-            .map_err(|e| format!("bitcoind {method}: {e}"))?;
+            .map_err(|e| failed(e.to_string()))?;
         parse_reply(method, status.as_u16(), &bytes)
     }
 
@@ -294,6 +407,53 @@ impl Bitcoind {
             headers: info.headers,
             progress: info.verificationprogress,
         })
+    }
+
+    /// Like [`Self::call`], for methods that never answer `null`.
+    async fn ask<P: Serialize, T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: P,
+    ) -> Result<T, CallError> {
+        self.call(method, params, BLOCK_TIMEOUT).await?.ok_or_else(|| CallError {
+            code: None,
+            text: format!("bitcoind {method}: empty answer"),
+        })
+    }
+
+    pub async fn best_block(&self) -> Result<BlockHash, String> {
+        let hash: String = self.ask("getbestblockhash", [(); 0]).await?;
+        parse_hash(&hash)
+    }
+
+    /// Hash of the active chain's block at `height`.
+    pub async fn block_hash(&self, height: u32) -> Result<BlockHash, String> {
+        let hash: String = self.ask("getblockhash", [height]).await?;
+        parse_hash(&hash)
+    }
+
+    /// `None` when bitcoind does not know the block.
+    pub async fn header(&self, hash: &BlockHash) -> Result<Option<Header>, String> {
+        let header = self.ask("getblockheader", [hash.to_string()]).await;
+        unless_refused(header, &[RPC_UNKNOWN_BLOCK])
+    }
+
+    /// A whole block, or `None` when bitcoind no longer (or not yet) has it on disk.
+    pub async fn block(&self, hash: &BlockHash) -> Result<Option<Block>, String> {
+        let raw: Result<String, _> = self.ask("getblock", (hash.to_string(), 0)).await;
+        let Some(raw) = unless_refused(raw, &[RPC_MISC_ERROR])? else { return Ok(None) };
+        deserialize_hex(&raw).map(Some).map_err(|e| format!("bitcoind getblock: {e}"))
+    }
+
+    /// A block's transaction ids in order, or `None` when bitcoind does not have the block.
+    pub async fn block_txids(&self, hash: &BlockHash) -> Result<Option<Vec<String>>, String> {
+        let block: Result<BlockTxids, _> = self.ask("getblock", (hash.to_string(), 1)).await;
+        Ok(unless_refused(block, &[RPC_MISC_ERROR])?.map(|b| b.tx))
+    }
+
+    /// The output if it exists and no confirmed transaction has spent it.
+    pub async fn unspent_output(&self, txid: &Txid, vout: u32) -> Result<Option<TxOut>, String> {
+        Ok(self.call("gettxout", (txid.to_string(), vout, false), BLOCK_TIMEOUT).await?)
     }
 
     /// Progress of a running scan in percent, if one is running.
@@ -332,6 +492,7 @@ impl Bitcoind {
         let matched = verdicts.values().filter(|v| matches!(v, Verdict::Unspent { .. })).count();
         Ok(ScanResult {
             height: result.height,
+            block: parse_hash(&result.bestblock)?,
             txouts: result.txouts,
             unspents: unspents.len(),
             unmatched: unspents.len().saturating_sub(matched),
@@ -395,9 +556,13 @@ mod tests {
             br#"{"result":null,"error":{"code":-8,"message":"Scan already in progress"},"id":"x"}"#;
         assert_eq!(
             parse_reply::<ScanReply>("scantxoutset", 500, failed).unwrap_err(),
-            "bitcoind scantxoutset: Scan already in progress"
+            CallError {
+                code: Some(-8),
+                text: "bitcoind scantxoutset: Scan already in progress".to_string()
+            }
         );
-        let html = parse_reply::<ChainInfo>("getblockchaininfo", 401, b"Unauthorized").unwrap_err();
+        let html =
+            parse_reply::<ChainInfo>("getblockchaininfo", 401, b"Unauthorized").unwrap_err().text;
         assert!(html.starts_with("bitcoind getblockchaininfo: HTTP 401: Unauthorized"), "{html}");
     }
 
@@ -429,7 +594,10 @@ mod tests {
             },
         ];
         let verdicts = match_unspents(&checks, &unspents);
-        assert_eq!(verdicts[&scid(800_000, 12, 1)], Verdict::Unspent { funding_sats: 5_000_000 });
+        assert_eq!(
+            verdicts[&scid(800_000, 12, 1)],
+            Verdict::Unspent { funding_sats: 5_000_000, txid: "aa".repeat(32).parse().unwrap() }
+        );
         assert_eq!(verdicts[&scid(800_500, 3, 1)], Verdict::Missing);
         // Right script and height, wrong output index.
         assert_eq!(verdicts[&scid(800_000, 9, 0)], Verdict::Missing);
@@ -468,6 +636,9 @@ mod tests {
         assert_eq!(verdicts[&scid(800_000, 12, 1)], Verdict::Missing);
         assert_eq!(verdicts[&scid(800_000, 0, 1)], Verdict::Missing);
         assert_eq!(verdicts[&scid(800_000, 4_000, 1)], Verdict::Missing);
-        assert_eq!(verdicts[&scid(800_000, 9, 1)], Verdict::Unspent { funding_sats: 100_000_000 });
+        assert_eq!(
+            verdicts[&scid(800_000, 9, 1)],
+            Verdict::Unspent { funding_sats: 100_000_000, txid: "bb".repeat(32).parse().unwrap() }
+        );
     }
 }

@@ -51,6 +51,15 @@ describe("NetworkMap", () => {
     expect(screen.queryByText(/in node/)).toBeNull();
   });
 
+  it("says which block the channel checks hold for, apart from the last full scan", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const sidecar = sidecarStatus.sidecar!;
+    const verify = { ...sidecar.verify, checked_at: now - 5, checked_height: 920123, last_scan_finished_at: now - 7200 };
+    render(<NetworkMap status={{ ...sidecarStatus, sidecar: { ...sidecar, verify } }} />);
+    const details = screen.getByText("Details").closest("details")!;
+    expect(details.textContent).toMatch(/Channels checked .* at block 920,123; last full scan 2 h/);
+  });
+
   it("explains the node's own gossip when no sidecar is configured", () => {
     render(<NetworkMap status={{ source: "p2p", state: "learning", channels: 5, nodes: 3 }} />);
     expect(screen.getByText("Learning")).toBeTruthy();
