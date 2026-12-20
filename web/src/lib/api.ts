@@ -1262,6 +1262,8 @@ export interface StatementLine {
   entry_kind: string;
   memo: string;
   amount_msat: number;
+  /** `payment_sent` only: the routing fee, included in `amount_msat`. */
+  fee_msat?: number | null;
   balance_msat: number;
   created_at: number;
   transaction_id: string | null;

@@ -12,7 +12,7 @@ import { Empty, Field, Modal } from "../../components/ui/extras";
 import { Input } from "../../components/ui/input";
 import { api, closeAccount, fetcher, type Account, type Balances, type Statement } from "../../lib/api";
 import { PictureDialog } from "../../components/PictureDialog";
-import { ago, dateTime, msatAmount, parseSats, sats, unitLabel } from "../../lib/format";
+import { ago, dateTime, msatAmount, parseSats, satAmount, sats, unitLabel } from "../../lib/format";
 import { restoreSigner } from "../../lib/signer";
 import { cn } from "../../lib/utils";
 import { AccountIdentities } from "./AccountIdentities";
@@ -199,7 +199,13 @@ function StatementCard({ id }: { id: number }) {
                   <td className="whitespace-nowrap px-5 py-2 text-xs text-muted">{dateTime(l.created_at)}</td>
                   <td className="px-2 py-2">
                     <span className="block max-w-xs truncate">{l.description || entryLabel(l.entry_kind)}</span>
-                    {l.description && <span className="block text-xs text-muted">{entryLabel(l.entry_kind)}</span>}
+                    {(l.description || l.fee_msat != null) && (
+                      <span className="block text-xs text-muted">
+                        {[l.description && entryLabel(l.entry_kind), l.fee_msat != null && `fee ${satAmount(Math.ceil(l.fee_msat / 1000))}`]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    )}
                   </td>
                   <td className={cn("whitespace-nowrap px-2 py-2 text-right font-mono tabular-nums", l.amount_msat > 0 ? "text-ok" : "")}>
                     {l.amount_msat > 0 ? "+" : "−"}
@@ -230,10 +236,11 @@ function StatementCard({ id }: { id: number }) {
 /** Plain-language name of a journal entry kind (SPEC §6.3). */
 export function entryLabel(kind: string): string {
   switch (kind) {
+    case "payment_sent":
+      return "Payment sent";
+    // Only while in flight, or before a "Failed payment returned".
     case "payment_reserve":
-      return "Payment sent (reserved with fee)";
-    case "payment_settle":
-      return "Unused fee reserve returned";
+      return "Payment started (with the most its fee can be)";
     case "payment_release":
       return "Failed payment returned";
     case "receive_settle":

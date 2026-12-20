@@ -7,17 +7,32 @@ use sqlx::{AnyConnection, Row};
 use super::store::{self, NewTx, Tx};
 use super::{i, ledger, now, Wallet, WalletError};
 
-/// One posting of a ledger account, with the balance after it (SPEC §6.3 statements).
+/// The lines of ledger account `$1`'s statement as `lines (id, amount_msat)`, `id` being
+/// the first posting of each. All postings of a settled outgoing Lightning payment make
+/// one line, also when it looked failed for a while; every other posting is its own.
+const STATEMENT_LINES: &str = "lines AS (\
+       SELECT MIN(p.id) AS id, CAST(SUM(p.amount_msat) AS BIGINT) AS amount_msat \
+       FROM postings p JOIN journal_entries e ON e.id = p.entry_id \
+       LEFT JOIN transactions t ON t.id = e.transaction_id \
+       WHERE p.account_id = $1 \
+       GROUP BY CASE WHEN t.direction = 'outgoing' AND t.state = 'SETTLED' \
+         AND t.self_payment = FALSE AND e.kind IN ('payment_reserve', 'payment_settle', \
+         'payment_release', 'payment_settle_after_release') THEN -t.id ELSE p.id END)";
+
+/// One line of an account's statement, with the balance after it (SPEC §6.3).
 #[derive(Debug, Clone, Serialize)]
 pub struct StatementLine {
+    /// The line's (first) posting.
     pub posting_id: i64,
-    /// Journal entry kind: payment_reserve | payment_settle | payment_release |
-    /// receive_settle | transfer | reconcile | reversal
+    /// `payment_sent` for a settled outgoing payment, else the journal entry kind:
+    /// payment_reserve | payment_release | receive_settle | transfer | reconcile | reversal
     pub entry_kind: String,
     pub memo: String,
     /// Signed: positive credits the account.
     pub amount_msat: i64,
-    /// Account balance after this posting.
+    /// `payment_sent` only: the routing fee, included in `amount_msat`.
+    pub fee_msat: Option<i64>,
+    /// Account balance after this line.
     pub balance_msat: i64,
     pub created_at: i64,
     /// The payment the entry belongs to, if any.
@@ -144,8 +159,10 @@ impl Wallet {
         Ok((out, inc))
     }
 
-    /// Ledger postings of an account (`None` = Main) with a running balance, newest
-    /// first (SPEC §6.3, `GET /api/accounts/:id/statement`).
+    /// An account's movements (`None` = Main) with a running balance, newest first
+    /// (SPEC §6.3, `GET /api/accounts/:id/statement`). One line per ledger posting, but a
+    /// settled Lightning payment is one line, where it started: its amount plus the fee
+    /// paid, without the fee reserve taken and given back around it.
     pub async fn statement(
         &self,
         app_id: Option<i64>,
@@ -164,26 +181,31 @@ impl Wallet {
         };
         let from = q.from.unwrap_or(0);
         let until = q.until.unwrap_or(i64::MAX);
-        let total: i64 = sqlx::query(
-            "SELECT COUNT(*) FROM postings WHERE account_id = $1 AND created_at >= $2 AND created_at < $3",
-        )
+        let total: i64 = sqlx::query(&format!(
+            "WITH {STATEMENT_LINES} SELECT COUNT(*) FROM lines l JOIN postings p ON p.id = l.id \
+             WHERE p.created_at >= $2 AND p.created_at < $3"
+        ))
         .bind(account)
         .bind(from)
         .bind(until)
         .fetch_one(&mut *c)
         .await?
         .get(0);
-        let rows = sqlx::query(
-            "SELECT * FROM (\
-               SELECT p.id, p.amount_msat, p.created_at, e.kind, e.memo, t.public_id, t.description, \
-                 t.direction, t.payment_type, \
-                 CAST(SUM(p.amount_msat) OVER (ORDER BY p.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) \
-                   AS BIGINT) AS running \
-               FROM postings p JOIN journal_entries e ON e.id = p.entry_id \
-               LEFT JOIN transactions t ON t.id = e.transaction_id \
-               WHERE p.account_id = $1\
-             ) s WHERE created_at >= $2 AND created_at < $3 ORDER BY id DESC LIMIT $4 OFFSET $5",
-        )
+        // Internal holds keep the payer's and the receiver's posting apart: both can be in
+        // this account. The receiver's is what it was paid, not a returned reserve.
+        let rows = sqlx::query(&format!(
+            "WITH {STATEMENT_LINES}, balances AS (\
+               SELECT id, amount_msat, CAST(SUM(amount_msat) OVER (ORDER BY id ROWS BETWEEN \
+                 UNBOUNDED PRECEDING AND CURRENT ROW) AS BIGINT) AS running FROM lines\
+             ) SELECT b.id, b.amount_msat, b.running, p.created_at, e.memo, t.public_id, \
+               t.description, t.direction, t.payment_type, COALESCE(t.fee_msat, 0) AS fee_msat, \
+               CASE WHEN e.kind = 'payment_reserve' AND t.state = 'SETTLED' THEN 'payment_sent' \
+                 WHEN e.kind = 'payment_settle' AND t.self_payment = TRUE THEN 'receive_settle' \
+                 ELSE e.kind END AS kind \
+             FROM balances b JOIN postings p ON p.id = b.id JOIN journal_entries e ON e.id = p.entry_id \
+             LEFT JOIN transactions t ON t.id = e.transaction_id \
+             WHERE p.created_at >= $2 AND p.created_at < $3 ORDER BY b.id DESC LIMIT $4 OFFSET $5"
+        ))
         .bind(account)
         .bind(from)
         .bind(until)
@@ -194,11 +216,15 @@ impl Wallet {
         let items = rows
             .iter()
             .map(|r| {
+                let entry_kind: String = r.try_get("kind")?;
+                let fee_msat =
+                    if entry_kind == "payment_sent" { Some(r.try_get("fee_msat")?) } else { None };
                 Ok(StatementLine {
                     posting_id: r.try_get("id")?,
                     amount_msat: r.try_get("amount_msat")?,
+                    fee_msat,
                     created_at: r.try_get("created_at")?,
-                    entry_kind: r.try_get("kind")?,
+                    entry_kind,
                     memo: r.try_get("memo")?,
                     transaction_id: r.try_get("public_id")?,
                     description: r.try_get("description")?,
