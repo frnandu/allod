@@ -33,6 +33,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -47,6 +49,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,18 +86,20 @@ data class Tones(
     val warn: Color,
     val positiveBg: Color,
     val dangerBg: Color,
+    /** Text on [dangerBg]. */
+    val onDangerBg: Color,
     val warnBg: Color,
     val accentBg: Color,
 )
 
 private val LightTones = Tones(
     teal = Color(0xFF007B76), positive = Color(0xFF15803D), danger = Color(0xFFD92D20), warn = Color(0xFFB45309),
-    positiveBg = Color(0xFFDCF3E5), dangerBg = Color(0xFFFDECEA), warnBg = Color(0xFFFFF4E0), accentBg = Color(0xFFE3F4F1),
+    positiveBg = Color(0xFFDCF3E5), dangerBg = Color(0xFFFDECEA), onDangerBg = Color(0xFF8A1C12), warnBg = Color(0xFFFFF4E0), accentBg = Color(0xFFE3F4F1),
 )
 
 private val DarkTones = Tones(
     teal = Color(0xFF4FBDB5), positive = Color(0xFF4ADE80), danger = Color(0xFFFF6B5E), warn = Color(0xFFFBBF24),
-    positiveBg = Color(0xFF14301F), dangerBg = Color(0xFF3A1715), warnBg = Color(0xFF3A2A0E), accentBg = Color(0xFF113532),
+    positiveBg = Color(0xFF14301F), dangerBg = Color(0xFF3A1715), onDangerBg = Color(0xFFFFB4AB), warnBg = Color(0xFF3A2A0E), accentBg = Color(0xFF113532),
 )
 
 val LocalTones = androidx.compose.runtime.staticCompositionLocalOf { LightTones }
@@ -402,8 +407,9 @@ fun SettingRow(
 @Composable
 fun DetailRow(label: String, value: String, copy: Boolean = false, mono: Boolean = false) {
     val ctx = net.allod.wallet.LocalContext.current
+    var copied by rememberCopied()
     Column(
-        Modifier.fillMaxWidth().let { if (copy) it.clickable { copyText(ctx, label, value) } else it }.padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().let { if (copy) it.clickable { copyText(ctx, label, value); copied = true } else it }.padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -414,7 +420,10 @@ fun DetailRow(label: String, value: String, copy: Boolean = false, mono: Boolean
                 maxLines = if (mono) 3 else 6,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (copy) Icon(AppIcons.Copy, "Copy", Modifier.padding(start = 8.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (copy) {
+                if (copied) Icon(Icons.Default.Check, "Copied", Modifier.padding(start = 8.dp).size(18.dp), tint = Positive)
+                else Icon(AppIcons.Copy, "Copy", Modifier.padding(start = 8.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -448,6 +457,8 @@ private fun qrMatrix(text: String): com.google.zxing.common.BitMatrix {
 /**
  * A big centered amount: "21,000 sats" or "₿21,000" (BIP-177) and, under it (`second`),
  * its fiat value. With `fiat`, that is the big one, as written there, and sats are under it.
+ * The digits shrink until the amount fits the width it is given (large text, narrow phones),
+ * and the unit stays beside them.
  */
 @Composable
 fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Boolean = false, second: Boolean = true, fiat: String? = null) {
@@ -456,37 +467,101 @@ fun AmountDisplay(sats: Long, prefix: String = "", big: Boolean = true, hero: Bo
     val bip177 by Units.bip177.collectAsState()
     val asCode by Fiat.asCode.collectAsState()
     val number = net.allod.wallet.Num.integer(sats)
+    val weight = if (hero) FontWeight.ExtraBold else FontWeight.Bold
     val numberStyle = when {
         hero -> heroStyle(number.length + if (bip177) 1 else 0)
         big -> MaterialTheme.typography.displayMedium
         else -> MaterialTheme.typography.headlineMedium
-    }
-    val weight = if (hero) FontWeight.ExtraBold else FontWeight.Bold
+    }.copy(fontWeight = weight)
     val secondStyle = if (hero) heroSecondStyle() else MaterialTheme.typography.titleMedium
     if (fiat != null) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(prefix + fiat, style = numberStyle, fontWeight = weight, maxLines = 1)
+            FitToWidth(numberStyle, prefix + fiat) { style -> Text(prefix + fiat, style = style, maxLines = 1, softWrap = false) }
             if (second) Text(net.allod.wallet.formatSats(sats), style = secondStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
+    val unitStyle = (if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            if (bip177) {
-                Text(prefix + "₿" + number, style = numberStyle, fontWeight = weight, maxLines = 1)
-            } else {
-                Text(prefix + number, style = numberStyle, fontWeight = weight, maxLines = 1)
-                Text(
-                    " sats",
-                    style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = if (hero) 12.dp else if (big) 8.dp else 4.dp),
-                )
+        if (bip177) {
+            FitToWidth(numberStyle, prefix + "₿" + number) { style -> Text(prefix + "₿" + number, style = style, maxLines = 1, softWrap = false) }
+        } else {
+            // The unit is part of what has to fit: it is never pushed onto a line of its own.
+            FitToWidth(numberStyle, prefix + number, after = " sats", afterStyle = unitStyle) { style ->
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(prefix + number, style = style, maxLines = 1, softWrap = false)
+                    Text(
+                        " sats",
+                        style = unitStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(bottom = if (hero) 12.dp else if (big) 8.dp else 4.dp),
+                    )
+                }
             }
         }
         val value = remember(sats, currency, rates, asCode) { Fiat.formatSats(sats) }
-        if (second && value != null) Text(value, style = secondStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (second && value != null) Text(value, style = secondStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
+}
+
+/** How much of its size a fitted text may shrink to, in order: down to about a third. */
+private val FIT_STEPS = listOf(1f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.42f, 0.35f)
+
+/**
+ * The biggest of [style] and its smaller steps whose `text` (and `after`, set in `afterStyle`
+ * next to it) fits `room` pixels on one line; the smallest step when none does.
+ */
+internal fun fittedStyle(
+    measurer: androidx.compose.ui.text.TextMeasurer,
+    style: androidx.compose.ui.text.TextStyle,
+    text: String,
+    room: Int,
+    after: String = "",
+    afterStyle: androidx.compose.ui.text.TextStyle = style,
+): androidx.compose.ui.text.TextStyle {
+    if (room == androidx.compose.ui.unit.Constraints.Infinity) return style
+    val tail = if (after.isEmpty()) 0 else measurer.measure(after, afterStyle, softWrap = false, maxLines = 1).size.width
+    fun at(step: Float) = style.copy(
+        fontSize = style.fontSize * step,
+        lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * step else style.lineHeight,
+    )
+    return FIT_STEPS.firstOrNull { measurer.measure(text, at(it), softWrap = false, maxLines = 1).size.width + tail <= room }
+        ?.let(::at) ?: at(FIT_STEPS.last())
+}
+
+/**
+ * Shows `content` with [style], made smaller when `text` would not fit the width this is given.
+ * Without a limit on the width (an amount drawn at a size of its own) nothing changes.
+ */
+@Composable
+internal fun FitToWidth(
+    style: androidx.compose.ui.text.TextStyle,
+    text: String,
+    after: String = "",
+    afterStyle: androidx.compose.ui.text.TextStyle = style,
+    content: @Composable (androidx.compose.ui.text.TextStyle) -> Unit,
+) {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    androidx.compose.foundation.layout.BoxWithConstraints {
+        val room = constraints.maxWidth
+        val fitted = remember(measurer, style, text, after, afterStyle, room) { fittedStyle(measurer, style, text, room, after, afterStyle) }
+        content(fitted)
+    }
+}
+
+/** Becomes true when set, and false again after a moment: "Copied" next to what was copied. */
+@Composable
+internal fun rememberCopied(): androidx.compose.runtime.MutableState<Boolean> {
+    val copied = remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(copied.value) {
+        if (copied.value) {
+            kotlinx.coroutines.delay(1500)
+            copied.value = false
+        }
+    }
+    return copied
 }
 
 /** The Home balance: as big as fits, smaller for long numbers so it stays on one line. */
@@ -576,8 +651,8 @@ internal fun SlidingChoice(options: List<String>, descriptions: List<String>, se
 @Composable
 fun ErrorText(message: String?) {
     if (message.isNullOrEmpty()) return
-    Surface(color = Color(0xFFFDECEA), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Text(message, color = Color(0xFF8A1C12), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+    Surface(color = Tint.dangerBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(message, color = Tint.onDangerBg, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -666,9 +741,47 @@ fun LockScreen() {
     }
 }
 
-/** The two ends of the button gradient: teal to deep blue, brighter on dark backgrounds. */
-private val GradientLight = listOf(Color(0xFF0FA39A), Color(0xFF0B6E8A))
-private val GradientDark = listOf(Color(0xFF26B5A9), Color(0xFF2F6FA8))
+/*
+ * Sheets and dialogs are windows of their own, above the activity's content and so above
+ * [LockScreen]. Every one of them goes through these two, which draw nothing while the app is
+ * locked (what they hold is kept and comes back after the unlock).
+ */
+
+/** A bottom sheet that is not shown while the app is locked. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppBottomSheet(onDismissRequest: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val locked by net.allod.wallet.AppLock.locked.collectAsState()
+    if (locked) return
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismissRequest, content = content)
+}
+
+/** A dialog that is not shown while the app is locked. */
+@Composable
+fun AppAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+) {
+    val locked by net.allod.wallet.AppLock.locked.collectAsState()
+    if (locked) return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+        title = title,
+        text = text,
+    )
+}
+
+/**
+ * The two ends of the button gradient: teal to deep blue, a little lighter on dark backgrounds.
+ * White text sits on it, so both ends keep at least 4.5:1 against white.
+ */
+internal val GradientLight = listOf(Color(0xFF0B847D), Color(0xFF0B6E8A))
+internal val GradientDark = listOf(Color(0xFF12807A), Color(0xFF2F6FA8))
 
 @Composable
 internal fun brandColors(): List<Color> = if (LocalTones.current === DarkTones) GradientDark else GradientLight

@@ -24,10 +24,13 @@
         android:allowBackup="false"
         android:theme="@style/Theme.Allod">
 
+        <!-- configChanges: Compose follows these itself. A restart would drop the screen the user is
+             on (and the payment on it) back to Home. -->
         <activity
             android:name="net.allod.wallet.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

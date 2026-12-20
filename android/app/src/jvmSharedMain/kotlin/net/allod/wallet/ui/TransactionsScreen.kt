@@ -67,7 +67,32 @@ class Tx(val json: JSONObject) {
         return cleanText(raw, 640)?.takeUnless { it.isEmpty() || it.startsWith("nostr:nipB1:") }
     }
     val title get() = note?.takeIf { incoming } ?: description.ifEmpty { if (incoming) "Received" else "Sent" }
+
+    /**
+     * What tells this transaction from the others in the list (the list needs each key once). The
+     * wallet's own id when it has one; else what the payment is made of, as one payment is
+     * not listed twice.
+     */
+    val key: String
+        get() = json.optString("transaction_id").ifEmpty {
+            listOf(json.optString("payment_hash"), time, json.optString("type"), json.optLong("amount")).joinToString(":")
+        }
 }
+
+/**
+ * `rows` after `kept`, without any already there or repeated: a page and the next one can overlap
+ * when a payment came in between, and a list may not hold the same key twice.
+ */
+internal fun withoutRepeats(kept: List<Tx>, rows: List<Tx>): List<Tx> {
+    val seen = kept.mapTo(HashSet()) { it.key }
+    return rows.filter { seen.add(it.key) }
+}
+
+/**
+ * What was loaded of each wallet's transactions while the app runs, so that coming back from one
+ * transaction's details finds the list (and the place in it) as it was left.
+ */
+private val loadedTxs = HashMap<String, List<Tx>>()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,8 +100,12 @@ fun TransactionsScreen(nav: Nav) {
     val scope = rememberCoroutineScope()
     val activeId by Wallets.activeId.collectAsState()
     val wallet = Wallets.active ?: return
-    // Starts from the transactions fetched last time, replaced once the wallet answers.
-    val txs = remember(activeId) { mutableStateListOf<Tx>().apply { addAll(Wallets.recentTxs.value[wallet.id].orEmpty().map(::Tx)) } }
+    // Starts from what was loaded last time (else the first page kept on disk), refreshed once the wallet answers.
+    val txs = remember(activeId) {
+        mutableStateListOf<Tx>().apply {
+            addAll(loadedTxs[wallet.id] ?: withoutRepeats(emptyList(), Wallets.recentTxs.value[wallet.id].orEmpty().map(::Tx)))
+        }
+    }
     var total by remember(activeId) { mutableStateOf<Int?>(null) }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -92,10 +121,17 @@ fun TransactionsScreen(nav: Nav) {
             val arr = page.optJSONArray("transactions")
             val rows = (0 until (arr?.length() ?: 0)).map { Tx(arr!!.getJSONObject(it)) }
             if (reset) {
+                // The first page is new; what was loaded beyond it stays, so the place in the list does too.
+                val first = withoutRepeats(emptyList(), rows)
+                val rest = if (first.size >= PAGE) withoutRepeats(first, txs.drop(PAGE)) else emptyList()
                 txs.clear()
+                txs.addAll(first)
+                txs.addAll(rest)
                 Wallets.cacheTxs(wallet.id, rows.map { it.json })
+            } else {
+                txs.addAll(withoutRepeats(txs, rows))
             }
-            txs.addAll(rows)
+            loadedTxs[wallet.id] = txs.toList()
             total = if (page.has("total_count")) page.optInt("total_count") else if (rows.size < PAGE) txs.size else null
         } catch (e: Exception) {
             error = e.message
@@ -140,7 +176,7 @@ fun TransactionsScreen(nav: Nav) {
                         )
                     }
                 }
-                items(txs, key = { it.json.optString("transaction_id").ifEmpty { it.json.optString("payment_hash") + it.time } }) { tx ->
+                items(txs, key = { it.key }) { tx ->
                     TxRow(tx) { nav.go(Route.TxDetail(tx.json.toString())) }
                 }
                 if (loading) {
