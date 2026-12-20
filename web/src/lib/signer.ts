@@ -35,12 +35,20 @@ const STORAGE_KEY = "allod.signer";
 /** The browser-held secret key. Kept apart from the signer choice, so switching signer keeps it. */
 const LOCAL_KEY = "allod.localkey";
 /**
+ * The paired remote signer. Kept apart from the signer choice too, so signing out or
+ * using another signer does not cost a new pairing.
+ */
+const REMOTE_KEY = "allod.remotesigner";
+/**
  * Public relays used for nostrconnect:// pairing. Two, to keep the QR code easy to scan;
  * the signer needs to reach one of them. (relay.nsec.app was dropped: it timed out.)
  */
 export const DEFAULT_CONNECT_RELAYS = ["wss://relay.damus.io", "wss://relay.primal.net"];
 
-type Saved = { kind: "extension" } | { kind: "archipelago" } | { kind: "local" } | ({ kind: "bunker"; sk: string } & RemoteSession);
+type Saved = { kind: SignerKind };
+
+/** `sk` is this browser's own client key (not the user's); `pubkey` the user's, once the signer told it. */
+type Pairing = { sk: string; pubkey?: string } & RemoteSession;
 
 export function hasExtension(): boolean {
   return typeof window !== "undefined" && !!window.nostr;
@@ -73,12 +81,20 @@ function archipelagoSigner(): Signer {
   };
 }
 
-function wrapRemote(client: Nip46Client): Signer {
+function wrapRemote(sk: string, client: Nip46Client): Signer {
   return {
     kind: "bunker",
     label: "Remote signer",
-    getPublicKey: () => client.getPublicKey(),
-    signEvent: (t) => client.signEvent(t),
+    getPublicKey: async () => {
+      const pubkey = await client.getPublicKey();
+      rememberRemotePubkey(sk, pubkey);
+      return pubkey;
+    },
+    signEvent: async (t) => {
+      const signed = await client.signEvent(t);
+      rememberRemotePubkey(sk, signed.pubkey);
+      return signed;
+    },
     close: () => client.close(),
   };
 }
@@ -91,11 +107,78 @@ function remember(choice: Saved) {
   }
 }
 
-function rememberRemote(sk: Uint8Array, client: Nip46Client) {
-  remember({ kind: "bunker", sk: bytesToHex(sk), ...client.session });
+function savePairing(pairing: Pairing) {
+  try {
+    localStorage.setItem(REMOTE_KEY, JSON.stringify(pairing));
+  } catch {
+    /* storage unavailable: the user pairs again next time */
+  }
 }
 
+function readPairing(): Pairing | null {
+  try {
+    // Until 0.8.0 the pairing was part of the signer choice: move it.
+    const choice = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
+    if (choice?.kind === "bunker" && choice.sk && choice.remote) {
+      const { kind, ...pairing } = choice;
+      savePairing(pairing);
+      remember({ kind });
+    }
+    const v = JSON.parse(localStorage.getItem(REMOTE_KEY) ?? "null");
+    return v && /^[0-9a-f]{64}$/.test(v.sk) && typeof v.remote === "string" && Array.isArray(v.relays) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberRemote(sk: Uint8Array, client: Nip46Client): Signer {
+  const hex = bytesToHex(sk);
+  savePairing({ sk: hex, ...client.session });
+  remember({ kind: "bunker" });
+  return wrapRemote(hex, client);
+}
+
+/** Notes whose key the signer holds, unless the browser was paired anew meanwhile. */
+function rememberRemotePubkey(sk: string, pubkey: string) {
+  const pairing = readPairing();
+  if (pairing?.sk === sk && pairing.pubkey !== pubkey) savePairing({ ...pairing, pubkey });
+}
+
+/** The remote signer paired with this browser, if any; `npub` once it is known. */
+export function pairedSigner(): { npub: string | null } | null {
+  const pairing = readPairing();
+  if (!pairing) return null;
+  return { npub: pairing.pubkey ? nip19.npubEncode(pairing.pubkey) : null };
+}
+
+function remoteSigner(): Signer | null {
+  const pairing = readPairing();
+  if (!pairing) return null;
+  const { sk, remote, relays, enc } = pairing;
+  return wrapRemote(sk, new Nip46Client(hexToBytes(sk), { remote, relays, enc }));
+}
+
+/** Signs with the remote signer paired earlier, without pairing again. */
+export function choosePairedSigner(): Signer {
+  const s = remoteSigner();
+  if (!s) throw new Error("No signer app is paired with this browser");
+  remember({ kind: "bunker" });
+  return s;
+}
+
+/** Deletes the pairing with the remote signer: using it again needs a new one. */
+export function forgetPairedSigner() {
+  try {
+    if (JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null")?.kind === "bunker") forgetSigner();
+    localStorage.removeItem(REMOTE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Forgets which signer was chosen. A paired remote signer and a key in this browser stay. */
 export function forgetSigner() {
+  readPairing(); // moves an older saved pairing out of the choice first
   try {
     localStorage.removeItem(STORAGE_KEY);
   } catch {
@@ -112,8 +195,7 @@ export async function bunkerSigner(input: string, onAuthUrl?: (url: string) => v
   const client = new Nip46Client(sk, { remote: bp.pubkey, relays: bp.relays, enc: "nip44" });
   client.onAuthUrl = onAuthUrl;
   await client.connect(bp.secret ?? undefined);
-  rememberRemote(sk, client);
-  return wrapRemote(client);
+  return rememberRemote(sk, client);
 }
 
 /**
@@ -135,10 +217,7 @@ export function startNostrConnect(relays = DEFAULT_CONNECT_RELAYS): {
   q.set("name", "Allod");
   const uri = `nostrconnect://${getPublicKey(sk)}?${q.toString()}`;
   const abort = new AbortController();
-  const signer = waitForNostrConnect(sk, relays, secret, abort.signal).then((client) => {
-    rememberRemote(sk, client);
-    return wrapRemote(client);
-  });
+  const signer = waitForNostrConnect(sk, relays, secret, abort.signal).then((client) => rememberRemote(sk, client));
   return { uri, signer, cancel: () => abort.abort() };
 }
 
@@ -295,11 +374,11 @@ export function restoreSigner(): Signer | null {
     if (saved.kind === "archipelago") return hasArchipelagoSigner() ? archipelagoSigner() : null;
     // Locked (after a reload or reboot): the user enters the password again.
     if (saved.kind === "local") return unlocked ? localSigner(unlocked) : null;
-    if (saved.kind === "bunker" && saved.remote) {
-      const { sk, ...session } = saved;
-      return wrapRemote(new Nip46Client(hexToBytes(sk), session));
+    if (saved.kind === "bunker") {
+      const remote = remoteSigner();
+      if (remote) return remote;
     }
-    // Older saved form (nostr-tools BunkerSigner pointer): pair again.
+    // Nothing usable, such as a nostr-tools BunkerSigner pointer (older form): pair again.
     forgetSigner();
   } catch {
     forgetSigner();

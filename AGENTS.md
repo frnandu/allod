@@ -260,6 +260,10 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   current term, so the server still renews.
 - **Access**: owners sign in with Nostr — NIP-07 browser extension or NIP-46 remote signer —
   and the API accepts NIP-98-authorized requests. Push notifications go to browsers/PWA.
+  A paired NIP-46 signer stays paired in that browser (`allod.remotesigner` in localStorage:
+  the browser's own client key, the signer and its relays) through sign-out and session
+  expiry; the sign-in page then asks to confirm with it, and sends it nothing before that
+  click. "Forget this signer" there deletes the pairing.
 - **Deployment**: one Docker Compose bundle for VPS, wrapped as an umbrelOS app, a StartOS
   package, and a bootable ISO / Raspberry Pi image (proof of concept).
 

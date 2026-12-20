@@ -6,6 +6,7 @@ import {
   chooseArchipelago,
   chooseExtension,
   chooseLocalKey,
+  choosePairedSigner,
   deleteLocalKey,
   hasArchipelagoSigner,
   hasExtension,
@@ -239,17 +240,47 @@ export function SignerConnect({ onConnected }: { onConnected: (signer: Signer, p
 const nextFrame = () => new Promise((r) => setTimeout(r, 30));
 
 /**
+ * Sign-in with the signer app already paired with this browser: one click sends it the
+ * request. `onForget` deletes the pairing, for a browser other people use.
+ */
+export function PairedSignerContinue({
+  npub,
+  onConnected,
+  onForget,
+}: {
+  npub: string | null;
+  onConnected: (signer: Signer) => void;
+  onForget: () => void;
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-3">
+        <DeviceMobile size={24} weight="duotone" className="shrink-0 text-accent" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">Signer app</p>
+          {npub && <p className="truncate font-mono text-xs text-muted">{shorten(npub, 14, 8)}</p>}
+        </div>
+        <Button size="sm" variant="ghost" onClick={onForget}>
+          Forget this signer
+        </Button>
+      </div>
+      <Button className="w-full" onClick={() => onConnected(choosePairedSigner())}>
+        Continue with your signer app
+      </Button>
+    </div>
+  );
+}
+
+/**
  * Sign-in with the key already stored in this browser: just its password, the way back in
- * for someone who signed in here before. `onOther` opens every other way to sign in.
+ * for someone who signed in here before.
  */
 export function StoredKeyUnlock({
   npub,
   onConnected,
-  onOther,
 }: {
   npub: string;
   onConnected: (signer: Signer, pubkey: string) => void;
-  onOther: () => void;
 }) {
   const [password, setPassword] = useState("");
   const [working, setWorking] = useState(false);
@@ -297,9 +328,6 @@ export function StoredKeyUnlock({
       <Button type="submit" className="w-full" disabled={working || !password}>
         {working && <Spinner size={16} className="animate-spin" />} Sign in
       </Button>
-      <button type="button" onClick={onOther} className="block w-full text-center text-sm text-muted hover:text-fg">
-        Use another sign-in method
-      </button>
     </form>
   );
 }
