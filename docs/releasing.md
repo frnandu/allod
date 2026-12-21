@@ -30,6 +30,15 @@ where CI and the release workflow run. Older clones may still call them `nostr` 
      for a Rust that does not exist (it is in Dependabot's ignore list now). It stays equal
      to `rust-toolchain.toml`.
 
+4. Docker stacks with the `updates` profile run this release's `install.sh` with
+   `--dir D --non-interactive --version X.Y.Z` when their owner clicks Update: it may not
+   need an answer or a new setting to update an existing stack.
+   Archipelago nodes can install the release from Allod's own UI, over an older image. If it
+   needs a newer base image, package or container setting there, raise the runtime
+   generation first (`packaging/archipelago/README.md`, "Updates from the web UI").
+   The notes appear in every node's web UI as "What's new" as soon as the Nostr release is
+   out: only the bullets, so nothing people must know may follow them.
+
 ## 1. GitHub release (images, bundle)
 
 ```sh

@@ -14,6 +14,8 @@
 #             is Settings -> Lightning -> Connectivity, served by tor-proxy, no profile)
 #   backup    Litestream replication of the node and Allod databases
 #   postgres  PostgreSQL for Allod and ldk-server
+#   updates   the update button in the web UI: a service that can use Docker (root on this
+#             host) and only installs newer signed releases (updater.sh)
 #
 # ALLOD_CHAIN is the default chain source. Allod's Settings -> Bitcoin -> Chain source
 # switches ldk-server to another Bitcoin Core node or an external Esplora server (Alby,
@@ -211,6 +213,8 @@ services:
       ALLOD_TLS_CHECK_ADDR: ${ALLOD_TLS_CHECK_ADDR-caddy:443}
       # Gateways (SPEC §12.7): Allod writes the tunnel's WireGuard configuration here.
       ALLOD_TUNNEL_DIR: /tunnel
+      # Updates from the web UI (updates profile): the version asked for, and how far it is.
+      ALLOD_UPDATER_DIR: /updater
       # Lightning connectivity: the node's onion service (shared with tor-proxy), the proxy
       # its address is checked through, and the host port of the home IP option.
       ALLOD_TOR_DIR: /tor
@@ -234,6 +238,8 @@ services:
       - bitcoind-control:/control
       - tunnel:/tunnel
       - tor-control:/tor
+      - update-request:/updater/request
+      - update-status:/updater/status:ro
 
   caddy:
     profiles: [https]
@@ -350,6 +356,22 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
 
+  # Installs a newer release when the owner asks for it in the web UI. It can use Docker, so
+  # it is off unless chosen, listens nowhere, and takes nothing but a version from Allod.
+  updater:
+    profiles: [updates]
+    image: docker:29-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [allod]
+    entrypoint: [sh, /updater.sh]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ${ALLOD_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - ./updater.sh:/updater.sh:ro
+      - update-request:/updater/request:ro
+      - update-status:/updater/status
+
 volumes:
   bitcoind-data:
   bitcoind-control:
@@ -364,3 +386,5 @@ volumes:
   postgres-data:
   gossip-data:
   tunnel:
+  update-request:
+  update-status:

@@ -46,6 +46,8 @@ pub struct AppState {
     pub fast_sync: Option<Arc<allod_core::fastsync::FastSync>>,
     /// Network settings of the appliance host (Wi-Fi); None outside the appliance images.
     pub host_network: Option<Arc<allod_core::hostnet::HostNetwork>>,
+    /// Allod's releases on Nostr, and installing one from the UI; None in tests.
+    pub updates: Option<Arc<allod_core::self_update::Updates>>,
     /// External chain server choice shared with ldk-server (managed mode only).
     pub chain_source: Option<Arc<allod_core::chain_source::ChainSourceStore>>,
     /// Public name for Lightning addresses (SPEC §12.1); None in tests.

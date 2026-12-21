@@ -23,6 +23,7 @@ import { useNow } from "../lib/useNow";
 import { cn } from "../lib/utils";
 import { Amount } from "./Amount";
 import { bytes } from "./BitcoinCoreCard";
+import { VersionButton } from "./Updates";
 import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Brief, CollapsibleCard } from "./ui/collapsible-card";
@@ -30,7 +31,7 @@ import { Disclosure } from "./ui/extras";
 
 const DAY_SECS = 24 * 3600;
 
-const PLATFORM: Record<string, string> = { docker: "Docker", umbrel: "umbrelOS", startos: "StartOS" };
+const PLATFORM: Record<string, string> = { docker: "Docker", umbrel: "umbrelOS", startos: "StartOS", archipelago: "Archipelago" };
 
 const TONE = { ok: "text-ok", warn: "text-warn", danger: "text-danger" } as const;
 
@@ -126,12 +127,7 @@ export function AllodCard() {
           ? { tone: "danger", label: "Ledger problem" }
           : { tone: "ok", label: "Running" };
 
-  const subtitle = [
-    info?.version ? `Allod ${info.version}` : "Allod",
-    info ? (PLATFORM[info.deployment.platform] ?? null) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const platform = info ? PLATFORM[info.deployment.platform] : undefined;
 
   const payments = activity ? activity.received.count + activity.sent.count : null;
   const brief = (
@@ -158,7 +154,12 @@ export function AllodCard() {
       id="node.allod"
       className="card-wash-allod min-w-0 lg:col-span-2"
       title="Allod"
-      subtitle={<p className="pt-1 text-xs text-muted">{subtitle}</p>}
+      subtitle={
+        <p className="pt-1 text-xs text-muted">
+          {info?.version ? <VersionButton version={info.version} /> : "Allod"}
+          {platform && ` · ${platform}`}
+        </p>
+      }
       badge={<Badge tone={badge.tone}>{badge.label}</Badge>}
       brief={brief}
     >

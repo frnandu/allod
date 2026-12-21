@@ -746,6 +746,7 @@ async fn pending_payment_settles_from_event() {
     let a = t.wallet.allocation().await.unwrap();
     assert_eq!(a.pending_out_msat, 10_000_000 + reserve);
     assert_eq!(a.main_msat, 1_000_000_000 - 10_000_000 - reserve);
+    assert_eq!(t.wallet.in_flight().await.unwrap().sending, 1);
     assert_healthy(&t).await;
 
     t.node.complete(tx.payment_hash.as_deref().unwrap(), true, 5_000);
@@ -1050,6 +1051,8 @@ async fn hold_invoice_lifecycle_and_ownership() {
     assert_eq!(accepted.settle_deadline, Some(497), "claim deadline minus safety blocks");
     let held = t.wallet.held_invoices().await.unwrap();
     assert_eq!((held.count, held.msat, held.next_deadline), (1, 30_000, Some(497)));
+    let in_flight = t.wallet.in_flight().await.unwrap();
+    assert_eq!(in_flight, InFlight { held: 1, next_deadline: Some(497), sending: 0 });
 
     // Another app cannot settle or cancel it (SPEC §6.6.1).
     assert!(matches!(
@@ -1061,6 +1064,7 @@ async fn hold_invoice_lifecycle_and_ownership() {
     let settled = t.wallet.settle_hold(Some(owner), &preimage).await.unwrap();
     assert_eq!(settled.state, "SETTLED");
     assert_eq!(t.wallet.held_invoices().await.unwrap().count, 0);
+    assert!(!t.wallet.in_flight().await.unwrap().any());
     let activity = t.wallet.activity(0).await.unwrap();
     assert_eq!(activity.received, Tally { count: 1, msat: 30_000, fee_msat: 0 });
     assert_eq!((activity.sent.count, activity.failed_sends), (0, 0));

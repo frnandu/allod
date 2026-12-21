@@ -68,6 +68,19 @@ pub struct Release {
     pub channel: String,
     pub commit: Option<String>,
     pub assets: Vec<Asset>,
+    /// The signed events this came from (the release and its files), so that the choice
+    /// can be checked again later without the relays ([`from_events`]).
+    pub events: Vec<Event>,
+}
+
+/// What a release changed, for people.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Notes {
+    pub version: String,
+    /// The release event's content: `CHANGELOG.md`'s bullets, then how to get the release.
+    pub notes: String,
+    /// Unix seconds.
+    pub published_at: u64,
 }
 
 /// What to look for.
@@ -77,7 +90,7 @@ pub struct Query {
     /// Application identifier (the `d` of its kind 32267 event).
     pub app: String,
     pub channel: String,
-    /// An exact version; `None` picks the newest.
+    /// An exact version; `None` picks the newest that is not a pre-release (`0.9.0-rc1`).
     pub version: Option<String>,
 }
 
@@ -120,6 +133,21 @@ fn version_key(v: &str) -> Vec<u64> {
         .collect()
 }
 
+/// The numbers of a plain release version, `X.Y.Z`. `None` for anything else: nightly and
+/// development builds, pre-releases.
+pub fn plain_version(v: &str) -> Option<[u64; 3]> {
+    let mut parts = v.split('.').map(|p| {
+        (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok())?
+    });
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(numbers)
+}
+
+/// Whether `v` is a pre-release: a numbered version with something after a dash.
+fn pre_release(v: &str) -> bool {
+    v.starts_with(|c: char| c.is_ascii_digit()) && v.contains('-')
+}
+
 /// The release event matching `q`, newest version first (ties: newest event).
 pub fn select_release<'a>(events: &'a [Event], q: &Query) -> Option<&'a Event> {
     let app = q.app_coordinate();
@@ -130,7 +158,7 @@ pub fn select_release<'a>(events: &'a [Event], q: &Query) -> Option<&'a Event> {
         .filter(|e| first_tag(e, "version").is_some())
         .filter(|e| match &q.version {
             Some(v) => first_tag(e, "version") == Some(v.as_str()),
-            None => true,
+            None => !first_tag(e, "version").is_some_and(pre_release),
         })
         .max_by(|a, b| {
             let (va, vb) =
@@ -222,6 +250,13 @@ pub fn wanted(name: &str, patterns: &[String]) -> bool {
 /// Reads the relays and picks the release. Returns it with the publisher's Blossom
 /// servers.
 pub async fn find(q: &Query, relays: &[String]) -> Result<(Release, Vec<String>), String> {
+    let client = connect(relays).await;
+    let result = find_with(&client, q).await;
+    client.disconnect().await;
+    result
+}
+
+async fn connect(relays: &[String]) -> Client {
     let client = Client::default();
     for r in relays {
         if let Err(e) = client.add_relay(r.as_str()).await {
@@ -230,9 +265,20 @@ pub async fn find(q: &Query, relays: &[String]) -> Result<(Release, Vec<String>)
     }
     client.connect().await;
     let _ = client.try_connect().timeout(Duration::from_secs(8)).await;
-    let result = find_with(&client, q).await;
-    client.disconnect().await;
-    result
+    client
+}
+
+/// Every release event of the application the relays have, still unchecked.
+async fn release_events(client: &Client, q: &Query) -> Result<Vec<Event>, String> {
+    fetch(
+        client,
+        Filter::new().kind(Kind::Custom(KIND_RELEASE)).author(q.publisher).custom_tag(
+            SingleLetterTag::from_char('a').expect("a is a tag letter"),
+            q.app_coordinate(),
+        ),
+    )
+    .await
+    .map_err(|e| format!("cannot read releases from the relays: {e}"))
 }
 
 async fn fetch(client: &Client, filter: Filter) -> Result<Vec<Event>, String> {
@@ -241,17 +287,46 @@ async fn fetch(client: &Client, filter: Filter) -> Result<Vec<Event>, String> {
     Ok(events.into_iter().collect())
 }
 
+/// The notes of every plain release (`X.Y.Z`) on the channel, newest version first.
+pub async fn history(q: &Query, relays: &[String]) -> Result<Vec<Notes>, String> {
+    let client = connect(relays).await;
+    let events = release_events(&client, q).await;
+    client.disconnect().await;
+    let notes = notes_of(&events?, q);
+    if notes.is_empty() {
+        return Err(format!("no signed release of {} on channel {}", q.app, q.channel));
+    }
+    Ok(notes)
+}
+
+fn notes_of(events: &[Event], q: &Query) -> Vec<Notes> {
+    let app = q.app_coordinate();
+    let mut newest: std::collections::BTreeMap<[u64; 3], &Event> = Default::default();
+    for e in trusted(events, &q.publisher, KIND_RELEASE) {
+        if !tag_values(e, "a").any(|a| a == app) || !tag_values(e, "c").any(|c| c == q.channel) {
+            continue;
+        }
+        let Some(version) = first_tag(e, "version").and_then(plain_version) else { continue };
+        // A release published again (corrected notes) replaces the earlier event.
+        let slot = newest.entry(version).or_insert(e);
+        if e.created_at > slot.created_at {
+            *slot = e;
+        }
+    }
+    newest
+        .into_values()
+        .rev()
+        .map(|e| Notes {
+            version: first_tag(e, "version").unwrap_or_default().to_string(),
+            notes: e.content.clone(),
+            published_at: e.created_at.as_secs(),
+        })
+        .collect()
+}
+
 async fn find_with(client: &Client, q: &Query) -> Result<(Release, Vec<String>), String> {
     let app = q.app_coordinate();
-    let releases = fetch(
-        client,
-        Filter::new()
-            .kind(Kind::Custom(KIND_RELEASE))
-            .author(q.publisher)
-            .custom_tag(SingleLetterTag::from_char('a').expect("a is a tag letter"), app.clone()),
-    )
-    .await
-    .map_err(|e| format!("cannot read releases from the relays: {e}"))?;
+    let releases = release_events(client, q).await?;
     let release = select_release(&releases, q).ok_or_else(|| match &q.version {
         Some(v) => format!("no signed release {v} of {app} on channel {}", q.channel),
         None => format!("no signed release of {app} on channel {}", q.channel),
@@ -266,26 +341,34 @@ async fn find_with(client: &Client, q: &Query) -> Result<(Release, Vec<String>),
             .await
             .map_err(|e| format!("cannot read the release's files from the relays: {e}"))?
     };
-    let assets = release_assets(release, &asset_events, &q.publisher);
-    if assets.is_empty() {
-        return Err("the release lists no signed files".into());
-    }
+    let mut events = vec![release.clone()];
+    events.extend(asset_events);
+    let release = from_events(&events, q)?;
 
     let lists =
         fetch(client, Filter::new().kind(Kind::Custom(KIND_BLOSSOM_SERVERS)).author(q.publisher))
             .await
             .unwrap_or_default();
 
-    Ok((
-        Release {
-            id: release.id,
-            version: first_tag(release, "version").unwrap_or_default().to_string(),
-            channel: q.channel.clone(),
-            commit: first_tag(release, "commit").map(String::from),
-            assets,
-        },
-        blossom_servers(&lists, &q.publisher),
-    ))
+    Ok((release, blossom_servers(&lists, &q.publisher)))
+}
+
+/// The release matching `q` among `events`, which may come from anywhere: only what the
+/// publisher signed counts.
+pub fn from_events(events: &[Event], q: &Query) -> Result<Release, String> {
+    let release = select_release(events, q).ok_or("no signed release among the events")?;
+    let assets = release_assets(release, events, &q.publisher);
+    if assets.is_empty() {
+        return Err("the release lists no signed files".into());
+    }
+    Ok(Release {
+        id: release.id,
+        version: first_tag(release, "version").unwrap_or_default().to_string(),
+        channel: q.channel.clone(),
+        commit: first_tag(release, "commit").map(String::from),
+        assets,
+        events: events.to_vec(),
+    })
 }
 
 /// HTTP client for downloads.
@@ -509,6 +592,51 @@ mod tests {
             .unwrap();
         let events = vec![good, foreign, forged, other_app];
         assert_eq!(version_of(select_release(&events, &query(&k, "main", None)).unwrap()), "0.1.0");
+    }
+
+    #[test]
+    fn pre_releases_are_only_picked_by_name() {
+        let k = Keys::generate();
+        let events =
+            vec![release(&k, "0.9.0-rc1", "main", &[], 20), release(&k, "0.8.3", "main", &[], 10)];
+        assert_eq!(version_of(select_release(&events, &query(&k, "main", None)).unwrap()), "0.8.3");
+        let rc = query(&k, "main", Some("0.9.0-rc1"));
+        assert_eq!(version_of(select_release(&events, &rc).unwrap()), "0.9.0-rc1");
+    }
+
+    #[test]
+    fn notes_list_signed_plain_releases_newest_first() {
+        let k = Keys::generate();
+        let noted = |keys: &Keys, version: &str, notes: &str, ts: u64| {
+            let e = release(keys, version, "main", &[], ts);
+            EventBuilder::new(Kind::Custom(KIND_RELEASE), notes)
+                .tags(e.tags.iter().cloned())
+                .custom_created_at(Timestamp::from(ts))
+                .finalize(keys)
+                .unwrap()
+        };
+        let mut foreign = noted(&Keys::generate(), "9.0.0", "evil", 9);
+        foreign.pubkey = k.public_key();
+        let events = [
+            noted(&k, "0.8.9", "nine", 1),
+            noted(&k, "0.8.10", "typo", 2),
+            noted(&k, "0.8.10", "ten", 3),
+            noted(&k, "0.9.0-rc1", "rc", 4),
+            foreign,
+        ];
+        let got = notes_of(&events, &query(&k, "main", None));
+        let got: Vec<_> = got.iter().map(|n| (n.version.as_str(), n.notes.as_str())).collect();
+        assert_eq!(got, [("0.8.10", "ten"), ("0.8.9", "nine")]);
+    }
+
+    #[test]
+    fn plain_versions() {
+        assert_eq!(plain_version("0.8.10"), Some([0, 8, 10]));
+        assert!(plain_version("0.8.10") > plain_version("0.8.9"));
+        for other in ["", "0.8", "0.8.1.2", "0.9.0-rc1", "nightly-20261116-1649", "dev-abc", "0..1"]
+        {
+            assert_eq!(plain_version(other), None, "{other}");
+        }
     }
 
     #[test]

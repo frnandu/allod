@@ -16,6 +16,7 @@ pub mod nostr_identity;
 pub mod public_name;
 pub mod push;
 pub mod release;
+pub mod self_update;
 pub mod setup;
 pub mod standby_bitcoind;
 pub mod wallet;

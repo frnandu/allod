@@ -43,13 +43,13 @@ for _ in $(seq 60); do
   [ "${checked:-}${bitcoin:-}" = 11 ] && break
   sleep 1
 done
-[ "${checked:-}" = 1 ] || fail "start.sh did not confirm the signer"
+[ "${checked:-}" = 1 ] || fail "run.sh did not confirm the signer"
 [ "${bitcoin:-}" = 1 ] || fail "bundled bitcoind did not use /data/bitcoin"
 [ "$(docker exec "$name" cat /data/allod/secrets/archipelago_mnemonic)" = "$words" ] \
   || fail "Archipelago's phrase is not in the secrets directory"
 [ "$(docker exec "$name" stat -c %a /data/allod/secrets/archipelago_mnemonic)" = 600 ] \
   || fail "Archipelago's phrase file is not 0600"
-# The services start.sh launches (not start.sh itself, nor this exec: both get the container's env).
+# The services run.sh launches (not run.sh itself, nor this exec: both get the container's env).
 docker exec "$name" sh -c 'for p in /proc/[0-9]*; do
     case $(cat "$p/comm" 2>/dev/null) in allod|ldk-server|nginx|bitcoind|allod-gossip) tr "\0" "\n" <"$p/environ";; esac
   done' | grep -q '^ALLOD_ARCHIPELAGO_MNEMONIC=' && fail "a service has the phrase in its environment"

@@ -2,6 +2,9 @@
 # Writes bitcoin.conf from environment variables and starts bitcoind.
 # Pruning rules: SPEC §2.3.2 (minimum 5000 MiB unless 0 = unpruned; regtest exempt).
 set -euo pipefail
+
+# ALLOD_ROOT: where these files are, when Allod updated itself (packaging/archipelago).
+BIN=${ALLOD_ROOT:-}/usr/local/bin
 log() { echo "[bitcoind-entrypoint] $*" >&2; }
 die() { log "error: $*"; exit 1; }
 
@@ -15,7 +18,7 @@ case "$NETWORK" in
 esac
 
 # shellcheck source=prune-size.sh
-source /usr/local/bin/prune-size.sh
+source "$BIN/prune-size.sh"
 PRUNE=${BITCOIN_PRUNE:-auto}
 [[ "$PRUNE" =~ ^([0-9]+|auto)$ ]] || die "BITCOIN_PRUNE must be a number of MiB or auto"
 PRUNE=$(resolve_prune "$chain" "$DATA" "$PRUNE")
@@ -31,7 +34,7 @@ rpcauth() { # user password -> rpcauth line
 }
 
 # shellcheck source=sync-tuning.sh
-source /usr/local/bin/sync-tuning.sh
+source "$BIN/sync-tuning.sh"
 DB_CACHE_REQUESTED=${BITCOIN_DBCACHE:-450}
 [[ "$DB_CACHE_REQUESTED" =~ ^[0-9]+$ ]] || die "BITCOIN_DBCACHE must be a number of MiB"
 DB_CACHE=$(steady_dbcache "$DB_CACHE_REQUESTED")
@@ -121,12 +124,12 @@ if [ "$FILTER_INDEX_REQUESTED" = 1 ] && [ "$FILTER_INDEX" = 0 ] && [ "$FILTER_IN
 fi
 if [ -n "$SYNC_PROFILE" ]; then
   log "initial sync profile ($(mem_mib) MiB headroom, $(nproc) CPUs): $(printf '%s' "$SYNC_PROFILE" | tr '\n' ' ')"
-  /usr/local/bin/sync-tuning.sh watch &
+  "$BIN/sync-tuning.sh" watch &
 fi
 # Sync status from the log for Allod (sync-status.sh): RPC that reports the height can
 # wait minutes for the chain lock while bitcoind connects blocks. Also needs /control.
 if [ -d /control ] && [ -w /control ]; then
-  SYNC_LOG="$(chain_dir "$chain")/debug.log" /usr/local/bin/sync-status.sh follow &
+  SYNC_LOG="$(chain_dir "$chain")/debug.log" "$BIN/sync-status.sh" follow &
 fi
 # Opt-in block filters (setup wizard): reports whether the choice is still open and
 # restarts bitcoind once to apply it. Only when Allod shares a control directory.
@@ -134,14 +137,14 @@ if [ -d /control ] && [ -w /control ]; then
   BLOCKFILTERS_CHAIN=$chain BLOCKFILTERS_ALLOWED=$FILTER_INDEX_REQUESTED \
     BLOCKFILTERS_ACTIVE=$FILTER_INDEX BLOCKFILTERS_PRUNE=$PRUNE \
     BLOCKFILTERS_OVERRIDE=$(printf '%s' "${BITCOIN_EXTRA_CONF:-}" | grep -q '^blockfilterindex=' && echo 1 || echo 0) \
-    /usr/local/bin/blockfilters.sh &
+    BLOCKFILTERS_LIBDIR=$BIN "$BIN/blockfilters.sh" &
 fi
 # Optional fast sync helper (AssumeUTXO), only when Allod shares a control directory.
 # Restarted if it ever exits, so an unexpected error cannot leave a fast sync stuck.
 if [ -d /control ] && [ -w /control ]; then
   (
     while true; do
-      /usr/local/bin/assumeutxo.sh || true
+      "$BIN/assumeutxo.sh" || true
       log "assumeutxo helper exited; restarting in 10s"
       sleep 10
     done

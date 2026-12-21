@@ -1,6 +1,7 @@
 import { At, Bell, CurrencyBtc, Globe, IdentificationCard, Key, Lightning, Monitor, ShieldCheck, Warning, WifiHigh, LockKey, type Icon } from "@phosphor-icons/react";
 import { NavLink, Outlet } from "react-router";
 import useSWR from "swr";
+import { VersionButton } from "../../components/Updates";
 import { fetcher, type InfoResponse, type NetworkStatus } from "../../lib/api";
 import { msatAmount } from "../../lib/format";
 import { prismFailureLabel, usePrismFailures } from "../../lib/prism";
@@ -29,11 +30,6 @@ export const SETTINGS_SECTIONS: {
   { to: "/settings/network", label: "Network", hint: "Wi-Fi", icon: WifiHigh, appliance: true },
 ];
 
-/** Release versions get a leading "v" (`v0.2.3`); nightly names are shown as they are. */
-export function versionLabel(version: string): string {
-  return /^\d/.test(version) ? `v${version}` : version;
-}
-
 export function SettingsLayout() {
   const { data: network } = useSWR<NetworkStatus>("/api/system/network", fetcher);
   const { data: info } = useSWR<InfoResponse>("/api/info", fetcher, { revalidateOnFocus: false });
@@ -44,9 +40,7 @@ export function SettingsLayout() {
       <div className="flex items-baseline justify-between gap-4">
         <h1 className="text-3xl font-semibold">Settings</h1>
         {info?.version && (
-          <span className="font-mono text-sm text-muted" title="Running Allod version">
-            Allod {versionLabel(info.version)}
-          </span>
+          <VersionButton version={info.version} className="font-mono text-sm text-muted" />
         )}
       </div>
       <div className="grid gap-6 md:grid-cols-[13rem_minmax(0,1fr)]">

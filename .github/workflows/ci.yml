@@ -81,7 +81,7 @@ jobs:
       - name: shellcheck (Archipelago package)
         run: shellcheck packaging/archipelago/*.sh
       - name: shellcheck (VPS installer)
-        run: shellcheck -s sh deploy/install.sh
+        run: shellcheck -s sh deploy/install.sh deploy/updater.sh deploy/test-updater.sh
       - name: shellcheck (Umbrel package)
         run: shellcheck -s bash allod/exports.sh allod/hooks/pre-start
       - name: shellcheck (appliance images)

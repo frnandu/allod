@@ -8,7 +8,7 @@ import { _test, nip98Header } from "./lib/nip98";
 import { _resetProgress } from "./lib/eta";
 import { phraseFromSources } from "./lib/entropy";
 import { clearSession, setSession } from "./lib/session";
-import { versionLabel } from "./screens/settings/SettingsLayout";
+import { versionLabel } from "./lib/updates";
 import { bitcoinUnit, setBitcoinUnit, setFiatFormat, setOwnCurrency } from "./lib/format";
 import { setMode } from "./lib/mode";
 import { bytesToHex } from "nostr-tools/utils";
@@ -858,7 +858,7 @@ describe("fee estimates", () => {
     expect(screen.getByText(/before block 977,100/)).toBeTruthy();
     expect(await screen.findByText("1 used today · 1 expired")).toBeTruthy();
     expect(await screen.findByText("Balanced")).toBeTruthy();
-    expect(screen.getByText("Allod 0.1.0 · Docker")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allod v0.1.0" }).parentElement!.textContent).toBe("Allod v0.1.0 · Docker");
     expect(await screen.findByText(/live · 1 Nostr name$/)).toBeTruthy();
     // Two on example.org and one on ZEUS Pay.
     const addresses = screen.getByText("Lightning addresses").closest("a")!;
@@ -5042,6 +5042,159 @@ describe("accounts", () => {
     expect(await screen.findByText("coffee")).toBeTruthy();
     expect(screen.getByText("Payment sent · fee 1 sats")).toBeTruthy();
     expect(screen.getByText("−300")).toBeTruthy();
+  });
+});
+
+describe("Allod versions", () => {
+  const release = (version: string, notes: string) => ({ version, notes, published_at: 1797867396 });
+  const update = (over: object = {}) => ({
+    version: "0.9.0", seen: "0.9.0", can_install: false, newer: null, state: "idle", progress: null, message: null,
+    error: null, last_error: null, lightning_restarts: "if_changed", in_flight: { held: 0, next_deadline: null, sending: 0 },
+    releases: [release("0.9.0", "- Ninth change"), release("0.8.2", "- Eighth change")],
+    ...over,
+  });
+  const newer = {
+    newer: "0.9.1",
+    releases: [release("0.9.1", "- Tenth change\n\nImages on docker.io"), release("0.9.0", "- Ninth change")],
+  };
+  const signIn = () => setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+
+  it("shows what a new version changed until closed, on the node", async () => {
+    signIn();
+    let seen: string | null = "0.8.2";
+    mockApi({
+      "/api/info": () => ({ ...info(true), version: "0.9.0" }),
+      "/api/update": () => update({ seen }),
+      "/api/update/seen": (init) => {
+        expect(init?.method).toBe("POST");
+        seen = "0.9.0";
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderAt("/settings");
+    const news = await screen.findByRole("region", { name: "What's new in Allod v0.9.0" });
+    expect(within(news).getByText("Ninth change")).toBeTruthy();
+    expect(within(news).queryByText("Eighth change")).toBeNull();
+    fireEvent.click(within(news).getByRole("button", { name: /^Close/ }));
+    await waitFor(() => expect(seen).toBe("0.9.0"));
+    expect(screen.queryByRole("region", { name: /What's new/ })).toBeNull();
+  });
+
+  it("shows the changes of every version when the version is clicked", async () => {
+    signIn();
+    mockApi({ "/api/info": () => ({ ...info(true), version: "0.9.0" }), "/api/update": () => update() });
+    renderAt("/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "Allod v0.9.0" }));
+    const dialog = await screen.findByRole("dialog", { name: "Allod versions" });
+    expect(await within(dialog).findByText("v0.9.0 is the newest version.")).toBeTruthy();
+    expect(within(dialog).getByText("Ninth change")).toBeTruthy();
+    expect(within(dialog).getByText("Eighth change")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /Update to/ })).toBeNull();
+  });
+
+  it("tells about a newer version and how to get it where the platform updates Allod", async () => {
+    signIn();
+    mockApi({
+      "/api/info": () => ({ ...info(true), version: "0.9.0", deployment: { mode: "managed", platform: "umbrel" } }),
+      "/api/update": () => update(newer),
+    });
+    renderAt("/settings");
+    const notice = await screen.findByRole("region", { name: "Allod v0.9.1 is available" });
+    fireEvent.click(within(notice).getByRole("button", { name: "See changes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Allod versions" });
+    expect(within(dialog).getByText("Tenth change")).toBeTruthy();
+    expect(within(dialog).queryByText(/Images on docker.io/)).toBeNull();
+    expect(await within(dialog).findByText(/App Store and choose Updates/)).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /Update to/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(within(notice).getByRole("button", { name: /^Close/ }));
+    expect(screen.queryByRole("region", { name: /is available/ })).toBeNull();
+    expect(localStorage.getItem("allod.update.dismissed")).toBe("0.9.1");
+  });
+
+  it("installs a newer version after a fresh signature and follows the download", async () => {
+    signIn();
+    localStorage.setItem("allod.signer", JSON.stringify({ kind: "extension" }));
+    let sent: { body: string; headers: Record<string, string> } | null = null;
+    const api: Record<string, (init?: RequestInit) => unknown> = {
+      "/api/info": () => ({ ...info(true), version: "0.9.0" }),
+      "/api/update": (init) => {
+        if (init?.method !== "POST")
+          return sent
+            ? update({ can_install: true, state: "downloading", progress: { done: 50_000_000, total: 100_000_000 }, releases: [] })
+            : update({ can_install: true, ...newer });
+        sent = { body: String(init.body), headers: init.headers as Record<string, string> };
+        return new Response(null, { status: 202 });
+      },
+    };
+    mockApi(api);
+    renderAt("/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "See changes and update" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update to v0.9.1" }));
+    expect(screen.getByText(/There is no way back/)).toBeTruthy();
+    // Docker replaces only what a release changes.
+    expect(await screen.findByText(/The Lightning node and Bitcoin Core restart only if this version changes them/)).toBeTruthy();
+    expect(sent).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Sign and update" }));
+    expect(await screen.findByText(/^Downloading .* of /)).toBeTruthy();
+    expect(JSON.parse(sent!.body)).toEqual({ version: "0.9.1", anyway: false });
+    expect(sent!.headers["X-Allod-Session"]).toBe("t");
+    const event = JSON.parse(atob((sent!.headers.Authorization ?? "").replace("Nostr ", ""))) as NostrEvent;
+    expect(verifyEvent(event)).toBe(true);
+    expect(event.tags).toContainEqual(["u", `${window.location.origin}/api/update`]);
+  });
+});
+
+describe("updating over payments in flight", () => {
+  const flying = { held: 1, next_deadline: 900_000, sending: 2 };
+  const base = {
+    version: "0.9.0", seen: "0.9.0", can_install: true, newer: "0.9.1", state: "idle", progress: null, message: null,
+    error: null, last_error: null, in_flight: flying,
+    releases: [{ version: "0.9.1", notes: "- New", published_at: 1 }, { version: "0.9.0", notes: "- Old", published_at: 1 }],
+  };
+  async function open(update: object, sent: string[]) {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    localStorage.setItem("allod.signer", JSON.stringify({ kind: "extension" }));
+    mockApi({
+      "/api/info": () => ({ ...info(true), version: "0.9.0" }),
+      "/api/update": (init) => {
+        if (init?.method !== "POST") return { ...base, ...update };
+        sent.push(String(init.body));
+        return new Response(null, { status: 202 });
+      },
+    });
+    renderAt("/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "See changes and update" }));
+  }
+
+  it("asks for consent where the Lightning node always restarts", async () => {
+    const sent: string[] = [];
+    await open({ lightning_restarts: "always" }, sent);
+    fireEvent.click(await screen.findByRole("button", { name: "Update to v0.9.1" }));
+    expect(screen.getByText(/1 hold invoice waiting to be settled \(until block 900,000\), 2 payments being sent/)).toBeTruthy();
+    const go = screen.getByRole<HTMLButtonElement>("button", { name: "Sign and update" });
+    expect(go.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText("Update anyway"));
+    expect(go.disabled).toBe(false);
+    fireEvent.click(go);
+    await waitFor(() => expect(sent.map((s) => JSON.parse(s))).toEqual([{ version: "0.9.1", anyway: true }]));
+  });
+
+  it("asks nothing with Docker unless the update found that the node restarts", async () => {
+    const sent: string[] = [];
+    await open({ lightning_restarts: "if_changed" }, sent);
+    fireEvent.click(await screen.findByRole("button", { name: "Update to v0.9.1" }));
+    expect(screen.getByText(/goes ahead only if the Lightning node keeps running/)).toBeTruthy();
+    expect(screen.queryByLabelText("Update anyway")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Sign and update" }));
+    await waitFor(() => expect(sent.map((s) => JSON.parse(s))).toEqual([{ version: "0.9.1", anyway: false }]));
+  });
+
+  it("offers to go on after it stopped for the Lightning node", async () => {
+    await open({ lightning_restarts: "if_changed", state: "lightning_restart" }, []);
+    expect(await screen.findByText("Stopped: this version restarts the Lightning node")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Sign and update" }).disabled).toBe(true);
+    expect(screen.getByLabelText("Update anyway")).toBeTruthy();
   });
 });
 

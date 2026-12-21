@@ -109,6 +109,7 @@ mod tests {
             channel: "main".into(),
             commit: None,
             assets,
+            events: Vec::new(),
         }
     }
 

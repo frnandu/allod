@@ -17,6 +17,8 @@
 # own images back, so updating to a tag or nightly needs no cleanup.
 #
 # Env: ALLOD_SHIP_PROFILE (cargo profile, default fast-release: no LTO, quick relinks),
+#      ALLOD_SHIP_VERSION (what the build calls itself instead of dev-<commit>: with an older
+#      release's X.Y.Z the web UI offers the newest release, to test updating from there),
 #      ALLOD_SHIP_CHECK=1 (stop after checking the remote stack: nothing built or sent).
 set -euo pipefail
 
@@ -33,7 +35,7 @@ die() { printf 'ship: %s\n' "$*" >&2; exit 1; }
 
 rev=$(git -C "$root" rev-parse --short HEAD)
 git -C "$root" diff --quiet HEAD -- || rev="$rev-dirty"
-version="dev-$rev"
+version=${ALLOD_SHIP_VERSION:-dev-$rev}
 
 # The build: sections of deploy/compose.yaml, with every profile so any service is found.
 config=$(docker compose -f "$root/deploy/compose.yaml" --env-file "$root/deploy/.env.example" \

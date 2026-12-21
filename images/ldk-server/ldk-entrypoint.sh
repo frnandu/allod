@@ -3,16 +3,17 @@
 # seed handoff (SPEC §2.3.3), publishes credentials for Allod, then starts ldk-server.
 set -euo pipefail
 
+# ALLOD_ROOT: where these files are, when Allod updated itself (packaging/archipelago).
 # shellcheck source=images/ldk-server/ldk-rpc.sh
-source /usr/local/lib/allod/ldk-rpc.sh
+source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-rpc.sh
 # shellcheck source=images/ldk-server/ldk-lsps2.sh
-source /usr/local/lib/allod/ldk-lsps2.sh
+source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-lsps2.sh
 # shellcheck source=images/ldk-server/ldk-announce.sh
-source /usr/local/lib/allod/ldk-announce.sh
+source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-announce.sh
 # shellcheck source=images/ldk-server/ldk-electrum.sh
-source /usr/local/lib/allod/ldk-electrum.sh
+source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-electrum.sh
 # shellcheck source=images/ldk-server/ldk-payment-retry.sh
-source /usr/local/lib/allod/ldk-payment-retry.sh
+source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-payment-retry.sh
 
 log() { echo "[ldk-entrypoint] $*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -88,7 +89,7 @@ if [ -s "$CHAIN_REQUEST" ]; then
 fi
 
 # --- what this binary is built on (ldk-node, rust-lightning), for Allod's node page ---------
-VERSIONS=/usr/local/share/allod/ldk-versions.json
+VERSIONS=${ALLOD_ROOT:-}/usr/local/share/allod/ldk-versions.json
 if [ -s "$VERSIONS" ] && mkdir -p "$HANDOFF" 2>/dev/null; then
   if ! { install -m 0444 "$VERSIONS" "$HANDOFF/ldk-versions.json.tmp" 2>/dev/null &&
     mv -f "$HANDOFF/ldk-versions.json.tmp" "$HANDOFF/ldk-versions.json"; }; then
@@ -667,9 +668,9 @@ seed_peers &
 
 # ldk-server runs as a child, not through exec: this script must outlive it to tell a
 # restart Allod asked for (RESTART_EXIT) from a stop (docker stop: 0 after a clean shutdown).
-run=(/usr/local/bin/ldk-server "$DATA/config.toml" "${extra_args[@]}")
+run=("${ALLOD_ROOT:-}/usr/local/bin/ldk-server" "$DATA/config.toml" "${extra_args[@]}")
 if [ -n "${LITESTREAM_REPLICA_URL:-}" ]; then
-  run=(/usr/local/bin/ldk-restore-fence.sh "${run[@]}")
+  run=("${ALLOD_ROOT:-}/usr/local/bin/ldk-restore-fence.sh" "${run[@]}")
 fi
 "${run[@]}" &
 node_pid=$!

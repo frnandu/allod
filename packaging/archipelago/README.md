@@ -7,7 +7,8 @@ one build. Nothing in Archipelago's own source has to change.
 | File | What |
 |---|---|
 | `manifest.yml` | App definition; version and image are filled in per release |
-| `Dockerfile`, `start.sh` | The image and its process supervisor |
+| `Dockerfile` | The image |
+| `start.sh`, `run.sh` | The container's main program (always the image's own), and the process supervisor it starts, from the image or from an update |
 | `nginx.conf`, `signer-rewrite.conf` | Serves the UI and Archipelago's NIP-07 provider |
 | `tunnel.sh`, `Caddyfile` | Gateway tunnel (userspace WireGuard) and HTTPS for own domains |
 | `sideload.sh` | Stages a locally built image on a test node |
@@ -39,6 +40,26 @@ Both publishing runs sign the image with cosign and attach `archipelago-manifest
 manifest with the version and the image's digest, plus the icon. That is what an Archipelago
 catalog submission needs. Their catalog must pin the digest and is signed by them.
 
+## Updates from the web UI
+
+Allod can update itself without Archipelago's catalog: the version in Settings, or the notice
+on every page → Update. It downloads the image of the signed Nostr release
+(`allod-archipelago-manifest.yml` pins its digest), unpacks `/usr/local`, `/etc/caddy` and
+`/etc/nginx` to `/data/releases` and starts those; the container stays. Archipelago keeps
+showing the catalog's version, and does not review such a release: what vouches for it is the
+Allod release key alone. When the catalog's image is as new, it runs again and the download
+is deleted.
+
+- The base image (libc, nginx, tor), `start.sh` and the container's settings do not change.
+  When a release needs a new one of these, raise `ALLOD_SELF_UPDATE_RUNTIME` and the label
+  `me.allod.self-update.needs` in the `Dockerfile` together: nodes then get it from the
+  catalog only.
+- New default settings of the image (`ENV`) do reach a node; what the manifest sets wins.
+- There is no way back to an older version: its database is newer.
+- `/data/releases` takes about 300 MB, twice that during an update. Backups can leave it out.
+- `scripts/archipelago-update-test.sh <image>` tests all of this on regtest, with a throwaway
+  release key. Run it when touching any of it; CI does not (it needs `nak`).
+
 ## First setup
 
 `ALLOD_ARCHIPELAGO_SETUP_PUBKEYS` holds the user identities of Archipelago's signer (not the
@@ -55,7 +76,7 @@ podman exec allod allod setup-link --base-url http://<node>:8199
 An Archipelago release that supports it derives a 24-word BIP-39 phrase for Allod from its own
 recovery phrase (HKDF-SHA256, label `archipelago/allod/bip39/v1`, like its ecash phrase) and
 keeps it as `/var/lib/archipelago/secrets/allod-mnemonic`. The manifest passes it as the
-optional secret `ALLOD_ARCHIPELAGO_MNEMONIC`; `start.sh` moves it to
+optional secret `ALLOD_ARCHIPELAGO_MNEMONIC`; `run.sh` moves it to
 `/data/allod/secrets/archipelago_mnemonic` (0600) and removes it from the environment before
 any service starts. Setup then offers it first.
 
@@ -80,7 +101,7 @@ Allod uses Archipelago's signer through `window.allodArchipelagoSigner`, so a br
 that replaces `window.nostr` (Alby, nos2x) does not get in the way. nginx adds it while serving
 Archipelago's `nostr-provider.js` (`signer-rewrite.conf`), and makes the page use the same
 signer frame inside the dashboard as in a tab. If an Archipelago update changes that script,
-`start.sh` logs `ERROR archipelago signer`.
+`run.sh` logs `ERROR archipelago signer`.
 
 ## Bitcoin
 

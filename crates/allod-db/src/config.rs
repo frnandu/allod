@@ -42,6 +42,9 @@ pub mod keys {
     pub const BITCOIN_UNIT: &str = "display.bitcoin_unit";
     /// How fiat amounts are written: "symbol" ($100, 100 zł) or "code" (USD 100, 100 PLN).
     pub const FIAT_FORMAT: &str = "display.fiat_format";
+    /// The version whose changes ("What's new") the owner has closed; at first the one
+    /// Allod was set up with.
+    pub const UPDATE_SEEN: &str = "update.seen_version";
 }
 
 impl Db {

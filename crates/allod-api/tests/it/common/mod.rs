@@ -173,6 +173,7 @@ async fn harness_with(owner: &str, chain_mode: Option<allod_types::ChainMode>, s
             .clone()
             .map(|d| Arc::new(allod_core::fastsync::FastSync::new(d))),
         host_network: None,
+        updates: None,
         chain_source: Some(Arc::new(allod_core::chain_source::ChainSourceStore::new(
             dir.path().join("handoff"),
         ))),

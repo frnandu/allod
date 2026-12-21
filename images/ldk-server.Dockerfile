@@ -44,6 +44,7 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 COPY images/install-sccache.sh images/cargo-sccache.sh /usr/local/bin/
 RUN install-sccache.sh "$TARGETARCH" || echo "sccache not installed" >&2
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# Only allod-chain-proxy is built from it; scripts/image-hash.sh counts on that.
 COPY crates crates
 # target/ is a cache mount: only this small crate and its dependencies are compiled, and
 # a rebuild after an Allod change reuses them. The binary itself lands in the layer.
