@@ -61,9 +61,9 @@ pub async fn gossip(
 }
 
 /// `GET /api/fees`: bitcoind's fee estimates at the block targets ldk-node uses.
-/// `{"source": null}` in light modes, which have no bitcoind of their own.
+/// `{"source": null}` when Lightning uses a source other than bitcoind.
 pub async fn fees(State(state): State<AppState>, _auth: Auth) -> Json<Value> {
-    let fees = if state.watches_node_bitcoind() { state.setup.fee_estimates().await } else { None };
+    let fees = state.setup.fee_estimates().await;
     Json(match fees {
         Some(mut fees) => {
             fees["source"] = Value::String("bitcoind".into());
@@ -74,10 +74,9 @@ pub async fn fees(State(state): State<AppState>, _auth: Auth) -> Json<Value> {
 }
 
 /// `GET /api/node/bitcoind`: Bitcoin Core's version, tip, peers, mempool, warnings and
-/// background validation after a fast sync. `{"source": null}` in light modes.
+/// background validation after a fast sync. Includes custom external Bitcoin Core RPC.
 pub async fn bitcoind(State(state): State<AppState>, _auth: Auth) -> Json<Value> {
-    let status =
-        if state.watches_node_bitcoind() { state.setup.bitcoind_status().await } else { None };
+    let status = state.setup.bitcoind_status().await;
     let Some(mut v) = status else { return Json(json!({"source": null})) };
     v["source"] = Value::String("bitcoind".into());
     newer_tip_from_ldk(&state, &mut v).await;
