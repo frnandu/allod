@@ -40,10 +40,36 @@ newer() {
 
 field() { sed -n "s/^$1=//p" "$STATUS/status" 2>/dev/null | head -n 1; }
 
-# put STATE MESSAGE: tells Allod how far the request $line is.
+# put STATE MESSAGE [PERCENT]: tells Allod how far the request $line is.
 put() {
-  printf 'request=%s\nstate=%s\nmessage=%s\n' "$line" "$1" "$2" >"$STATUS/status.new" \
+  printf 'request=%s\nstate=%s\nmessage=%s\nprogress=%s\n' "$line" "$1" "$2" "${3:-}" >"$STATUS/status.new" \
     && mv -f "$STATUS/status.new" "$STATUS/status"
+}
+
+# how_far LOG: "PERCENT TEXT" of an update, from what the job printed: its own `@pull DONE
+# TOTAL` lines while the images come down, the installer's `[DONE/TOTAL]` lines while it
+# checks them on the registries, and before that only whether the release arrived.
+how_far() {
+  _p=$(printf '%s\n' "$1" | sed -n 's/^@pull \([0-9]*\) \([0-9]*\)$/\1 \2/p' | tail -n 1)
+  if [ -n "$_p" ]; then
+    read -r _n _m <<EOP
+$_p
+EOP
+    [ "$_m" -gt 0 ] || { _n=0; _m=1; }
+    echo "$((45 + 50 * _n / _m)) Downloading the images ($_n of $_m)"; return
+  fi
+  _p=$(printf '%s\n' "$1" | sed -n 's/^ *\[\([0-9]*\)\/\([0-9]*\)\] .*/\1 \2/p' | tail -n 1)
+  if [ -n "$_p" ]; then
+    read -r _n _m <<EOP
+$_p
+EOP
+    [ "$_m" -gt 0 ] || { _n=0; _m=1; }
+    echo "$((10 + 35 * _n / _m)) Checking the images ($_n of $_m)"; return
+  fi
+  case $1 in
+    *'tar.gz: OK'*) echo '8 Checking the images' ;;
+    *) echo '3 Downloading the signed release' ;;
+  esac
 }
 
 mine() { docker inspect -f "$1" "$(hostname)"; }
@@ -84,8 +110,15 @@ tick() {
         esac
         docker rm -f "$job" >/dev/null 2>&1 ;;
       *)
-        step=$(docker logs "$job" 2>&1 | sed -n 's/^@state //p' | tail -n 1)
-        [ "${step:-working}" = "$(field state)" ] || put "${step:-working}" '' ;;
+        log=$(docker logs "$job" 2>&1)
+        step=$(printf '%s\n' "$log" | sed -n 's/^@state //p' | tail -n 1)
+        if [ "${step:-working}" != working ]; then
+          [ "$step" = "$(field state)" ] || put "$step" ''
+        else
+          far=$(how_far "$log")
+          [ "working ${far%% *} ${far#* }" = "$(field state) $(field progress) $(field message)" ] \
+            || put working "${far#* }" "${far%% *}"
+        fi ;;
     esac
     return
   fi
@@ -180,7 +213,16 @@ job() { # version, and "keep" when ldk-server may not restart
   for f in $FILES; do [ ! -f "$f" ] || cp -p "$f" ".update/old/$f"; done
 
   [ "$1" = "$installed" ] || fetch_files "$1"
-  docker compose pull -q || die "The images of $1 could not be downloaded. Nothing was changed."
+  # One service at a time, so that Allod can show how far it is.
+  services=$(docker compose config --services) || die "The stack of $1 is not valid. Nothing was changed."
+  total=$(printf '%s\n' "$services" | grep -c .)
+  pulled=0
+  echo "@pull $pulled $total"
+  for service in $services; do
+    docker compose pull -q "$service" || die "The images of $1 could not be downloaded. Nothing was changed."
+    pulled=$((pulled + 1))
+    echo "@pull $pulled $total"
+  done
 
   # The files are the new release's now, and `restore` puts the old ones back.
   if [ "${2:-}" = keep ] && would_restart ldk-server; then

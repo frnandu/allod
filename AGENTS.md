@@ -77,7 +77,9 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   only when an owner opens the web UI, and keeps the answer an hour. A notice on every page
   names a newer version (closing it is per browser, `allod.update.dismissed`), and after an
   update "What's new" shows the changes since the version the owner saw last
-  (`update.seen_version` in `config`; set at setup, so a new node shows nothing). The version
+  (`update.seen_version` in `config`; set at setup, so a new node shows nothing). Below it
+  and below the changelog, on mainnet, "Support Allod" (`web/src/components/SupportAllod.tsx`,
+  amounts as in the wallet app, or a custom one) opens Send filled in through router state, never the URL. The version
   in Settings and on the Allod card opens the changelog of all versions
   (`web/src/components/Updates.tsx`). Nightly builds have no order: they show the changelog,
   never a newer version. Two platforms can install one from there (`can_install`). With Docker

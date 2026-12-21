@@ -12,7 +12,7 @@ export function useUpdate() {
 }
 
 export function isBusy(u: AllodUpdate): boolean {
-  return u.state === "downloading" || u.state === "checking" || u.state === "restarting";
+  return u.state === "downloading" || u.state === "checking" || u.state === "working" || u.state === "restarting";
 }
 
 /** Release versions get a leading "v" (`v0.2.3`); nightly names are shown as they are. */

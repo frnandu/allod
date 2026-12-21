@@ -1,6 +1,6 @@
 import { ArrowLeft, CheckCircle, PaperPlaneTilt, Spinner, WarningCircle, X } from "@phosphor-icons/react";
-import { useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useLocation } from "react-router";
 import useSWR from "swr";
 import { AccountSelect } from "../../components/AccountSelect";
 import { Amount } from "../../components/Amount";
@@ -17,13 +17,27 @@ import { dateTime, maxSendSats, msatAmount, parseSats, parseSatsLimit, satAmount
 import { prepareZap } from "../../lib/zap";
 import { ContactSuggestions, TargetChoice, useContactMatches, usePastedContact } from "./ContactSearch";
 
+/** Router state of a link that opens Send already filled in (never from the address bar). */
+export interface SendPreset {
+  payment: string;
+  /** Left out: the owner types it. */
+  amountSats?: number;
+}
+
 export function Send() {
-  const [payment, setPayment] = useState("");
+  const { state, key } = useLocation();
+  const preset = (state as SendPreset | null)?.payment ? (state as SendPreset) : undefined;
+  // Another preset link while Send is open starts it again.
+  return <SendForm key={preset ? key : ""} preset={preset} />;
+}
+
+function SendForm({ preset }: { preset?: SendPreset }) {
+  const [payment, setPayment] = useState(preset?.payment ?? "");
   const [preview, setPreview] = useState<Decoded | null>(null);
-  const [amount, setAmount] = useState("");
+  const [amount, setAmount] = useState(preset?.amountSats ? String(preset.amountSats) : "");
   const [note, setNote] = useState("");
   const [maxFee, setMaxFee] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(!!preset);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Tx | null>(null);
   const [recipient, setRecipient] = useState<Profile | null>(null);
@@ -69,6 +83,19 @@ export function Send() {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (!preset) return;
+    let current = true;
+    api
+      .post<Decoded>("/api/payments/decode", { payment: preset.payment })
+      .then((d) => current && setPreview(d))
+      .catch((e) => current && setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => current && setBusy(false));
+    return () => {
+      current = false;
+    };
+  }, [preset]);
 
   function chooseTarget(t: PayTarget) {
     setPayment(t.value);
@@ -212,7 +239,7 @@ export function Send() {
                     label={`Amount (${unitLabel()})`}
                     hint={preview.min_msat != null && preview.max_msat != null ? `Between ${msatAmount(preview.min_msat)} and ${msatAmount(preview.max_msat)}.` : undefined}
                   >
-                    <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 5,000" />
+                    <Input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 5,000" autoFocus={!!preset && !preset.amountSats} />
                   </Field>
                   {max != null && max > 0 && (
                     <Button size="sm" variant="ghost" onClick={() => setAmount(String(max))}>

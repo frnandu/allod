@@ -43,7 +43,7 @@ case "$1 $2" in
   'logs '*) cat "$job.log" 2>/dev/null ;;
   'rm -f') rm -f "$job" "$job.exit" ;;
   'compose ps') echo container ;;
-  'compose config') echo 'ldk-server new' ;;
+  'compose config') case $* in *--services*) printf 'allod\nldk-server\nbitcoind\n' ;; *) echo 'ldk-server new' ;; esac ;;
   'compose pull') [ ! -e "$T/no-pull" ] ;;
   'compose up') [ ! -e "$T/no-up" ] ;;
 esac
@@ -84,7 +84,7 @@ ask 0.9.1; until_state 'done'
 [ "$(installed)" = 0.9.1 ] || fail "0.9.1 is not installed"
 [ "$(cat "$T/install-args")" = "--dir $T/stack --non-interactive --version 0.9.1" ] || fail "installer: $(cat "$T/install-args")"
 grep -q -- '--channel main --version 0.9.1 --file install.sh' "$T/calls" || fail "not the signed release"
-grep '^compose' "$T/calls" | tr '\n' ';' | grep -q 'compose pull -q;compose up -d;' || fail "pull, then up"
+grep '^compose' "$T/calls" | tr '\n' ';' | grep -q 'compose config --services;compose pull -q allod;compose pull -q ldk-server;compose pull -q bitcoind;compose up -d;' || fail "pull each, then up"
 grep -q -- "run -d .*--user 1000:1000" "$T/calls" || fail "the job does not run as the owner of the files"
 [ ! -e "$T/stack/.update" ] || fail "temporary files were left"
 [ -e "$T/status/alive" ] || fail "does not say that it runs"
@@ -141,6 +141,18 @@ reset; : >"$T/hang"
 ask 0.9.1; until_state working
 kill "$loop"; wait "$loop" 2>/dev/null || true
 start; sleep 0.5; until_state working
+# How far it is, from what the job prints.
+until_progress() { # PERCENT TEXT
+  for _ in $(seq 50); do
+    [ "$(state progress)|$(state message)" != "$1|$2" ] || return 0
+    sleep 0.1
+  done
+  fail "progress: $(state progress)|$(state message), wanted $1|$2"
+}
+until_progress 3 'Downloading the signed release'
+printf 'allod-stack-0.9.1.tar.gz: OK\n' >"$T/job.log"; until_progress 8 'Checking the images'
+printf '  [3/7] allod-ldk-server ok\n' >>"$T/job.log"; until_progress 25 'Checking the images (3 of 7)'
+printf '@pull 0 4\n@pull 2 4\n' >>"$T/job.log"; until_progress 70 'Downloading the images (2 of 4)'
 echo '@state restarting' >"$T/job.log"; until_state restarting
 echo 0 >"$T/job.exit"; until_state 'done'
 ask 0.9.1; until_state working

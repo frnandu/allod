@@ -5,6 +5,7 @@ import { ApiError, api, fetcher, startUpdate, type AllodUpdate, type InfoRespons
 import { restoreSigner } from "../lib/signer";
 import { isBusy, noteBullets, releasesBetween, useUpdate, versionLabel } from "../lib/updates";
 import { bytes } from "./BitcoinCoreCard";
+import { SupportAllod } from "./SupportAllod";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
 import { CopyButton, Disclosure, ExternalLink, Modal } from "./ui/extras";
@@ -66,6 +67,7 @@ export function UpdateBanners() {
           <Button variant="ghost" size="sm" className="-ml-3 mt-1" onClick={() => setOpen(true)}>
             All changes
           </Button>
+          <SupportAllod />
         </Banner>
       )}
       {data.newer && data.newer !== dismissed && (
@@ -123,12 +125,12 @@ export function VersionButton({ version, className }: { version: string; classNa
 function VersionDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
     <Modal open={open} onClose={onClose} title="Allod versions" wide>
-      <Versions />
+      <Versions onClose={onClose} />
     </Modal>
   );
 }
 
-function Versions() {
+function Versions({ onClose }: { onClose: () => void }) {
   const { data, error } = useUpdate();
   const { data: info } = useSWR<InfoResponse>("/api/info", fetcher, { revalidateOnFocus: false });
   // The update the owner started here; kept while the node is away.
@@ -193,6 +195,7 @@ function Versions() {
           </div>
         </Disclosure>
       )}
+      <SupportAllod onPick={onClose} />
     </div>
   );
 }
@@ -384,14 +387,19 @@ function Installing({ target, update, onGiveUp }: { target: string | null; updat
       </div>
     );
   }
-  const p = update?.state === "downloading" && update.progress && update.progress.total > 0 ? update.progress : null;
+  const p =
+    (update?.state === "downloading" || update?.state === "working") && update.progress && update.progress.total > 0
+      ? update.progress
+      : null;
   const step = restarting
     ? away
       ? "Allod is restarting. This page reloads when it is back; then sign in again."
       : "Restarting…"
     : update?.state === "checking"
       ? "Checking the files…"
-      : p
+      : update?.state === "working"
+        ? `${update.message ?? "Updating"}…`
+        : p
         ? `Downloading ${bytes(p.done)} of ${bytes(p.total)}…`
         : "Downloading the signed release…";
   return (
@@ -400,7 +408,7 @@ function Installing({ target, update, onGiveUp }: { target: string | null; updat
       <div className="h-2 overflow-hidden rounded-full bg-surface-2">
         <div
           className={`h-full rounded-full bg-accent transition-all ${p ? "" : "animate-pulse"}`}
-          style={{ width: p ? `${Math.round((p.done / p.total) * 100)}%` : "100%" }}
+          style={{ width: p ? `${Math.max(2, Math.round((p.done / p.total) * 100))}%` : restarting || update?.state === "checking" ? "100%" : "6%" }}
         />
       </div>
       <p className="text-sm text-muted">{step}</p>
