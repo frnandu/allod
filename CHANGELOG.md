@@ -7,6 +7,25 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.8.1
+
+- Network map checks channels block by block instead of scanning bitcoind's UTXO set every
+  30 minutes: far less CPU. A full scan now runs once a day
+- Security: a connection can only create connections with permissions it holds itself
+  (`RESTRICTED` otherwise)
+- Security: bundled bitcoind on mainnet refuses the placeholder RPC passwords of
+  `.env.example`; replace `change-me` in `.env` before updating
+- Prisms pay splits in whole sats, tell recipients where the split came from, and settle
+  splits to your own addresses inside the node
+- Fiat amounts use each currency's own symbol and side, or its code (Settings → Display)
+- Send shows the most a balance can send and accepts 0 as the fee limit
+- Hold invoices last 144 blocks, long enough to hold a payment
+- Accounts show a settled payment as one statement line
+- Sign-in remembers a paired remote signer after signing out
+- Rented gateways wait for a public IPv4 before setup
+- Zaps naming the recipient's key work again
+- High priority on-chain fee stays above the slower estimates
+
 ## 0.8.0
 
 - Use a rented gateway as a personal WireGuard VPN for phones, computers and routers;
