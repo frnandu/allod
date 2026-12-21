@@ -1254,6 +1254,19 @@ describe("fee estimates", () => {
     expect(screen.getByText("Bitcoin Core 27.1 no longer gets security fixes")).toBeTruthy();
   });
 
+  it("does not judge other node software by Bitcoin Core's release numbers", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/node": () => node,
+      "/api/fees": allFees,
+      "/api/node/bitcoind": () => bitcoind({ version: 1003, subversion: "/rbitcoin:0.10.3/" }),
+    });
+    renderAt("/node");
+    expect(await screen.findByText("rbitcoin 0.10.3 · mainnet · pruned")).toBeTruthy();
+    expect(screen.queryByText(/no longer gets security fixes/)).toBeNull();
+  });
+
   it("blames a starved bitcoind, not the network, for no peers during background validation", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     mockApi({
