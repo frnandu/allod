@@ -42,6 +42,8 @@ export interface InfoResponse {
     skip_backup_check?: boolean;
     /** Archipelago signer may claim first-run setup without a host link. */
     archipelago_signer_setup?: boolean;
+    /** Archipelago provided a phrase setup can use: derived from its own (`node_seed`), or of unconfirmed origin. */
+    archipelago_phrase?: "node_seed" | "unconfirmed";
   };
 }
 
@@ -198,6 +200,8 @@ export type SetupBody =
   /** `client_entropy`: 32 bytes (hex) the browser gathered, mixed into the new phrase. */
   | { mode: "create"; client_entropy?: string }
   | { mode: "restore"; recovery_phrase: string; birthday_height?: number }
+  /** The phrase Archipelago derived for Allod; its own recovery phrase restores the node. */
+  | { mode: "archipelago"; birthday_height?: number }
   | {
       mode: "standalone";
       ldk_server_address: string;

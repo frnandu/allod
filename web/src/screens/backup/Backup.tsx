@@ -8,7 +8,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent } from "../../components/ui/card";
 import { Input, Label } from "../../components/ui/input";
 import { revealRecoveryPhrase } from "../../lib/api";
-import { useBackupVerified } from "../../lib/backup";
+import { useArchipelagoCoverage, useBackupVerified } from "../../lib/backup";
 import { useSession } from "../../lib/session";
 import { localKeySigner, restoreSigner, storedLocalPubkey, type Signer } from "../../lib/signer";
 import { BackupStep, ConfirmStep } from "../setup/SetupWizard";
@@ -16,6 +16,7 @@ import { BackupStep, ConfirmStep } from "../setup/SetupWizard";
 /** Back up and check the recovery phrase after setup (SPEC §13.3). */
 export function Backup() {
   const verified = useBackupVerified();
+  const archipelago = useArchipelagoCoverage();
   const navigate = useNavigate();
   const session = useSession();
   const localMatches = !!session && storedLocalPubkey() === session.pubkey;
@@ -43,9 +44,31 @@ export function Backup() {
     }
   }
 
+  const coverage =
+    archipelago === "covered" ? (
+      <Alert tone="info" title="Your Archipelago recovery phrase restores this wallet">
+        Archipelago derives these 24 words from its own phrase, so restoring Archipelago brings them back. You only
+        need them to open the wallet&apos;s on-chain funds in another BIP-39 wallet (BIP84, native segwit).
+      </Alert>
+    ) : archipelago === "unconfirmed" ? (
+      <Alert tone="warn" title="Keep a separate backup of these words">
+        Archipelago provided this phrase but did not confirm that its own recovery phrase restores it. Without these
+        words you could lose this wallet.
+      </Alert>
+    ) : archipelago === "separate" ? (
+      <Alert tone="warn" title="Your Archipelago recovery phrase does not restore this wallet">
+        This node was set up with a phrase of its own. Keep these words as a separate backup.
+      </Alert>
+    ) : null;
+
   let body;
   if (phrase && step === "show") {
-    body = <BackupStep phrase={phrase} onNext={() => setStep("confirm")} />;
+    body = (
+      <div className="space-y-4">
+        {coverage}
+        <BackupStep phrase={phrase} onNext={() => setStep("confirm")} />
+      </div>
+    );
   } else if (phrase) {
     body = (
       <ConfirmStep
@@ -68,6 +91,7 @@ export function Backup() {
           <h1 className="text-2xl font-semibold">Back up your recovery phrase</h1>
           <p className="text-muted">Sign with your Nostr key to show the words, then type 3 of them back.</p>
         </div>
+        {coverage}
         {verified && (
           <Alert tone="info" title="Backup checked">
             Your recovery phrase backup has been checked. Keep the paper copy safe.

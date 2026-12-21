@@ -193,6 +193,7 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
         <Shell step={step}>
           <PhraseStep
             managed={managed}
+            archipelagoPhrase={managed ? info.deployment.archipelago_phrase : undefined}
             archipelagoSigner={signer?.kind === "archipelago"}
             onBack={platformSigner ? undefined : () => setStep("signer")}
             onSubmit={async (body, contribution) => {
@@ -292,18 +293,38 @@ function ArchipelagoSignerStep({
   );
 }
 
+type PhraseChoice = "archipelago" | "create" | "restore";
+
+const CHOICES: Record<PhraseChoice, { title: string; hint: string }> = {
+  archipelago: {
+    title: "Use your Archipelago recovery phrase",
+    hint: "Recommended: the 24 words you saved when you set up Archipelago also restore this wallet",
+  },
+  create: { title: "Create a new phrase", hint: "For a brand-new node" },
+  restore: { title: "Restore a phrase", hint: "You already have 12 or 24 words" },
+};
+
+/** The `archipelago` choice while Archipelago has not confirmed that its own words restore the phrase. */
+const UNCONFIRMED_CHOICE = {
+  title: "Use the phrase Archipelago made for Allod",
+  hint: "24 words to write down in the next step",
+};
+
 function PhraseStep({
   managed,
+  archipelagoPhrase,
   archipelagoSigner,
   onBack,
   onSubmit,
 }: {
   managed: boolean;
+  /** Archipelago provided a phrase for Allod: offer it first. */
+  archipelagoPhrase?: InfoResponse["deployment"]["archipelago_phrase"];
   archipelagoSigner: boolean;
   onBack?: () => void;
   onSubmit: (body: SetupBody, contribution?: Contribution) => Promise<void>;
 }) {
-  const [choice, setChoice] = useState<"create" | "restore">("create");
+  const [choice, setChoice] = useState<PhraseChoice>(archipelagoPhrase ? "archipelago" : "create");
   const [throwKind, setThrowKind] = useState<ThrowKind>("d6");
   const [throwInput, setThrowInput] = useState("");
   const throws = parseThrows(throwKind, throwInput);
@@ -323,15 +344,14 @@ function PhraseStep({
       const contribution =
         choice === "create" ? gatherContribution(canonicalThrows(throwKind, throws.values)) : undefined;
       const client_entropy = contribution && clientEntropy(contribution);
-      if (managed) {
+      const birthday_height = birthday ? { birthday_height: Number(birthday) } : {};
+      if (managed && choice === "archipelago") {
+        body = { mode: "archipelago", ...birthday_height };
+      } else if (managed) {
         body =
           choice === "create"
             ? { mode: "create", client_entropy }
-            : {
-                mode: "restore",
-                recovery_phrase: words.trim(),
-                ...(birthday ? { birthday_height: Number(birthday) } : {}),
-              };
+            : { mode: "restore", recovery_phrase: words.trim(), ...birthday_height };
       } else {
         body = {
           mode: "standalone",
@@ -349,9 +369,11 @@ function PhraseStep({
     }
   }
 
-  const restoreValid = choice === "create" || wordCount === 12 || wordCount === 24;
+  const restoreValid = choice !== "restore" || wordCount === 12 || wordCount === 24;
   const throwsValid = choice !== "create" || !throws.error;
   const ldkValid = managed || (ldk.address && ldk.cert && ldk.macaroon);
+  const choiceText = (c: PhraseChoice) =>
+    c === "archipelago" && archipelagoPhrase !== "node_seed" ? UNCONFIRMED_CHOICE : CHOICES[c];
 
   return (
     <div className="space-y-6">
@@ -369,7 +391,7 @@ function PhraseStep({
       )}
 
       <div className="grid gap-3 sm:grid-cols-2" role="radiogroup">
-        {(["create", "restore"] as const).map((c) => (
+        {((archipelagoPhrase ? ["archipelago", "create", "restore"] : ["create", "restore"]) as PhraseChoice[]).map((c) => (
           <button
             key={c}
             type="button"
@@ -378,16 +400,42 @@ function PhraseStep({
             onClick={() => setChoice(c)}
             className={cn(
               "rounded-[var(--radius-card)] border p-4 text-left transition",
+              c === "archipelago" && "sm:col-span-2",
               choice === c ? "border-accent bg-accent-soft/50" : "border-line hover:border-accent/50",
             )}
           >
-            <span className="block font-medium">{c === "create" ? "Create a new phrase" : "Restore a phrase"}</span>
-            <span className="block text-sm text-muted">
-              {c === "create" ? "For a brand-new node" : "You already have 12 or 24 words"}
-            </span>
+            <span className="block font-medium">{choiceText(c).title}</span>
+            <span className="block text-sm text-muted">{choiceText(c).hint}</span>
           </button>
         ))}
       </div>
+
+      {choice === "archipelago" && (
+        <div className="space-y-3">
+          <p className="text-sm text-muted">
+            {archipelagoPhrase === "node_seed"
+              ? "Archipelago derives a separate 24-word phrase for Allod from its own, so you have nothing new to write down. You can show these words later under Backup, to open the on-chain funds in another wallet."
+              : "Archipelago did not confirm that its own recovery phrase restores these words, so write them down like a new phrase."}
+          </p>
+          <div className="space-y-1">
+            <Label htmlFor="birthday">Block height of this wallet&apos;s first transaction (optional)</Label>
+            <Input
+              id="birthday"
+              inputMode="numeric"
+              value={birthday}
+              onChange={(e) => setBirthday(e.target.value.replace(/\D/g, ""))}
+              placeholder="e.g. 850000"
+            />
+            <p className="text-xs text-muted">
+              Leave empty on a new node. Only if Allod ran with these words before, for example after you restored
+              Archipelago from its phrase, enter it so the node finds older on-chain funds.
+            </p>
+          </div>
+          <Alert tone="warn" title="Channel funds need a channel-state backup">
+            The phrase restores on-chain funds. Lightning channel funds also need the latest channel-state backup.
+          </Alert>
+        </div>
+      )}
 
       {choice === "create" && (
         <ThrowsInput
@@ -467,7 +515,7 @@ function PhraseStep({
         )}
         <Button className="flex-1" size="lg" disabled={busy || !restoreValid || !ldkValid || !throwsValid} onClick={() => void submit()}>
           {busy ? <Spinner size={18} className="animate-spin" /> : null}
-          {choice === "create" ? "Create my node" : "Restore my node"}
+          {{ archipelago: "Set up my node", create: "Create my node", restore: "Restore my node" }[choice]}
         </Button>
       </div>
       <p className="text-center text-xs text-muted">Your signer will ask you to approve one signature.</p>

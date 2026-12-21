@@ -20,6 +20,23 @@ secret_file() {
   cat "$file"
 }
 
+# The recovery phrase Archipelago provides for Allod: setup offers it. The source says
+# whether it comes from Archipelago's own phrase (node-seed); without it Allod promises
+# nothing and has the owner back the words up. Kept as secret files and taken out of the
+# environment before anything else starts. An older source goes first, so that it never
+# vouches for a newer phrase.
+if [ -n "${ALLOD_ARCHIPELAGO_MNEMONIC:-}" ]; then
+  rm -f /data/allod/secrets/archipelago_mnemonic_source
+  tmp=$(mktemp /data/allod/secrets/archipelago_mnemonic.XXXXXX)
+  printf '%s\n' "$ALLOD_ARCHIPELAGO_MNEMONIC" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" /data/allod/secrets/archipelago_mnemonic
+  if [ -n "${ALLOD_ARCHIPELAGO_MNEMONIC_SOURCE:-}" ]; then
+    printf '%s\n' "$ALLOD_ARCHIPELAGO_MNEMONIC_SOURCE" >/data/allod/secrets/archipelago_mnemonic_source
+  fi
+fi
+unset ALLOD_ARCHIPELAGO_MNEMONIC ALLOD_ARCHIPELAGO_MNEMONIC_SOURCE
+
 bundled_pass=$(secret_file /data/allod/secrets/archy-bitcoin-rpc)
 bundled_ro_pass=$(secret_file /data/allod/secrets/archy-bitcoin-rpc-ro)
 chain_file=/data/allod/archipelago-chain-source
