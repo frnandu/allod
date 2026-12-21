@@ -7,6 +7,18 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.8.3
+
+- New: a notice names a newer Allod release, "What's new" lists the changes after an
+  update, and Settings has the changelog of all versions
+- New: update from the web UI on Docker Compose (optional `updates` service, which the
+  installer offers) and on Archipelago
+- Node page shows details of your own Bitcoin Core node or Esplora server when Lightning
+  uses one
+- Fix: payments and other calls no longer fail when the Lightning node is busy
+- LDK Node and LDK versions on the Node page link to their releases
+- This update restarts the Lightning node; later ones only when it changed
+
 ## 0.8.2
 
 - Archipelago: setup uses the 24-word phrase Archipelago derives from its own recovery
