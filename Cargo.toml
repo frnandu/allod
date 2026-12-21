@@ -21,9 +21,8 @@ allod-nwc = { path = "crates/allod-nwc" }
 allod-lnurl = { path = "crates/allod-lnurl" }
 allod-api = { path = "crates/allod-api", default-features = false }
 
-# ldk-server (pinned, see SPEC §0 / §2.2): the frnandu fork, upstream main plus
-# lightningdevkit/ldk-server#338 (LDK Node v0.8.0-rc.1), until it is merged.
-ldk-server-client = { git = "https://github.com/tnull/ldk-server.git", rev = "e5a539676f7a7203a0df377c945cc506bbbbb8aa" }
+# ldk-server (pinned, see SPEC §0 / §2.2): upstream main, on LDK Node v0.8.0-rc.1.
+ldk-server-client = { git = "https://github.com/lightningdevkit/ldk-server.git", rev = "e355309443c83304e517ef147dbf89a2669f94a6" }
 # Match ldk-node v0.8.0-rc.1's LDK release so gossip snapshots use its parser format.
 lightning = { version = "0.3.0-rc5", features = ["std"] }
 lightning-net-tokio = "0.3.0-rc5"
