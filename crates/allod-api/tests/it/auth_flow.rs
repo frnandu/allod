@@ -23,6 +23,23 @@ struct Harness {
     _dir: tempfile::TempDir,
 }
 
+fn updates(dir: &std::path::Path) -> Arc<allod_core::self_update::Updates> {
+    use allod_core::self_update::{Config, Installer, Source, Updates};
+    let source = Source {
+        publisher: Keys::generate().public_key(),
+        relays: vec![],
+        blossom: vec![],
+        registry: None,
+    };
+    let cfg = Config {
+        dir: dir.join("releases"),
+        image_version: "0.9.0".into(),
+        runtime: 1,
+        source: source.clone(),
+    };
+    Updates::new(Some(Installer::Programs(cfg)), source, "0.9.0".into())
+}
+
 async fn harness() -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let db =
@@ -68,6 +85,8 @@ async fn harness() -> Harness {
         push: Default::default(),
         fast_sync: None,
         host_network: None,
+        // Can install updates, but has no relay to ask.
+        updates: Some(updates(dir.path())),
         chain_source: None,
         public_name: None,
         domains: None,
@@ -329,4 +348,51 @@ async fn api_tokens_respect_permissions() {
         call(&h.app, get("/api/auth/session", Some(&api_token))).await.0,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn installing_an_update_needs_reauthentication() {
+    let h = harness().await;
+    let owner = Keys::generate();
+    setup_owner(&h, &owner).await;
+    assert_eq!(call(&h.app, get("/api/update", None)).await.0, StatusCode::UNAUTHORIZED);
+    let (_, body) = login(&h, &owner).await;
+    let token = body["token"].as_str().unwrap().to_string();
+
+    let start = |version: &str, auth: Option<&Keys>| {
+        let payload = json!({"version": version}).to_string();
+        let auth = match auth {
+            Some(k) => nip98(k, "/api/update", "POST", payload.as_bytes()),
+            None => format!("Bearer {token}"),
+        };
+        Request::post("/api/update")
+            .header(header::HOST, HOST)
+            .header("x-allod-session", &token)
+            .header(header::AUTHORIZATION, auth)
+            .body(Body::from(payload))
+            .unwrap()
+    };
+    // A session alone, or another key's signature, starts nothing.
+    let (status, _) = call(&h.app, start("0.9.1", None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(&h.app, start("0.9.1", Some(&Keys::generate()))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&h.app, start("0.8.9", Some(&owner))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, update) = call(&h.app, get("/api/update", Some(&token))).await;
+    assert_eq!((&update["state"], &update["can_install"]), (&json!("idle"), &json!(true)));
+    assert_eq!(update["seen"], Value::Null);
+
+    let (status, _) = call(&h.app, start("0.9.1", Some(&owner))).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // Closing "What's new" is remembered for every browser.
+    let seen = Request::post("/api/update/seen")
+        .header(header::HOST, HOST)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&h.app, seen).await.0, StatusCode::NO_CONTENT);
+    let (_, update) = call(&h.app, get("/api/update", Some(&token))).await;
+    assert_eq!(update["seen"], "test");
 }

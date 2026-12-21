@@ -47,7 +47,7 @@ else
 fi
 
 cp "$root/deploy/.env.example" "$root/deploy/Caddyfile" "$root/deploy/litestream.yml" \
-  "$root/deploy/restore.sh" "$stage/$name/"
+  "$root/deploy/restore.sh" "$root/deploy/updater.sh" "$stage/$name/"
 sed -i "s#^ALLOD_VERSION=.*#ALLOD_VERSION=$version#" "$stage/$name/.env.example"
 
 # Bundle must still be a valid Compose project.

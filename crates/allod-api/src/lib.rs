@@ -23,6 +23,7 @@ pub use auth::AuthState;
 pub use routes::accounts::refresh_nostr_pictures;
 pub use routes::owners::normalize_pubkey;
 pub use routes::settings::standby_suggested;
+pub use routes::update::note_first_version;
 pub use state::{AppState, GossipMonitor, LdkSource, TrustedSetupProxy};
 
 /// Builds the router.
@@ -90,6 +91,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/fees", get(routes::node::fees))
         .route("/api/node/bitcoind", get(routes::node::bitcoind))
         .route("/api/allod/status", get(routes::allod::status))
+        // Allod's releases (from Nostr) and installing one where that works
+        .route("/api/update", get(routes::update::get).post(routes::update::start))
+        .route("/api/update/seen", post(routes::update::seen))
         // the Android app: Zapstore page and newest APK (from Nostr)
         .route("/api/mobile-app", get(routes::mobile::get))
         .route("/api/balances", get(routes::node::balances))
@@ -457,6 +461,7 @@ mod tests {
             push: Default::default(),
             fast_sync: None,
             host_network: None,
+            updates: None,
             chain_source: None,
             public_name: None,
             domains: None,

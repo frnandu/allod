@@ -41,6 +41,8 @@ russh = { workspace = true }
 nostr = { workspace = true, features = ["nip59"] }
 nostr-sdk = { workspace = true }
 zeromq = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
 
 [dev-dependencies]
 nostr-sdk = { workspace = true, features = ["local-relay"] }

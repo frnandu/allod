@@ -133,7 +133,14 @@ export function Modal({
   // On document.body: an ancestor with a backdrop filter (the sticky header) would otherwise
   // be the box `fixed` is placed in, and the dialog would sit in the header, off screen.
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4"
+      onClick={(e) => {
+        // React passes clicks on to where the dialog was opened from (a card's header).
+        e.stopPropagation();
+        onClose();
+      }}
+    >
       <div
         role="dialog"
         aria-label={title}

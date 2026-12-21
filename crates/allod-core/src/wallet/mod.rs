@@ -371,6 +371,25 @@ pub struct HeldInvoices {
     pub next_deadline: Option<i64>,
 }
 
+/// Lightning payments a restart of the node would interrupt. The node takes them up again,
+/// but an HTLC whose deadline passes while it is down can close the channel. Payments routed
+/// for others are not in here: ldk-server does not tell about them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct InFlight {
+    /// Paid hold invoices, not settled or cancelled yet.
+    pub held: i64,
+    /// See [`HeldInvoices::next_deadline`].
+    pub next_deadline: Option<i64>,
+    /// Payments sent and not finished.
+    pub sending: i64,
+}
+
+impl InFlight {
+    pub fn any(&self) -> bool {
+        self.held > 0 || self.sending > 0
+    }
+}
+
 /// The wallet service.
 pub struct Wallet {
     pool: AnyPool,
@@ -1323,6 +1342,24 @@ impl Wallet {
             count: r.get("n"),
             msat: r.get("msat"),
             next_deadline: r.try_get::<Option<i64>, _>("deadline").ok().flatten(),
+        })
+    }
+
+    pub async fn in_flight(&self) -> Result<InFlight, WalletError> {
+        let r = sqlx::query(
+            "SELECT CAST(COALESCE(SUM(CASE WHEN direction = 'incoming' THEN 1 ELSE 0 END), 0) AS BIGINT) AS held, \
+                    CAST(COALESCE(SUM(CASE WHEN direction = 'outgoing' THEN 1 ELSE 0 END), 0) AS BIGINT) AS sending, \
+                    MIN(CASE WHEN direction = 'incoming' THEN settle_deadline END) AS deadline \
+             FROM transactions WHERE self_payment = FALSE AND payment_type <> 'onchain' AND ( \
+                 (direction = 'outgoing' AND state = 'PENDING') \
+                 OR (direction = 'incoming' AND hold = TRUE AND state IN ('ACCEPTED', 'CANCELING')))",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(InFlight {
+            held: r.get("held"),
+            next_deadline: r.try_get::<Option<i64>, _>("deadline").ok().flatten(),
+            sending: r.get("sending"),
         })
     }
 

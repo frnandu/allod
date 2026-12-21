@@ -23,6 +23,7 @@ import { cn, shorten } from "../lib/utils";
 import { AlertsBanner } from "./AlertsBanner";
 import { BackupBanner } from "./BackupBanner";
 import { StandbyBitcoindBanner } from "./StandbyBitcoindBanner";
+import { UpdateBanners } from "./Updates";
 import { Brand } from "./Brand";
 import { MobileAppButton } from "./MobileApp";
 import { Avatar, useProfile } from "./Person";
@@ -124,6 +125,7 @@ export function AppShell({ session }: { session: Session }) {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-8">
+        <UpdateBanners />
         <BackupBanner />
         <AlertsBanner />
         <StandbyBitcoindBanner />

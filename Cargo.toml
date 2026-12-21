@@ -49,6 +49,9 @@ toml = "0.9"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "any", "migrate", "macros"] }
 rust-embed = { version = "8", features = ["include-exclude"] }
 mime_guess = "2"
+# image layers of updates installed from the UI
+tar = { version = "0.4", default-features = false }
+flate2 = "1.1"
 
 # crypto
 bip39 = { version = "2", features = ["rand", "zeroize"] }

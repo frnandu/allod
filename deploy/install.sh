@@ -231,6 +231,27 @@ get_env() {
   sed -n "s/^$2=//p" "$1" | tail -n 1 | sed -e "s/^'\(.*\)'\$/\1/" -e 's/^"\(.*\)"$/\1/'
 }
 
+# offer_updates FILE: asks for the update button in the web UI, unless it is on already.
+offer_updates() {
+  _p=$(get_env "$1" COMPOSE_PROFILES)
+  case ",$_p," in
+    *,updates,*) ;;
+    *)
+      [ "$INTERACTIVE" = 1 ] || return 0
+      say ""
+      say "Updates from the web UI: a button there installs new Allod releases, after you sign"
+      say "with your Nostr signer. It adds a small service that can use Docker, which amounts to"
+      say "root on this host. The service installs only newer releases signed by the Allod release"
+      say "key, and Allod itself gets no access to Docker. Without it, run this installer to update."
+      confirm "Allow updates from the web UI?" y || return 0
+      set_env "$1" COMPOSE_PROFILES "${_p:+$_p,}updates" ;;
+  esac
+  if [ "$ROOTLESS" = 1 ] && [ -z "$(get_env "$1" ALLOD_DOCKER_SOCK)" ]; then
+    _s=${DOCKER_HOST:-$(docker context inspect -f '{{.Endpoints.docker.Host}}' 2>/dev/null || true)}
+    case $_s in unix://*) set_env "$1" ALLOD_DOCKER_SOCK "${_s#unix://}" ;; esac
+  fi
+}
+
 secret() { od -An -tx1 -N24 /dev/urandom | tr -d ' \n'; }
 
 # --- host checks -----------------------------------------------------------------------
@@ -487,13 +508,22 @@ if [ -s "$WORK/moved" ]; then
   say "Images: $(awk '{ n = $2; sub(/\/[^\/]*@.*/, "", n); print n }' "$WORK/moved" | sort -u | tr '\n' ' ')(same digests as the release)"
 fi
 
+# An image that did not change keeps its reference, whichever registry answered this time:
+# Compose restarts a service when the reference changes, even to the same digest.
+if [ -f "$DIR/compose.yaml" ]; then
+  awk '$1 == "image:" && $2 ~ /@sha256:/ { print $2 }' "$DIR/compose.yaml" | sort -u >"$WORK/installed"
+  while IFS= read -r old; do
+    sed -i "s#image: [^ ]*/${old##*/}\$#image: $old#" "$SRC/compose.yaml"
+  done <"$WORK/installed"
+fi
+
 # --- install files -----------------------------------------------------------------------
 
 ENV="$DIR/.env"
 EXISTING=0
 [ -f "$ENV" ] && EXISTING=1
 
-for f in compose.yaml Caddyfile litestream.yml .env.example; do
+for f in compose.yaml Caddyfile litestream.yml updater.sh .env.example; do
   [ -f "$SRC/$f" ] || continue
   if [ -f "$DIR/$f" ] && ! cmp -s "$SRC/$f" "$DIR/$f"; then cp -p "$DIR/$f" "$DIR/$f.bak"; fi
   # In place (same inode): a running container that bind-mounts the file (Caddy's
@@ -520,6 +550,7 @@ if [ "$EXISTING" = 1 ]; then
     [ -n "$(get_env "$ENV" ALLOD_INSTANCE_ID)" ] \
       || set_env "$ENV" ALLOD_INSTANCE_ID "$(secret)"
   fi
+  offer_updates "$ENV"
   chmod 0600 "$ENV"
   say ""
   say "Existing installation in $DIR: kept your .env, updated the stack files to $VERSION."
@@ -678,6 +709,7 @@ else
     esac
 
     set_env "$ENV.new" COMPOSE_PROFILES "${PROFILES#,}"
+    offer_updates "$ENV.new"
   else
     # Non-interactive: COMPOSE_PROFILES must match the chain mode.
     case $(cur ALLOD_CHAIN) in

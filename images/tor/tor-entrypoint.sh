@@ -12,7 +12,7 @@
 #
 # TOR_DATA (default /var/lib/tor) holds tor's state and the onion keys; TOR_SOCKS
 # (default 0.0.0.0:9050) is the SOCKS port. The Archipelago image runs this script inside
-# its one container with both changed (packaging/archipelago/start.sh).
+# its one container with both changed (packaging/archipelago/run.sh).
 set -euo pipefail
 log() { echo "[tor-entrypoint] $*" >&2; }
 

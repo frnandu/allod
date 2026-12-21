@@ -66,6 +66,37 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   when the dialog opens (`GET /api/mobile-app`, `crates/allod-api/src/routes/mobile.rs`):
   events signed by the release key on the relays `publish-app.sh` writes to, kept 6 h (a
   failure 5 min); with no answer the dialog points at allod.me's install steps.
+- **Versions and updates** (`allod-core/src/self_update.rs`, `GET /api/update`): the node
+  reads Allod's releases from Nostr (kind 30063 signed by the release key, `release.rs`),
+  only when an owner opens the web UI, and keeps the answer an hour. A notice on every page
+  names a newer version (closing it is per browser, `allod.update.dismissed`), and after an
+  update "What's new" shows the changes since the version the owner saw last
+  (`update.seen_version` in `config`; set at setup, so a new node shows nothing). The version
+  in Settings and on the Allod card opens the changelog of all versions
+  (`web/src/components/Updates.tsx`). Nightly builds have no order: they show the changelog,
+  never a newer version. Two platforms can install one from there (`can_install`). With Docker
+  Compose it is the `updater` service (`deploy/updater.sh`, Compose profile `updates`; the
+  installer asks before turning it on, since the service can use Docker, which is root on the
+  host). Allod gets no such access: it writes a version to the `update-request` volume,
+  read-only there, and reads `update-status`, read-only here. For a newer `X.Y.Z` the service
+  has the running Allod image fetch that release's signed `install.sh`, runs it, then
+  `docker compose pull` and `up -d`, in a container of its own that outlives the stack's; a
+  failure before `up` puts the old files back. While payments are in flight
+  (`Wallet::in_flight`: held hold invoices, payments being sent; ldk-server does not list
+  routed HTLCs) Allod adds `keep` to the request: once the new files are in place the service
+  compares Compose's config hash of `ldk-server` with its container's, and stops if the node
+  would restart, until the owner ticks "Update anyway" (`anyway`). Archipelago always
+  restarts it, so there the server refuses at once (`PAYMENTS_IN_FLIGHT`). Test: `deploy/test-updater.sh`. On
+  Archipelago Allod owns one container and has no way to replace it, so the release's
+  programs (`/usr/local`, `/etc/caddy`, `/etc/nginx` of its image) are unpacked to
+  `/data/releases` and started instead of the image's. `POST /api/update` takes the owner's
+  fresh signature on both. On Archipelago every service can write to `/data`, so at every
+  start the image's own `allod self-update exec` (`packaging/archipelago/start.sh`) checks all of it again, from
+  the release key down to each file, and puts back what differs; what cannot be checked is
+  not started. Only forward (an older Allod refuses a newer database), never automatic, and
+  a release that needs a newer base image (label `me.allod.self-update.needs` above
+  `ALLOD_SELF_UPDATE_RUNTIME`) is left to Archipelago's catalog. Everywhere else the dialog
+  says how that platform updates Allod.
 - **Prisms**: an own Lightning address can forward a share of every payment it receives to
   other Lightning targets (LNURL, a Lightning address, a BIP-353 name or a BOLT12 offer).
   Percentages need not add up to 100%: the rest stays in the address's wallet. A share is
@@ -448,7 +479,8 @@ Settings that matter most in a deployment:
 |---|---|
 | `ALLOD_NETWORK` | `bitcoin` (default), `signet`, `testnet4`, `regtest`; startup fails if ldk-server disagrees |
 | `ALLOD_CHAIN` | how the stack reaches the chain: `bundled`, `bundled-rest`, `external-bitcoind`, `esplora` (`electrum` moves to Esplora: the provider's server, else `LDK_ESPLORA_URL`; `ldk-electrum.sh`); switchable at runtime in Settings → Bitcoin |
-| `COMPOSE_PROFILES` | `bundled` (bitcoind in the stack) plus optional `https`, `tor`, `backup`, `postgres` |
+| `COMPOSE_PROFILES` | `bundled` (bitcoind in the stack) plus optional `https`, `tor`, `backup`, `postgres`, `updates` (update button in the web UI; its service can use Docker) |
+| `ALLOD_DOCKER_SOCK` | Docker's socket for the `updates` profile (rootless Docker; the installer sets it) |
 | `ALLOD_HTTP_BIND` | UI bind address (`127.0.0.1:8029`); keep loopback and front it with HTTPS/Tor |
 | `ALLOD_PUBLIC_URL`, `ALLOD_DOMAIN`, `ACME_EMAIL` | public HTTPS URL used in links and the `https` profile's certificate |
 | `ALLOD_RELAYS`, `ALLOD_CLIENT_RELAYS`, `ALLOD_PROFILE_RELAYS` | NWC relays, relays written into NWC links, relays for contacts/profiles |
@@ -469,7 +501,7 @@ Settings that matter most in a deployment:
   (`packaging/archipelago`); CI publishes the image as `allodme/allod-archipelago`.
 - Secrets never enter the database: third-party tokens, the recovery phrase and the node
   credentials are files under `{data_dir}/secrets/`.
-- `ALLOD_SKIP_BACKUP_CHECK` and the hidden `ALLOD_*_URL` stand-ins are testing-only.
+- `ALLOD_SKIP_BACKUP_CHECK` and the hidden `ALLOD_*_URL` and `ALLOD_RELEASE_*` stand-ins are testing-only.
 
 ## Working in the code
 

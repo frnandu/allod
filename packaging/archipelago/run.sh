@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
+# Starts and supervises Allod's services. Run by start.sh, from the image or from an update
+# installed in the web UI; ALLOD_ROOT is then where that update's files are.
 set -euo pipefail
 umask 077
+
+root=${ALLOD_ROOT:-}
+bin=$root/usr/local/bin
 
 mkdir -p /data/{allod,ldk,gossip,bitcoin,handoff,control,tunnel,caddy,tor,tor-control} /data/allod/secrets
 mkdir -p /data/tunnel/routes
@@ -90,10 +95,11 @@ export BITCOIND_RPC_USER="$rpc_user" BITCOIND_RPC_PASS="$rpc_pass"
 export LDK_DATA_DIR=/data/ldk ALLOD_GOSSIP_DATA_DIR=/data/gossip
 
 children=()
+helpers=()
 # shellcheck disable=SC2317,SC2329 # called by the trap below
 stop() {
   trap - TERM INT EXIT
-  for pid in "${children[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  for pid in "${children[@]}" "${helpers[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   wait || true
 }
 trap stop TERM INT EXIT
@@ -105,7 +111,7 @@ bitcoin_loop() {
   while true; do
     BITCOIN_RPC_USER=ldk BITCOIN_RPC_PASS="$bundled_pass" \
       BITCOIN_RO_RPC_USER=allod-ro BITCOIN_RO_RPC_PASS="$bundled_ro_pass" \
-      /usr/local/bin/bitcoind-entrypoint.sh &
+      "$bin/bitcoind-entrypoint.sh" &
     local child=$!
     trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
     wait "$child" || true
@@ -115,7 +121,7 @@ bitcoin_loop() {
 
 ldk_loop() {
   while true; do
-    /usr/local/bin/ldk-entrypoint.sh &
+    "$bin/ldk-entrypoint.sh" &
     local child=$!
     trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
     wait "$child" || true
@@ -148,7 +154,7 @@ check_signer() {
 caddy_loop() {
   while true; do
     XDG_DATA_HOME=/data/caddy XDG_CONFIG_HOME=/tmp/caddy \
-      caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+      "$bin/caddy" run --config "$root/etc/caddy/Caddyfile" --adapter caddyfile &
     local child=$!
     trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
     wait "$child" || true
@@ -162,7 +168,7 @@ tor_loop() {
   while true; do
     TOR_DATA=/data/tor TOR_SOCKS=127.0.0.1:9050 TOR_CONTROL_DIR=/data/tor-control \
       TOR_WEB_TARGET=none TOR_LIGHTNING_TARGET=none TOR_NODE_TARGET=127.0.0.1:9735 \
-      /usr/local/bin/tor-entrypoint.sh &
+      "$bin/tor-entrypoint.sh" &
     local child=$!
     trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
     wait "$child" || true
@@ -173,16 +179,20 @@ tor_loop() {
 bitcoin_loop & children+=("$!")
 tor_loop & children+=("$!")
 caddy_loop & children+=("$!")
-/usr/local/bin/archy-allod-tunnel & children+=("$!")
+"$bin/archy-allod-tunnel" & children+=("$!")
 # The allod-gossip image's malloc settings (images/allod.Dockerfile): this image does not
 # inherit its ENV, and they would not suit the other services.
 MALLOC_ARENA_MAX=1 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \
-  /usr/local/bin/allod-gossip & children+=("$!")
+  "$bin/allod-gossip" & children+=("$!")
 ldk_loop & children+=("$!")
-nginx -g 'daemon off;' & children+=("$!")
-check_signer &
-allod serve & children+=("$!")
+nginx -c "$root/etc/nginx/nginx.conf" -g 'daemon off;' & children+=("$!")
+check_signer & helpers+=("$!")
+"$bin/allod" serve & allod=$!
+children+=("$allod")
 
-# A core service exiting unexpectedly stops the package; Archipelago restarts it.
-wait -n "${children[@]}"
+# A core service exiting unexpectedly stops the package; Archipelago restarts it. Allod
+# exits with 75 to have start.sh start again, with the update it downloaded.
+status=0
+wait -n -p ended "${children[@]}" || status=$?
+if [ "${ended:-}" = "$allod" ] && [ "$status" = 75 ]; then exit 75; fi
 exit 1

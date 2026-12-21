@@ -2,6 +2,7 @@
 
 mod config;
 
+use std::future::IntoFuture;
 use std::time::Duration;
 
 use allod_api::{AppState, AuthState, LdkSource};
@@ -83,6 +84,11 @@ enum Command {
         #[command(subcommand)]
         action: ReleaseAction,
     },
+    /// Updates installed from the web UI (used by the Archipelago image).
+    SelfUpdate {
+        #[command(subcommand)]
+        action: SelfUpdateAction,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -117,6 +123,13 @@ enum ReleaseAction {
         #[arg(long = "blossom")]
         blossom: Vec<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum SelfUpdateAction {
+    /// Start the services: those of an update installed from the web UI after checking it
+    /// again, else the image's own. Replaces this process.
+    Exec,
 }
 
 #[derive(Debug, Subcommand)]
@@ -183,14 +196,40 @@ fn main() -> Result<()> {
         }
         Command::Healthcheck { listen } => runtime.block_on(healthcheck(listen)),
         Command::Release { action } => runtime.block_on(release(action)),
+        Command::SelfUpdate { action: SelfUpdateAction::Exec } => {
+            let command = runtime.block_on(self_update_command());
+            drop(runtime);
+            use std::os::unix::process::CommandExt;
+            let mut command = command;
+            Err(command.exec()).context("start the services")
+        }
     }
 }
 
-async fn release(action: ReleaseAction) -> Result<()> {
-    use allod_core::release::{fetch_to_dir, FetchOptions, DEFAULT_BLOSSOM, DEFAULT_RELAYS};
-    let ReleaseAction::Fetch { out, publisher, app, channel, version, files, relays, blossom } =
-        action;
-    // Progress on stderr; stdout carries only the version, for scripts.
+async fn self_update_command() -> std::process::Command {
+    use allod_core::self_update::{environment, prepare, Config, RUN_SCRIPT};
+    cli_tracing();
+    let image = std::path::Path::new("/");
+    let launch = match Config::from_env() {
+        Some(cfg) => prepare(&cfg).await.map(|launch| (cfg, launch)),
+        None => None,
+    };
+    let Some((cfg, launch)) = launch else {
+        return std::process::Command::new(image.join(RUN_SCRIPT));
+    };
+    tracing::info!("starting version {} (image {})", launch.version, cfg.image_version);
+    let mut command = std::process::Command::new(launch.root.join(RUN_SCRIPT));
+    for (name, value) in environment(&cfg, &launch, image, &std::env::vars().collect()) {
+        match value {
+            Some(v) => command.env(name, v),
+            None => command.env_remove(name),
+        };
+    }
+    command
+}
+
+/// Progress on stderr; stdout stays free for results.
+fn cli_tracing() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_env("ALLOD_LOG")
@@ -201,6 +240,13 @@ async fn release(action: ReleaseAction) -> Result<()> {
         .without_time()
         .with_target(false)
         .init();
+}
+
+async fn release(action: ReleaseAction) -> Result<()> {
+    use allod_core::release::{fetch_to_dir, FetchOptions, DEFAULT_BLOSSOM, DEFAULT_RELAYS};
+    let ReleaseAction::Fetch { out, publisher, app, channel, version, files, relays, blossom } =
+        action;
+    cli_tracing(); // stdout carries only the version, for scripts
     let or_defaults = |given: Vec<String>, defaults: &[&str]| {
         if given.is_empty() {
             defaults.iter().map(|s| s.to_string()).collect()
@@ -381,6 +427,11 @@ async fn serve(config: Config) -> Result<()> {
             .host_network_socket
             .clone()
             .map(|s| std::sync::Arc::new(allod_core::hostnet::HostNetwork::new(s))),
+        updates: Some(allod_core::self_update::Updates::new(
+            allod_core::self_update::Installer::from_env(),
+            allod_core::self_update::Source::from_env(),
+            build_version(),
+        )),
         chain_source: (config.mode == allod_types::DeploymentMode::Managed).then(|| {
             std::sync::Arc::new(allod_core::chain_source::ChainSourceStore::new(
                 config.handoff_dir.clone(),
@@ -407,6 +458,7 @@ async fn serve(config: Config) -> Result<()> {
     spawn_account_pictures_refresh(&state);
     spawn_standby_probe(&state);
     spawn_wallet(&config, &state).await?;
+    allod_api::note_first_version(&state).await.context("note the first version")?;
 
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
@@ -418,16 +470,44 @@ async fn serve(config: Config) -> Result<()> {
         public_url = config.public_url.as_deref().unwrap_or("-"),
         "allod listening"
     );
-    axum::serve(
+    let updates = state.updates.clone();
+    let restart = async move {
+        match updates {
+            Some(u) => u.restart_requested().await,
+            None => std::future::pending().await,
+        }
+    };
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let mut restarting = false;
+    let server = axum::serve(
         listener,
         allod_api::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .with_graceful_shutdown(async move {
+        let _ = stopped.await;
+    });
+    let mut server = std::pin::pin!(server.into_future());
+    tokio::select! {
+        result = &mut server => result?,
+        _ = shutdown_signal() => {
+            let _ = stopping.send(());
+            server.await?;
+        }
+        _ = restart => {
+            restarting = true;
+            tracing::info!("restarting into the update");
+            let _ = stopping.send(());
+            // Open pages hold event streams that would never end.
+            let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+        }
+    }
     audit_pruner.abort();
     db.close().await;
     drop(instance_lock);
     tracing::info!("allod stopped");
+    if restarting {
+        std::process::exit(allod_core::self_update::RESTART_EXIT);
+    }
     Ok(())
 }
 

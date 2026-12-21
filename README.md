@@ -35,6 +35,10 @@ Open the one-time link (through an SSH tunnel or Tor without a domain; with one,
 `--base-url https://your.domain`), connect a Nostr signer and write down the recovery phrase.
 More in [installer options](#installer-options).
 
+Run the installer again to update. It also offers to turn on updates from the web UI (Compose profile
+`updates`): a button there then installs new signed releases. That adds a small service with
+access to Docker, which amounts to root on the host; Allod itself gets none.
+
 ### umbrelOS
 
 1. App Store → `…` menu → **Community App Stores**.

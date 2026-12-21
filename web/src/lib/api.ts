@@ -255,6 +255,35 @@ export interface MobileApp {
   error: string | null;
 }
 
+export interface ReleaseNotes {
+  version: string;
+  notes: string;
+  published_at: number;
+}
+
+/** `GET /api/update`: Allod's releases on Nostr, and installing one from here. */
+export interface AllodUpdate {
+  version: string;
+  /** The version whose changes the owner has closed; null: none yet. */
+  seen: string | null;
+  /** A newer version can be installed from here: Archipelago, and Docker with the updater service. */
+  can_install: boolean;
+  /** The newest version, when it is newer than the running one. */
+  newer: string | null;
+  /** Newest first; empty while an update runs. */
+  releases: ReleaseNotes[];
+  /** `lightning_restart`: stopped, since the node would restart while payments are in flight. */
+  state: "idle" | "downloading" | "checking" | "restarting" | "lightning_restart" | "failed";
+  /** With Docker only the services a release changes restart. */
+  lightning_restarts: "always" | "if_changed";
+  /** Payments a restart of the Lightning node would interrupt (`next_deadline`: block height). */
+  in_flight: { held: number; next_deadline: number | null; sending: number };
+  progress: { done: number; total: number } | null;
+  message: string | null;
+  error: string | null;
+  last_error: string | null;
+}
+
 export async function fetcher<T>(path: string): Promise<T> {
   return parse<T>(await fetch(path, { headers: { Accept: "application/json", ...authHeaders() } }));
 }
@@ -1103,6 +1132,11 @@ export async function verifyBackup(words: Record<number, string>): Promise<void>
 export async function revealRecoveryPhrase(signer: Signer): Promise<string> {
   const res = await signedPost<{ recovery_phrase: string }>(signer, "/api/recovery-phrase", undefined, true);
   return res.recovery_phrase;
+}
+
+/** Installs a newer release; the owner's signer confirms it. */
+export async function startUpdate(signer: Signer, version: string, anyway: boolean): Promise<void> {
+  await signedPost(signer, "/api/update", { version, anyway }, true);
 }
 
 // ---------------------------------------------------------------- connections (M4)
