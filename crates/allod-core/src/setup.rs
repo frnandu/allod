@@ -507,6 +507,43 @@ impl SetupService {
         self.cfg.bitcoind.clone()
     }
 
+    /// RPC for the Bitcoin node currently backing Lightning. A custom source supplies
+    /// its own credentials; the stack's default RPC may be a different, stopped node.
+    fn node_bitcoind_rpc(&self) -> Option<BitcoindRpc> {
+        use crate::chain_source::{ChainSourceStore, SourceKind};
+
+        let store = ChainSourceStore::new(&self.cfg.handoff_dir);
+        let Some(active) = store.active() else {
+            return store.default_in_use().then(|| self.watched_bitcoind()).flatten();
+        };
+        if active.kind != "bitcoind" {
+            return None;
+        }
+        let Some(id) = active.request_id.as_deref().filter(|id| !id.is_empty()) else {
+            return self.watched_bitcoind();
+        };
+        let request = store.requested()?;
+        if request.id != id {
+            return None;
+        }
+        match request.kind {
+            SourceKind::Default => self.watched_bitcoind(),
+            SourceKind::Bitcoind if request.standby => self.watched_bitcoind(),
+            SourceKind::Bitcoind => {
+                let address = request.rpc_address?;
+                if active.rpc_address.as_deref() != Some(address.as_str()) {
+                    return None;
+                }
+                Some(BitcoindRpc {
+                    url: format!("http://{address}/"),
+                    user: request.rpc_user?,
+                    pass: request.rpc_password?,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// Checks that the configured bitcoind (`cfg.bitcoind`, the stack's default chain
     /// source) answers RPC. `None` when none is configured.
     pub async fn probe_default_bitcoind(&self) -> Option<Result<(), String>> {
@@ -1170,9 +1207,9 @@ impl SetupService {
     /// peers, mempool, warnings and background validation after a fast sync. Like
     /// [`Self::bitcoind_info`], one query runs at a time and outlives a request that
     /// stops waiting, so a busy bitcoind's last answer comes back with its age.
-    /// `None` in light modes, which have no bitcoind of Allod's own.
+    /// `None` when Lightning uses a source other than bitcoind.
     pub async fn bitcoind_status(&self) -> Option<serde_json::Value> {
-        let rpc = self.watched_bitcoind()?;
+        let rpc = self.node_bitcoind_rpc()?;
         // The chain and the mempool are asked apart, each at most once at a time: the
         // chain calls can wait minutes for bitcoind's chain lock, the mempool's do not.
         let chain = self.spawn_status_query(&rpc, false);
@@ -1266,9 +1303,9 @@ impl SetupService {
     }
 
     /// bitcoind's fee estimates at the block targets ldk-node uses, as reported by
-    /// `GET /api/fees`. `None` in light modes, which have no bitcoind of Allod's own.
+    /// `GET /api/fees`. `None` when Lightning uses a source other than bitcoind.
     pub async fn fee_estimates(&self) -> Option<serde_json::Value> {
-        let rpc = &self.watched_bitcoind()?;
+        let rpc = &self.node_bitcoind_rpc()?;
         Some(fee_estimates_json(&self.http, rpc).await)
     }
 }
@@ -1467,6 +1504,46 @@ mod tests {
         t.svc.cfg.bitcoind = Some(BitcoindRpc { url, user: "u".into(), pass: "p".into() });
         t.svc.bitcoind_wait = Duration::from_millis(200);
         t
+    }
+
+    #[tokio::test]
+    async fn node_metrics_follow_active_custom_bitcoind() {
+        use crate::chain_source::{ChainSourceStore, SourceKind, SourceRequest};
+
+        let t = watching("http://default:8332/".into()).await;
+        let store = ChainSourceStore::new(&t.handoff);
+        assert_eq!(t.svc.node_bitcoind_rpc().unwrap().url, "http://default:8332/");
+
+        let request = store
+            .request(SourceRequest {
+                kind: Some(SourceKind::Bitcoind),
+                rpc_address: Some("127.0.0.1:18443".into()),
+                rpc_user: Some("remote".into()),
+                rpc_password: Some("remote-secret".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(t.svc.node_bitcoind_rpc().is_none(), "do not show default while switching");
+        std::fs::write(
+            t.handoff.join("chain-source.active.json"),
+            json!({"mode": "external-bitcoind", "kind": "bitcoind", "request_id": request.id,
+                   "rpc_address": "127.0.0.1:18443"})
+            .to_string(),
+        )
+        .unwrap();
+        let rpc = t.svc.node_bitcoind_rpc().unwrap();
+        assert_eq!(rpc.url, "http://127.0.0.1:18443/");
+        assert_eq!(rpc.user, "remote");
+        assert_eq!(rpc.pass, "remote-secret");
+
+        store
+            .request(SourceRequest {
+                kind: Some(SourceKind::Esplora),
+                url: Some("https://example.com/api".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(t.svc.node_bitcoind_rpc().is_none(), "old credentials no longer available");
     }
 
     #[tokio::test]

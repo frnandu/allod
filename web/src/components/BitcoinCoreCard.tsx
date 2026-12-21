@@ -274,7 +274,7 @@ const BRIEF_FEE_TARGETS = [
 ];
 
 /** The Node page's Bitcoin Core block: sync, background validation, peers, mempool,
- * disk, warnings and fee estimates. Hidden in light modes (no bitcoind of Allod's own). */
+ * disk, warnings and fee estimates. Hidden when Lightning uses no bitcoind RPC. */
 export function BitcoinCoreCard() {
   const { data: s } = useBitcoindStatus();
   const { data: fees } = useFeeEstimates();

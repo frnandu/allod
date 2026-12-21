@@ -1,6 +1,7 @@
 import useSWR from "swr";
 import { AllodCard } from "../../components/AllodCard";
 import { BitcoinCoreCard } from "../../components/BitcoinCoreCard";
+import { EsploraCard } from "../../components/EsploraCard";
 import { LightningNodeCard } from "../../components/LightningNodeCard";
 import { fetcher, type Balances, type Channel, type GossipStatus, type NodeInfo, type Peer } from "../../lib/api";
 
@@ -20,6 +21,7 @@ export function Overview() {
       </div>
       {/* Lightning runs on top of the Bitcoin chain: the layer below goes last. */}
       <BitcoinCoreCard />
+      <EsploraCard node={n} />
     </div>
   );
 }

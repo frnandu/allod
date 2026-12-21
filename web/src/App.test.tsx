@@ -50,7 +50,7 @@ function renderAt(path: string) {
 }
 
 /** The Node page's cards, open (they start closed for a first-time viewer). */
-const NODE_CARDS = ["node.allod", "node.lightning", "node.bitcoin"];
+const NODE_CARDS = ["node.allod", "node.lightning", "node.bitcoin", "node.esplora"];
 
 beforeEach(() => {
   clearSession();
@@ -743,6 +743,24 @@ describe("fee estimates", () => {
     renderAt("/node");
     expect(await screen.findByText("allod")).toBeTruthy();
     expect(screen.queryByText("Fee estimates")).toBeNull();
+    expect(screen.queryByText("Bitcoin node")).toBeNull();
+  });
+
+  it("shows Esplora chain source and Lightning sync figures on the node page", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/node": () => ({ ...node, block_height: 935_400, onchain_synced_at: Math.floor(Date.now() / 1000) - 60 }),
+      "/api/fees": () => ({ source: null, available: false, targets: [], missing: [] }),
+      "/api/node/bitcoind": () => ({ source: null }),
+      "/api/settings/chain-source": () => ({
+        active: { mode: "esplora", kind: "esplora", url: "https://esplora.example/api" },
+      }),
+    });
+    renderAt("/node");
+    expect(await screen.findByText("Esplora server")).toBeTruthy();
+    expect(screen.getByText("https://esplora.example/api")).toBeTruthy();
+    expect(screen.getByText("935,400")).toBeTruthy();
     expect(screen.queryByText("Bitcoin node")).toBeNull();
   });
 
