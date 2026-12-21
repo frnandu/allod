@@ -15,7 +15,10 @@
 #   - for allod-gossip, which shares allod.Dockerfile's Rust build: the workspace
 #     manifests, Cargo.lock and toolchain, and the sources of allod-gossip and the
 #     workspace crates it depends on (not web/ or the other crates, which only go into
-#     the allod image).
+#     the allod image);
+#   - for allod-ldk-server: of the crates, only allod-chain-proxy and what it depends on.
+#     Counting them all rebuilt the image, and restarted the Lightning node, with nearly
+#     every Allod release.
 # allod itself bakes the release version into its image and is always rebuilt.
 #
 # Debian packages are installed at build time and are not part of the hash: bump the
@@ -72,7 +75,16 @@ case "$image" in
       crate_closure allod-gossip
     )
     ;;
-  allod-ldk-server | allod-bitcoind | allod-tor | allod-tunnel)
+  allod-ldk-server)
+    dockerfile=images/ldk-server.Dockerfile
+    # The Dockerfile copies all of crates/ but builds only allod-chain-proxy from it.
+    mapfile -t inputs < <(
+      copy_sources "$dockerfile" | grep -vx crates
+      git ls-files 'crates/*/Cargo.toml'
+      crate_closure allod-chain-proxy
+    )
+    ;;
+  allod-bitcoind | allod-tor | allod-tunnel)
     dockerfile=images/${image#allod-}.Dockerfile
     mapfile -t inputs < <(copy_sources "$dockerfile")
     ;;
