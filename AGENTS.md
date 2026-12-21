@@ -38,7 +38,9 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   the same node: Allod keeps the address and sign-in in `{ALLOD_GOSSIP_DIR}/bitcoind.json`, a
   volume of its own (the sidecar talks to unknown peers, and the handoff volume has the
   macaroon), and `allod-gossip` starts itself again when it changes. On Archipelago it reads
-  `chain-source.json` directly: one container.
+  `chain-source.json` directly: one container. A node without `scantxoutset` (rbitcoin, or
+  one whose `rpcwhitelist` leaves it out) is checked channel by channel, funding block then
+  `gettxout` (`allod-gossip/src/walk.rs`), once; after that new blocks keep it current.
 - **Wallet**: pays and receives BOLT11 and BOLT12 (offers, `pay` to an offer), hold invoices,
   on-chain sends/receives, and transfers between accounts. Send also resolves Lightning
   addresses, LNURL-pay, and Nostr contacts (BOLT12 offer, NIP-B1/kind 10133/profile payment

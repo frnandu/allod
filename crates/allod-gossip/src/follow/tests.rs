@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::verify::hex_encode;
+use crate::walk::{walk, Walked};
 
 fn script(i: u8) -> ScriptBuf {
     let mut bytes = vec![0x00, 0x20];
@@ -58,6 +59,10 @@ struct Chain {
     active: Vec<Block>,
     stale: Vec<(u32, Block)>,
     pruned_below: usize,
+    /// `scantxoutset` is there.
+    scans: bool,
+    /// This many more `getblock` calls fail as if bitcoind were busy.
+    busy: usize,
     calls: Vec<String>,
 }
 
@@ -148,6 +153,8 @@ impl Chain {
                     _ => Value::Null,
                 })
             }
+            "scantxoutset" if self.scans => Ok(Value::Null),
+            "scantxoutset" => Err(-32601),
             other => panic!("unexpected call {other}"),
         }
     }
@@ -159,6 +166,10 @@ async fn rpc(State(chain): State<Shared>, Json(call): Json<Value>) -> (StatusCod
     let method = call["method"].as_str().unwrap();
     let mut chain = chain.lock().unwrap();
     chain.calls.push(method.to_string());
+    if method == "getblock" && chain.busy > 0 {
+        chain.busy -= 1;
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+    }
     match chain.answer(method, &call["params"]) {
         Ok(result) => (StatusCode::OK, Json(json!({"result": result, "error": null}))),
         Err(code) => (
@@ -182,10 +193,11 @@ fn scanned(at: BlockRef, verdicts: &[(u64, Verdict)]) -> RwLock<FundingChecks> {
     checks.replace(ScanResult {
         height: at.height,
         block: at.hash,
-        txouts: 0,
+        txouts: None,
         unspents: 0,
         unmatched: 0,
         verdicts: verdicts.iter().copied().collect(),
+        unavailable: HashSet::new(),
     });
     RwLock::new(checks)
 }
@@ -248,7 +260,7 @@ async fn new_channels_are_checked_in_their_own_block() {
         // A block bitcoind has not seen yet: neither missing nor waiting for a scan.
         check(scid(3, 1, 0), 1),
     ];
-    let done = check_new(&bitcoind, &checks, new).await.unwrap();
+    let done = check_new(&bitcoind, &checks, new, true).await.unwrap();
     assert_eq!(done, Checked { unspent: 1, missing: 4, waiting: 0 });
     assert_eq!(verdict(&checks, scid(1, 1, 0)), Some(open(&funding)));
     for missing in [scid(1, 1, 1), scid(1, 1, 2), scid(1, 1, 9), scid(1, 7, 0)] {
@@ -266,7 +278,7 @@ async fn the_real_position_beats_a_copy_the_scan_accepted() {
     let checks = scanned(tip, &[(copy, open(&funding))]);
     let (_chain, bitcoind) = serve(chain).await;
     let real = Check { scid: scid(0, 1, 0), script_pubkey: script(1) };
-    check_new(&bitcoind, &checks, vec![real]).await.unwrap();
+    check_new(&bitcoind, &checks, vec![real], true).await.unwrap();
     assert_eq!(verdict(&checks, scid(0, 1, 0)), Some(open(&funding)));
     assert_eq!(verdict(&checks, copy), Some(Verdict::Missing));
 }
@@ -281,7 +293,7 @@ async fn a_pruned_funding_block_waits_for_a_scan_and_is_asked_once() {
     let (chain, bitcoind) = serve(chain).await;
     let new = vec![Check { scid: scid(0, 1, 0), script_pubkey: script(1) }];
     for _ in 0..2 {
-        let done = check_new(&bitcoind, &checks, new.clone()).await.unwrap();
+        let done = check_new(&bitcoind, &checks, new.clone(), true).await.unwrap();
         assert_eq!(done, Checked { waiting: 1, ..Default::default() });
     }
     assert_eq!(verdict(&checks, scid(0, 1, 0)), None);
@@ -300,7 +312,7 @@ async fn a_reorganization_takes_closures_and_new_channels_back() {
     let (chain, bitcoind) = serve(chain).await;
     follow_blocks(&bitcoind, &checks).await.unwrap();
     let new = Check { scid: scid(2, 2, 0), script_pubkey: script(2) };
-    check_new(&bitcoind, &checks, vec![new]).await.unwrap();
+    check_new(&bitcoind, &checks, vec![new], true).await.unwrap();
     assert_eq!(verdict(&checks, scid(0, 1, 0)), Some(Verdict::Missing));
     assert_eq!(verdict(&checks, scid(2, 2, 0)), Some(open(&young)));
 
@@ -356,4 +368,100 @@ fn a_scan_leaves_channels_above_its_block_unchecked() {
     let checks = scanned(at, &[(known, Verdict::Missing), (ahead, Verdict::Missing)]);
     assert_eq!(verdict(&checks, known), Some(Verdict::Missing));
     assert_eq!(verdict(&checks, ahead), None);
+}
+
+#[tokio::test]
+async fn knows_whether_the_node_has_scantxoutset() {
+    for scans in [true, false] {
+        let (_chain, bitcoind) = serve(Chain { scans, ..Default::default() }).await;
+        assert_eq!(bitcoind.can_scan().await, Ok(scans));
+    }
+    // Not an answer: a node that is down says nothing about it.
+    let auth = crate::verify::Auth::Token("ab".into());
+    assert!(Bitcoind::new("http://127.0.0.1:1".into(), auth).can_scan().await.is_err());
+}
+
+async fn walked(bitcoind: &Bitcoind, checks: &[Check], known: &[(u64, Txid)]) -> Walked {
+    walk(bitcoind, checks, &known.iter().copied().collect(), |_| {}).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_walk_checks_every_channel_without_a_scan() {
+    let funding = tx(1, &[], &[script(1), script(2)]);
+    let later = tx(2, &[], &[script(3)]);
+    let mut chain = Chain { busy: 1, ..Default::default() };
+    chain.mine(vec![funding.clone()]);
+    chain.mine(vec![later.clone()]);
+    let tip = chain.mine(vec![tx(3, &[outpoint(&funding, 1)], &[])]);
+    let (chain, bitcoind) = serve(chain).await;
+    let check = |scid, i| Check { scid, script_pubkey: script(i) };
+    let (open_a, closed, open_b) = (scid(0, 1, 0), scid(0, 1, 1), scid(1, 1, 0));
+    let (copy, ahead) = (scid(1, 9, 0), scid(3, 1, 0));
+    let list =
+        [check(open_a, 1), check(closed, 2), check(open_b, 3), check(copy, 3), check(ahead, 1)];
+
+    // `copy` was accepted by a scan, which cannot see positions; block 1 shows the real one.
+    let Walked::Done(result) = walked(&bitcoind, &list, &[(copy, later.compute_txid())]).await
+    else {
+        panic!("this node has every block")
+    };
+    assert_eq!((result.height, result.block), (tip.height, tip.hash));
+    assert!(result.unavailable.is_empty());
+    let checks = RwLock::new(FundingChecks::default());
+    checks.write().unwrap().replace(result);
+    assert_eq!(verdict(&checks, open_a), Some(open(&funding)));
+    assert_eq!(verdict(&checks, open_b), Some(open(&later)));
+    assert_eq!(verdict(&checks, closed), Some(Verdict::Missing));
+    assert_eq!(verdict(&checks, copy), Some(Verdict::Missing));
+    // Its block is not there yet, so it is checked once following reaches it.
+    assert_eq!(verdict(&checks, ahead), None);
+    let current = follow_blocks(&bitcoind, &checks).await.unwrap();
+    assert_eq!(current, Followed::Current { blocks: 0, closed: 0 });
+
+    // An output found before needs no block, only whether it is still unspent.
+    chain.lock().unwrap().calls.clear();
+    walked(&bitcoind, &list[..1], &[(open_a, funding.compute_txid())]).await;
+    let calls = chain.lock().unwrap().calls.clone();
+    assert_eq!(calls, ["getbestblockhash", "getblockheader", "gettxout"]);
+}
+
+#[tokio::test]
+async fn a_walk_gives_up_on_a_node_without_the_old_blocks() {
+    let mut chain = Chain { pruned_below: 1, ..Default::default() };
+    chain.mine(vec![tx(1, &[], &[script(1)])]);
+    let txs: Vec<_> = (2..32).map(|i| tx(i, &[], &[script(i as u8)])).collect();
+    chain.mine(txs);
+    let (_chain, bitcoind) = serve(chain).await;
+    let pruned = Check { scid: scid(0, 1, 0), script_pubkey: script(1) };
+    assert!(matches!(
+        walked(&bitcoind, std::slice::from_ref(&pruned), &[]).await,
+        Walked::Unable(_)
+    ));
+    // A few out of reach are left unchecked.
+    let mut list = vec![pruned.clone()];
+    list.extend((2..32).map(|i| Check { scid: scid(1, i - 1, 0), script_pubkey: script(i as u8) }));
+    let Walked::Done(result) = walked(&bitcoind, &list, &[]).await else { panic!("one of 31") };
+    assert_eq!(result.unavailable, HashSet::from([pruned.scid]));
+    assert_eq!(result.verdicts.len(), 30);
+}
+
+#[tokio::test]
+async fn many_new_channels_are_checked_in_parts_where_no_scan_will() {
+    let mut chain = Chain::default();
+    for i in 0..=MAX_FUNDING_BLOCKS as u32 {
+        chain.mine(vec![tx(i + 1, &[], &[script(1)])]);
+    }
+    let tip = BlockRef {
+        height: MAX_FUNDING_BLOCKS as u32,
+        hash: chain.active.last().unwrap().block_hash(),
+    };
+    let new: Vec<Check> = (0..=MAX_FUNDING_BLOCKS as u64)
+        .map(|h| Check { scid: scid(h, 1, 0), script_pubkey: script(1) })
+        .collect();
+    let checks = scanned(tip, &[]);
+    let (_chain, bitcoind) = serve(chain).await;
+    let scan = check_new(&bitcoind, &checks, new.clone(), true).await.unwrap();
+    assert_eq!(scan, Checked { waiting: new.len(), ..Default::default() });
+    let part = check_new(&bitcoind, &checks, new, false).await.unwrap();
+    assert_eq!(part, Checked { unspent: MAX_FUNDING_BLOCKS, ..Default::default() });
 }

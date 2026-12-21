@@ -24,7 +24,7 @@ use crate::verify::{
 /// Blocks to catch up on before one full scan is the cheaper way (about a week).
 const MAX_CATCH_UP: u32 = 1_000;
 /// New channels spread over more blocks than this wait for a full scan instead.
-const MAX_FUNDING_BLOCKS: usize = 500;
+const MAX_FUNDING_BLOCKS: usize = if cfg!(test) { 20 } else { 500 };
 /// Closures are remembered this many blocks, to take them back in a reorganization.
 const REORG_DEPTH: u32 = 100;
 
@@ -67,7 +67,7 @@ impl FundingChecks {
         self.tip = Some(BlockRef { height: scan.height, hash: scan.block });
         self.scan_height = scan.height;
         self.closures.clear();
-        self.unavailable.clear();
+        self.unavailable = scan.unavailable;
     }
 
     /// Moves on by one block; returns how many channels it closed.
@@ -205,11 +205,13 @@ pub struct Checked {
 }
 
 /// Checks channels that have no verdict yet, each in its own funding block. Those from
-/// blocks our bitcoind has not reached stay unchecked until it does.
+/// blocks our bitcoind has not reached stay unchecked until it does. Without `can_scan` no
+/// full scan will take over a large number of them: they are checked a part at a time.
 pub async fn check_new(
     bitcoind: &Bitcoind,
     checks: &RwLock<FundingChecks>,
     new: Vec<Check>,
+    can_scan: bool,
 ) -> Result<Checked, String> {
     let mut done = Checked::default();
     let mut by_block: BTreeMap<u32, Vec<Check>> = BTreeMap::new();
@@ -226,11 +228,11 @@ pub async fn check_new(
             }
         }
     }
-    if by_block.len() > MAX_FUNDING_BLOCKS {
+    if can_scan && by_block.len() > MAX_FUNDING_BLOCKS {
         done.waiting += by_block.values().map(Vec::len).sum::<usize>();
         return Ok(done);
     }
-    for (height, channels) in by_block {
+    for (height, channels) in by_block.into_iter().take(MAX_FUNDING_BLOCKS) {
         let hash = bitcoind.block_hash(height).await?;
         let Some(txids) = bitcoind.block_txids(&hash).await? else {
             done.waiting += channels.len();
@@ -250,13 +252,23 @@ pub async fn check_new(
     Ok(done)
 }
 
-async fn check_in_block(
+/// Checks a channel at its position in its funding block.
+pub async fn check_in_block(
     bitcoind: &Bitcoind,
     check: &Check,
     txids: &[String],
 ) -> Result<Verdict, String> {
     let Some(txid) = txids.get(scid_tx_index(check.scid)) else { return Ok(Verdict::Missing) };
     let txid = Txid::from_str(txid).map_err(|e| format!("bitcoind sent a bad txid: {e}"))?;
+    check_output(bitcoind, check, txid).await
+}
+
+/// Checks that a channel's output of this transaction is unspent and pays its two keys.
+pub async fn check_output(
+    bitcoind: &Bitcoind,
+    check: &Check,
+    txid: Txid,
+) -> Result<Verdict, String> {
     let output = bitcoind.unspent_output(&txid, scid_vout(check.scid)).await?;
     Ok(match output {
         Some(out)

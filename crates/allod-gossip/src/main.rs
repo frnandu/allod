@@ -7,6 +7,7 @@ mod peers;
 mod rgs;
 mod source;
 mod verify;
+mod walk;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write as _};
@@ -25,8 +26,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use clap::Parser;
 use lightning::bitcoin::constants::ChainHash;
+use lightning::bitcoin::hashes::Hash as _;
 use lightning::bitcoin::secp256k1::PublicKey;
-use lightning::bitcoin::Network;
+use lightning::bitcoin::{Network, Txid};
 use lightning::ln::msgs::SocketAddress;
 use lightning::ln::peer_handler::{
     ErroringMessageHandler, IgnoringMessageHandler, MessageHandler, PeerManager,
@@ -44,7 +46,8 @@ use serde::{Deserialize, Serialize};
 use crate::follow::{BlockRef, Closure, Followed, FundingChecks};
 use crate::peers::{Candidate, Source};
 use crate::rgs::{Inclusion, SnapshotStats};
-use crate::verify::{Auth, Bitcoind, ChainSync, Check, Verdict};
+use crate::verify::{Auth, Bitcoind, ChainSync, Check, ScanResult, Verdict};
+use crate::walk::Walked;
 
 const GRAPH_FILE: &str = "network_graph.bin";
 const VERDICTS_FILE: &str = "verdicts.json";
@@ -901,12 +904,25 @@ fn spawn_background(app: Arc<App>, scan_interval: Duration) {
 
 /// Follows the chain block by block and checks new channels as they are announced; runs a
 /// full scan first when there is nothing to follow from, then once per `scan_interval` and
-/// whenever following cannot answer.
+/// whenever following cannot answer. On a node without `scantxoutset` a scan is thousands of
+/// calls and sees no more than following does, so there it only runs when following cannot
+/// go on.
 async fn keep_checks_current(app: &Arc<App>, bitcoind: &Bitcoind, scan_interval: Duration) {
     let mut last_attempt: Option<Instant> = None;
+    let mut retry = SCAN_RETRY;
     let mut failing_since: Option<Instant> = None;
+    let mut known_can_scan: Option<bool> = None;
     loop {
-        let (lost, waiting) = match follow_once(app, bitcoind).await {
+        if known_can_scan.is_none() {
+            known_can_scan = bitcoind.can_scan().await.ok();
+            if known_can_scan == Some(false) {
+                tracing::info!(
+                    "the Bitcoin node has no scantxoutset: channels are checked one by one with gettxout"
+                );
+            }
+        }
+        let can_scan = known_can_scan.unwrap_or(true);
+        let (lost, waiting) = match follow_once(app, bitcoind, can_scan).await {
             Ok((lost, waiting)) => {
                 if failing_since.take().is_some_and(|t| t.elapsed() >= FOLLOW_GRACE) {
                     app.status.lock().expect("lock").verify.last_error = None;
@@ -928,19 +944,25 @@ async fn keep_checks_current(app: &Arc<App>, bitcoind: &Bitcoind, scan_interval:
         };
         let last_scan = app.status.lock().expect("lock").verify.last_scan_finished_at;
         let since_scan = Duration::from_secs(unix_now().saturating_sub(last_scan.unwrap_or(0)));
-        let reason =
-            lost.or_else(|| rescan_due(since_scan, scan_interval, waiting, app.graph_quiet()));
+        let reason = match lost {
+            None if can_scan => rescan_due(since_scan, scan_interval, waiting, app.graph_quiet()),
+            lost => lost,
+        };
         if let Some(reason) = reason {
-            if last_attempt.is_none_or(|t| t.elapsed() >= SCAN_RETRY) {
+            if last_attempt.is_none_or(|t| t.elapsed() >= retry) {
                 tracing::info!(reason, waiting, "full funding scan starts");
                 wait_for_chain_sync(app, bitcoind).await;
-                if let Err(e) = run_scan(app, bitcoind).await {
+                retry = SCAN_RETRY;
+                if let Err(e) = run_scan(app, bitcoind, can_scan).await {
+                    if e.permanent {
+                        retry = scan_interval.max(SCAN_RETRY);
+                    }
                     tracing::warn!(
-                        error = %e,
-                        retry_secs = SCAN_RETRY.as_secs(),
+                        error = %e.text,
+                        retry_secs = retry.as_secs(),
                         "funding scan failed"
                     );
-                    app.status.lock().expect("lock").verify.last_error = Some(e);
+                    app.status.lock().expect("lock").verify.last_error = Some(e.text);
                 }
                 last_attempt = Some(Instant::now());
                 app.mark_ready_if_needed();
@@ -955,6 +977,7 @@ async fn keep_checks_current(app: &Arc<App>, bitcoind: &Bitcoind, scan_interval:
 async fn follow_once(
     app: &Arc<App>,
     bitcoind: &Bitcoind,
+    can_scan: bool,
 ) -> Result<(Option<&'static str>, usize), String> {
     let (blocks, closed) = match follow::follow_blocks(bitcoind, &app.checks).await? {
         Followed::Current { blocks, closed } => (blocks, closed),
@@ -962,7 +985,7 @@ async fn follow_once(
     };
     app.forget_removed_channels();
     let new = app.channels_to_check(true).checks;
-    let checked = follow::check_new(bitcoind, &app.checks, new).await?;
+    let checked = follow::check_new(bitcoind, &app.checks, new, can_scan).await?;
     let height = app.checks.read().expect("lock").tip.map(|t| t.height);
     {
         let mut status = app.status.lock().expect("lock");
@@ -1090,24 +1113,24 @@ async fn wait_for_chain_sync(app: &Arc<App>, bitcoind: &Bitcoind) {
     }
 }
 
-async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
-    let ToCheck { checks, unannounced, bad_keys } = app.channels_to_check(false);
-    let previous_txouts = app.status.lock().expect("lock").verify.last_scan_txouts;
-    let started = Instant::now();
-    {
-        let mut status = app.status.lock().expect("lock");
-        status.verify.scanning = true;
-        status.verify.scan_progress = Some(0.0);
-        status.verify.last_scan_started_at = Some(unix_now());
-    }
-    tracing::info!(
-        channels = checks.len(),
-        skipped_no_announcement = unannounced,
-        skipped_invalid_keys = bad_keys,
-        last_utxo_count = ?previous_txouts,
-        "funding scan: rebuilt each channel's 2-of-2 P2WSH script from its announced bitcoin keys"
-    );
+/// Why a full scan gave nothing; `permanent` when this node cannot do it at all.
+struct ScanError {
+    text: String,
+    permanent: bool,
+}
 
+impl From<String> for ScanError {
+    fn from(text: String) -> Self {
+        Self { text, permanent: false }
+    }
+}
+
+/// One pass of `scantxoutset`, with its progress in the status and the log.
+async fn scan_utxo_set(
+    app: &Arc<App>,
+    bitcoind: &Bitcoind,
+    checks: &[Check],
+) -> Result<ScanResult, ScanError> {
     let progress_app = Arc::clone(app);
     let progress_btc = bitcoind.clone();
     let progress = tokio::spawn(async move {
@@ -1140,8 +1163,71 @@ async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
             }
         }
     });
-    let result = bitcoind.scan(&checks).await;
+    let result = bitcoind.scan(checks).await;
     progress.abort();
+    Ok(result?)
+}
+
+/// Looks every channel up on a node without `scantxoutset`.
+async fn walk_channels(
+    app: &Arc<App>,
+    bitcoind: &Bitcoind,
+    checks: &[Check],
+) -> Result<ScanResult, ScanError> {
+    let known: HashMap<u64, Txid> = {
+        let checks = app.checks.read().expect("lock");
+        let known = checks.verdicts.iter().filter_map(|(scid, v)| match v {
+            // All zeros: saved by a version that did not keep it.
+            Verdict::Unspent { txid, .. } if *txid != Txid::all_zeros() => Some((*scid, *txid)),
+            _ => None,
+        });
+        known.collect()
+    };
+    let started = Instant::now();
+    let logged = Mutex::new(started);
+    let progress = |done: usize| {
+        let percent = done as f64 * 100.0 / checks.len().max(1) as f64;
+        app.status.lock().expect("lock").verify.scan_progress = Some(percent);
+        let mut logged = logged.lock().expect("lock");
+        if logged.elapsed() >= Duration::from_secs(15) {
+            *logged = Instant::now();
+            tracing::info!(
+                checked = done,
+                channels = checks.len(),
+                elapsed_secs = started.elapsed().as_secs(),
+                "looking up each channel's funding output"
+            );
+        }
+    };
+    match walk::walk(bitcoind, checks, &known, progress).await? {
+        Walked::Done(result) => Ok(result),
+        Walked::Unable(text) => Err(ScanError { text, permanent: true }),
+    }
+}
+
+async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind, can_scan: bool) -> Result<(), ScanError> {
+    let ToCheck { checks, unannounced, bad_keys } = app.channels_to_check(false);
+    let previous_txouts = app.status.lock().expect("lock").verify.last_scan_txouts;
+    let started = Instant::now();
+    {
+        let mut status = app.status.lock().expect("lock");
+        status.verify.scanning = true;
+        status.verify.scan_progress = Some(0.0);
+        status.verify.last_scan_started_at = Some(unix_now());
+    }
+    tracing::info!(
+        channels = checks.len(),
+        skipped_no_announcement = unannounced,
+        skipped_invalid_keys = bad_keys,
+        last_utxo_count = ?previous_txouts,
+        "funding scan: rebuilt each channel's 2-of-2 P2WSH script from its announced bitcoin keys"
+    );
+
+    let result = if can_scan {
+        scan_utxo_set(app, bitcoind, &checks).await
+    } else {
+        walk_channels(app, bitcoind, &checks).await
+    };
 
     {
         let mut status = app.status.lock().expect("lock");
@@ -1178,13 +1264,14 @@ async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
         }
         (unspent, capacity, newly_missing, newly_unspent, first_seen)
     };
-    let missing = checks.len() - unspent;
+    let missing = scan.verdicts.len() - unspent;
     tracing::info!(
         secs,
         height = scan.height,
-        utxos_scanned = scan.txouts,
+        utxos_scanned = ?scan.txouts,
         outputs_returned = scan.unspents,
         outputs_not_matching_a_channel = scan.unmatched,
+        channels_without_block = scan.unavailable.len(),
         "UTXO scan done"
     );
     tracing::info!(
@@ -1202,7 +1289,7 @@ async fn run_scan(app: &Arc<App>, bitcoind: &Bitcoind) -> Result<(), String> {
         status.verify.last_scan_finished_at = Some(unix_now());
         status.verify.last_scan_secs = Some(secs);
         status.verify.last_scan_height = Some(scan.height);
-        status.verify.last_scan_txouts = Some(scan.txouts);
+        status.verify.last_scan_txouts = scan.txouts;
         status.verify.checked_at = Some(unix_now());
         status.verify.checked_height = Some(scan.height);
         status.verify.last_error = None;
