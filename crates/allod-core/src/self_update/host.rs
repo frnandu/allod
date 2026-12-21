@@ -22,6 +22,8 @@ struct Reported {
     request: String,
     state: String,
     message: String,
+    /// 0 to 100, with the step in `message`, while the service works.
+    progress: Option<u64>,
 }
 
 fn age(path: &Path) -> Option<Duration> {
@@ -52,6 +54,7 @@ impl Host {
                 Some(("request", v)) => out.request = v.into(),
                 Some(("state", v)) => out.state = v.into(),
                 Some(("message", v)) => out.message = v.into(),
+                Some(("progress", v)) => out.progress = v.parse().ok().filter(|p| *p <= 100),
                 _ => {}
             }
         }
@@ -72,7 +75,10 @@ impl Host {
             }
         } else {
             match said.state.as_str() {
-                "working" => Phase::Downloading { done: 0, total: 0 },
+                "working" => match said.progress {
+                    Some(percent) => Phase::Working { percent, step: said.message },
+                    None => Phase::Downloading { done: 0, total: 0 },
+                },
                 "restarting" => Phase::Restarting,
                 "lightning" => Phase::LightningRestart,
                 "failed" => Phase::Failed(said.message),

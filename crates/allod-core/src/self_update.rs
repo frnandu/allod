@@ -780,6 +780,11 @@ enum Phase {
         total: u64,
     },
     Checking,
+    /// The Docker updater's job, which says in words how far it is.
+    Working {
+        percent: u64,
+        step: String,
+    },
     Restarting,
     /// Stopped with nothing changed: the Lightning node would restart, and the request did
     /// not allow that.
@@ -923,6 +928,9 @@ impl Updates {
             Phase::Idle => ("idle", None, None),
             Phase::Downloading { done, total } => ("downloading", Some((*done, *total)), None),
             Phase::Checking => ("checking", None, None),
+            Phase::Working { percent, step } => {
+                ("working", Some((*percent, 100)), Some(step.clone()))
+            }
             Phase::Restarting => ("restarting", None, None),
             Phase::LightningRestart => ("lightning_restart", None, None),
             Phase::Failed(m) => ("failed", None, Some(m.clone())),

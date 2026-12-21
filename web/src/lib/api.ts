@@ -272,7 +272,7 @@ export interface AllodUpdate {
   /** Newest first; empty while an update runs. */
   releases: ReleaseNotes[];
   /** `lightning_restart`: stopped, since the node would restart while payments are in flight. */
-  state: "idle" | "downloading" | "checking" | "restarting" | "lightning_restart" | "failed";
+  state: "idle" | "downloading" | "checking" | "working" | "restarting" | "lightning_restart" | "failed";
   /** With Docker only the services a release changes restart. */
   lightning_restarts: "always" | "if_changed";
   /** Payments a restart of the Lightning node would interrupt (`next_deadline`: block height). */

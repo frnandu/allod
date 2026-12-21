@@ -5152,6 +5152,37 @@ describe("Allod versions", () => {
     expect(verifyEvent(event)).toBe(true);
     expect(event.tags).toContainEqual(["u", `${window.location.origin}/api/update`]);
   });
+
+  it("shows how far the Docker updater is, in words and in the bar", async () => {
+    signIn();
+    localStorage.setItem("allod.signer", JSON.stringify({ kind: "extension" }));
+    let sent = false;
+    mockApi({
+      "/api/info": () => ({ ...info(true), version: "0.9.0" }),
+      "/api/update": (init) => {
+        if (init?.method === "POST") {
+          sent = true;
+          return new Response(null, { status: 202 });
+        }
+        return sent
+          ? update({
+              can_install: true,
+              state: "working",
+              message: "Downloading the images (2 of 4)",
+              progress: { done: 70, total: 100 },
+              releases: [],
+            })
+          : update({ can_install: true, ...newer });
+      },
+    });
+    renderAt("/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "See changes and update" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update to v0.9.1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign and update" }));
+    expect(await screen.findByText("Downloading the images (2 of 4)…")).toBeTruthy();
+    const bar = document.querySelector<HTMLElement>('[role="status"] .bg-accent');
+    expect(bar?.style.width).toBe("70%");
+  });
 });
 
 describe("updating over payments in flight", () => {

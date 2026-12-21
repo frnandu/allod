@@ -434,6 +434,15 @@ async fn the_updater_service_is_asked_and_reports_back() {
     };
     say("working", "");
     assert!(matches!(old.start("0.9.1", true), Err(StartError::Busy)));
+    assert_eq!(old.status().await["state"], "downloading", "no figure yet");
+    let text = format!(
+        "request={request}state=working\nmessage=Checking the images (3 of 7)\nprogress=25\n"
+    );
+    fs::write(file("status/status"), text).unwrap();
+    let status = old.status().await;
+    assert_eq!(status["state"], "working");
+    assert_eq!(status["progress"], json!({"done": 25, "total": 100}));
+    assert_eq!(status["message"], "Checking the images (3 of 7)");
     say("restarting", "");
     assert_eq!(old.status().await["state"], "restarting");
     // The new Allod is up while the service still finishes.
