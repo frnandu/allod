@@ -79,7 +79,21 @@ struct PendingSetup {
 pub struct BitcoindRpc {
     pub url: String,
     pub user: String,
+    /// The password, or the hex token when `bearer`.
     pub pass: String,
+    /// Authenticate with `Authorization: Bearer <pass>` (a node that takes a token).
+    pub bearer: bool,
+}
+
+impl BitcoindRpc {
+    /// Adds the node's credentials to a request.
+    pub fn authorize(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.bearer {
+            req.bearer_auth(&self.pass)
+        } else {
+            req.basic_auth(&self.user, Some(&self.pass))
+        }
+    }
 }
 
 /// Static setup configuration.
@@ -536,8 +550,9 @@ impl SetupService {
                 }
                 Some(BitcoindRpc {
                     url: format!("http://{address}/"),
-                    user: request.rpc_user?,
-                    pass: request.rpc_password?,
+                    user: request.rpc_user.unwrap_or_default(),
+                    pass: request.rpc_token.clone().or(request.rpc_password)?,
+                    bearer: request.rpc_token.is_some(),
                 })
             }
             _ => None,
@@ -550,14 +565,7 @@ impl SetupService {
         let rpc = self.cfg.bitcoind.as_ref()?;
         let body =
             json!({"jsonrpc": "1.0", "id": "allod", "method": "getblockchaininfo", "params": []});
-        let resp = match self
-            .http
-            .post(&rpc.url)
-            .basic_auth(&rpc.user, Some(&rpc.pass))
-            .json(&body)
-            .send()
-            .await
-        {
+        let resp = match rpc.authorize(self.http.post(&rpc.url)).json(&body).send().await {
             Ok(r) => r,
             Err(e) => return Some(Err(e.to_string())),
         };
@@ -1368,9 +1376,8 @@ async fn query_bitcoind(
 ) -> Result<serde_json::Value, String> {
     let body =
         json!({"jsonrpc": "1.0", "id": "allod", "method": "getblockchaininfo", "params": []});
-    let resp = http
-        .post(&rpc.url)
-        .basic_auth(&rpc.user, Some(&rpc.pass))
+    let resp = rpc
+        .authorize(http.post(&rpc.url))
         .timeout(BITCOIND_QUERY_TIMEOUT)
         .json(&body)
         .send()
@@ -1421,13 +1428,8 @@ async fn fee_estimate(
 ) -> Result<Option<f64>, String> {
     let body =
         json!({"jsonrpc": "1.0", "id": "allod", "method": "estimatesmartfee", "params": [blocks]});
-    let resp = http
-        .post(&rpc.url)
-        .basic_auth(&rpc.user, Some(&rpc.pass))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp =
+        rpc.authorize(http.post(&rpc.url)).json(&body).send().await.map_err(|e| e.to_string())?;
     let v: serde_json::Value =
         allod_lnurl::bounded_response_json(resp, allod_lnurl::JSON_RESPONSE_LIMIT)
             .await
@@ -1552,7 +1554,8 @@ mod tests {
 
     async fn watching(url: String) -> T {
         let mut t = managed().await;
-        t.svc.cfg.bitcoind = Some(BitcoindRpc { url, user: "u".into(), pass: "p".into() });
+        t.svc.cfg.bitcoind =
+            Some(BitcoindRpc { url, user: "u".into(), pass: "p".into(), bearer: false });
         t.svc.bitcoind_wait = Duration::from_millis(200);
         t
     }

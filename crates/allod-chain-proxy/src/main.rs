@@ -5,6 +5,8 @@
 //! - `CHAIN_PROXY_UPSTREAM`: bitcoind's RPC, `host:port` or `http://host:port/`
 //! - `CHAIN_PROXY_RPC_USER`, `CHAIN_PROXY_RPC_PASS`: its credentials, which ldk-server
 //!   also uses towards the proxy
+//! - `CHAIN_PROXY_RPC_BEARER=1`: send the password as `Authorization: Bearer` to bitcoind
+//!   (a node that takes a hex token instead of a user and password)
 //! - `CHAIN_PROXY_REST_UPSTREAM`: bitcoind's REST, when not on the RPC's address
 //! - `CHAIN_PROXY_LISTEN` (`127.0.0.1:8331`), `CHAIN_PROXY_POLL_MS` (1000),
 //!   `CHAIN_PROXY_TIMEOUT_SECS` (900), `CHAIN_PROXY_LOG` (`info`)
@@ -52,6 +54,7 @@ async fn main() {
             .map(|a| url(a).trim_end_matches('/').to_string()),
         user,
         pass,
+        bearer: var("CHAIN_PROXY_RPC_BEARER").is_some_and(|v| v == "1" || v == "true"),
         poll: Duration::from_millis(number("CHAIN_PROXY_POLL_MS", 1_000)),
         timeout: Duration::from_secs(number("CHAIN_PROXY_TIMEOUT_SECS", 900)),
         stale_after: allod_chain_proxy::STALE_AFTER,

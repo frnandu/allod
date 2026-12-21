@@ -117,21 +117,30 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
   const [rpcAddress, setRpcAddress] = useState(r?.standby ? "" : (r?.rpc_address ?? ""));
   const [rpcUser, setRpcUser] = useState(r?.standby ? "" : (r?.rpc_user ?? ""));
   const [rpcPassword, setRpcPassword] = useState("");
+  const [rpcAuth, setRpcAuth] = useState<"password" | "token">(r?.rpc_auth === "token" ? "token" : "password");
+  const [rpcToken, setRpcToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const defaultName = MODE_NAME[data.default_mode ?? ""] ?? "The stack settings";
   const defaultIsNode = NODE_MODES.has(data.default_mode ?? "");
-  const hasStoredPassword = r?.kind === "bitcoind" && !r.standby;
+  const hasStoredSecret = r?.kind === "bitcoind" && !r.standby;
+  const hasStoredPassword = hasStoredSecret && r?.rpc_auth !== "token";
+  const hasStoredToken = hasStoredSecret && r?.rpc_auth === "token";
   const preset = data.presets.find((p) => p.id === choice);
 
   let picked: ChainSourceRequest | null = null;
   if (choice === "default") picked = { kind: "default" };
   else if (choice === "standby") picked = { kind: "bitcoind", standby: true };
   else if (choice === "bitcoind")
-    picked = rpcAddress.trim() && rpcUser.trim() && (rpcPassword || hasStoredPassword)
-      ? { kind: "bitcoind", rpc_address: rpcAddress.trim(), rpc_user: rpcUser.trim(), rpc_password: rpcPassword }
-      : null;
+    picked =
+      rpcAuth === "token"
+        ? rpcAddress.trim() && (rpcToken.trim() || hasStoredToken)
+          ? { kind: "bitcoind", rpc_address: rpcAddress.trim(), rpc_auth: "token", rpc_token: rpcToken.trim().replace(/^bearer\s+/i, "") }
+          : null
+        : rpcAddress.trim() && rpcUser.trim() && (rpcPassword || hasStoredPassword)
+          ? { kind: "bitcoind", rpc_address: rpcAddress.trim(), rpc_auth: "password", rpc_user: rpcUser.trim(), rpc_password: rpcPassword }
+          : null;
   else if (choice === "custom") picked = url.trim() ? { kind: "esplora", url: url.trim() } : null;
   else if (preset) picked = { kind: preset.kind, url: preset.url };
 
@@ -146,6 +155,7 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
       const saved = picked.standby ? await startStandbyBitcoind() : await saveChainSource(picked);
       await mutate(saved, { revalidate: false });
       setRpcPassword("");
+      setRpcToken("");
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -193,21 +203,52 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
                   <Label htmlFor="rpc-address">RPC address</Label>
                   <Input id="rpc-address" value={rpcAddress} onChange={(e) => setRpcAddress(e.target.value)} placeholder="192.168.1.10:8332" />
                 </div>
-                <div className="space-y-1">
-                  <Label htmlFor="rpc-user">RPC user</Label>
-                  <Input id="rpc-user" value={rpcUser} onChange={(e) => setRpcUser(e.target.value)} autoComplete="off" />
+                <div className="flex gap-2 sm:col-span-2" role="radiogroup" aria-label="RPC authentication">
+                  {(["password", "token"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      role="radio"
+                      aria-checked={rpcAuth === m}
+                      onClick={() => setRpcAuth(m)}
+                      className={`rounded-lg border px-3 py-1 text-sm ${rpcAuth === m ? "border-accent bg-accent-soft/40" : "border-line text-muted"}`}
+                    >
+                      {m === "password" ? "User and password" : "Token"}
+                    </button>
+                  ))}
                 </div>
-                <div className="space-y-1">
-                  <Label htmlFor="rpc-password">RPC password</Label>
-                  <Input
-                    id="rpc-password"
-                    type="password"
-                    value={rpcPassword}
-                    onChange={(e) => setRpcPassword(e.target.value)}
-                    autoComplete="new-password"
-                    placeholder={hasStoredPassword ? "Unchanged" : ""}
-                  />
-                </div>
+                {rpcAuth === "password" ? (
+                  <>
+                    <div className="space-y-1">
+                      <Label htmlFor="rpc-user">RPC user</Label>
+                      <Input id="rpc-user" value={rpcUser} onChange={(e) => setRpcUser(e.target.value)} autoComplete="off" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="rpc-password">RPC password</Label>
+                      <Input
+                        id="rpc-password"
+                        type="password"
+                        value={rpcPassword}
+                        onChange={(e) => setRpcPassword(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder={hasStoredPassword ? "Unchanged" : ""}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label htmlFor="rpc-token">RPC token (hex)</Label>
+                    <Input
+                      id="rpc-token"
+                      type="password"
+                      value={rpcToken}
+                      onChange={(e) => setRpcToken(e.target.value)}
+                      autoComplete="off"
+                      placeholder={hasStoredToken ? "Unchanged" : ""}
+                    />
+                    <p className="text-xs text-muted">For nodes such as RBitcoin that take a token (Authorization: Bearer) instead of a user and password: the contents of the rpc.token file in its data folder, with its TCP RPC listener enabled. The RPC is plain HTTP, so the token travels unencrypted: use a trusted network or a secure tunnel for a node that is not on this machine.</p>
+                  </div>
+                )}
               </div>
               <p className="text-xs text-muted">
                 The node must be reachable from the Lightning container. A pruned node works only while it still has the
@@ -265,7 +306,7 @@ function SourcePicker({ data, mutate }: { data: ChainSourceSettings; mutate: Key
           )}
           Saving restarts the Lightning node, which takes about a minute; payments pause meanwhile.
         </p>
-        <Button className="shrink-0" disabled={busy || !picked || (unchanged && !rpcPassword)} onClick={() => void save()}>
+        <Button className="shrink-0" disabled={busy || !picked || (unchanged && !rpcPassword && !rpcToken)} onClick={() => void save()}>
           {busy ? <ArrowsClockwise size={16} className="animate-spin" /> : <CheckCircle size={16} />} Use this source
         </Button>
       </div>
@@ -361,7 +402,7 @@ function Panel({ children }: { children: ReactNode }) {
 
 function sameRequest(a: ChainSourceRequest, b: ChainSourceView): boolean {
   if (a.standby || b.standby) return !!a.standby === !!b.standby;
-  return a.kind === b.kind && (a.url ?? "") === (b.url ?? "") && (a.rpc_address ?? "") === (b.rpc_address ?? "") && (a.rpc_user ?? "") === (b.rpc_user ?? "");
+  return a.kind === b.kind && (a.url ?? "") === (b.url ?? "") && (a.rpc_address ?? "") === (b.rpc_address ?? "") && (a.rpc_user ?? "") === (b.rpc_user ?? "") && (a.rpc_auth ?? "password") === (b.rpc_auth ?? "password");
 }
 
 function describe(a: ActiveChainSource, requested: ChainSourceView | null): string {

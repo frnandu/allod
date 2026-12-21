@@ -74,7 +74,7 @@ async fn external_bitcoind_hides_the_password() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(
         v["requested"],
-        json!({"kind": "bitcoind", "rpc_address": "10.0.0.5:8332", "rpc_user": "ldk"})
+        json!({"kind": "bitcoind", "rpc_address": "10.0.0.5:8332", "rpc_user": "ldk", "rpc_auth": "password"})
     );
     assert!(!v.to_string().contains("s3cret"));
     // Re-saving the same node keeps the stored password.
@@ -131,7 +131,7 @@ async fn starts_the_standby_bitcoind() {
     assert_eq!(v["standby"]["in_use"], true);
     assert_eq!(
         v["requested"],
-        json!({"kind": "bitcoind", "rpc_address": "allod_bitcoind_1:8332", "rpc_user": "ldk", "standby": true})
+        json!({"kind": "bitcoind", "rpc_address": "allod_bitcoind_1:8332", "rpc_user": "ldk", "rpc_auth": "password", "standby": true})
     );
     assert!(!v.to_string().contains("standby-pass"));
     assert_eq!(v["restart_pending"], true);
