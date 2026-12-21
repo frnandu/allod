@@ -113,7 +113,7 @@ COPY --from=chain-proxy /usr/local/bin/allod-chain-proxy /usr/local/bin/
 COPY --from=versions /versions.json /usr/local/share/allod/ldk-versions.json
 COPY images/ldk-server/ldk-entrypoint.sh images/ldk-server/ldk-healthcheck.sh \
      images/ldk-server/ldk-restore-fence.sh /usr/local/bin/
-COPY images/ldk-server/ldk-rpc.sh images/ldk-server/ldk-lsps2.sh images/ldk-server/ldk-announce.sh \
+COPY images/ldk-server/ldk-rpc.sh images/ldk-server/ldk-chain-problem.sh images/ldk-server/ldk-lsps2.sh images/ldk-server/ldk-announce.sh \
      images/ldk-server/ldk-electrum.sh images/ldk-server/ldk-payment-retry.sh /usr/local/lib/allod/
 USER 1000:1000
 VOLUME ["/data"]

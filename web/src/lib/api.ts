@@ -437,6 +437,8 @@ export interface ChainSourceSettings {
   active: ActiveChainSource | null;
   requested: ChainSourceView | null;
   restart_pending: boolean;
+  /** Why the Lightning node cannot start with the source, while that is so. */
+  problem?: string | null;
   presets: ChainSourcePreset[];
   /** Built-in pruned node the package ships idle next to an external one; null: none. */
   standby: StandbyBitcoind | null;

@@ -219,6 +219,8 @@ fn chain_source_dto(state: &AppState) -> serde_json::Value {
         "active": store.and_then(|s| s.active()),
         "requested": store.and_then(|s| s.requested()).map(|r| r.view()),
         "restart_pending": store.is_some_and(|s| s.restart_pending()),
+        // Why the node cannot start with the source, while that is so.
+        "problem": store.and_then(|s| s.problem()),
         "presets": presets(network),
         "standby": standby_dto(state),
     })
@@ -293,7 +295,8 @@ pub async fn set_chain_source(
             "the chain source can only be changed when Allod manages ldk-server",
         )
     })?;
-    let source = store.request(req).map_err(|e| match e {
+    let network = state.setup.network().unwrap_or(allod_types::Network::Bitcoin);
+    let source = store.request_tested(req, network).await.map_err(|e| match e {
         ChainSourceError::BadRequest(m) => ApiError::bad_request(m),
         ChainSourceError::Io(e) => ApiError::internal(e.to_string()),
     })?;

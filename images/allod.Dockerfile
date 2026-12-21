@@ -103,7 +103,7 @@ RUN --mount=type=cache,target=/src/target \
     cargo-sccache.sh build --profile "$CARGO_PROFILE" --locked -p allod -p allod-devtools -p allod-gossip \
  && while read -r c sum; do echo "$c $sum $(fp "$c")"; done < /tmp/sources > "$built" \
  && install -m 0755 "target/$CARGO_PROFILE/allod" "target/$CARGO_PROFILE/allod-devtools" "target/$CARGO_PROFILE/allod-gossip" /usr/local/bin/ \
- && mkdir -p /out/data /out/handoff /out/control /out/tunnel /out/updater/request \
+ && mkdir -p /out/data /out/handoff /out/control /out/tunnel /out/gossip /out/updater/request \
  && mkdir -p -m 0775 /out/tor
 
 FROM ${RUNTIME_IMAGE} AS allod
@@ -112,6 +112,7 @@ COPY --from=build --chown=1000:1000 /out/data /data
 COPY --from=build --chown=1000:1000 /out/handoff /handoff
 COPY --from=build --chown=1000:1000 /out/control /control
 COPY --from=build --chown=1000:1000 /out/tunnel /tunnel
+COPY --from=build --chown=1000:1000 /out/gossip /gossip
 COPY --from=build --chown=1000:1000 /out/updater /updater
 # Shared with tor-proxy, which writes the node's onion host name (group allod).
 COPY --from=build --chown=1000:1000 /out/tor /tor
@@ -136,7 +137,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl tini \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 1000 allod && useradd -u 1000 -g 1000 -M -s /usr/sbin/nologin allod \
- && mkdir -p /data && chown 1000:1000 /data
+ && mkdir -p /data /source && chown 1000:1000 /data /source
 COPY --from=build /usr/local/bin/allod-gossip /usr/local/bin/
 USER 1000:1000
 ENV ALLOD_GOSSIP_DATA_DIR=/data

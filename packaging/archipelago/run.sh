@@ -93,6 +93,9 @@ export ALLOD_BITCOIND_RPC_URL="http://$rpc_address"
 export ALLOD_GOSSIP_BITCOIND_URL="http://$rpc_address"
 export BITCOIND_RPC_USER="$rpc_user" BITCOIND_RPC_PASS="$rpc_pass"
 export LDK_DATA_DIR=/data/ldk ALLOD_GOSSIP_DATA_DIR=/data/gossip
+# The Bitcoin node chosen in Settings, when it is another one. Everything runs in this one
+# container, so the sidecar reads Allod's own file.
+export ALLOD_GOSSIP_BITCOIND_SOURCE=/data/handoff/chain-source.json
 
 children=()
 helpers=()
@@ -126,41 +129,6 @@ ldk_loop() {
     trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
     wait "$child" || true
     sleep 5
-  done
-}
-
-# The gossip sidecar checks channels against the Bitcoin node Lightning uses: the one chosen
-# in Settings > Bitcoin (chain-source.json, as ldk-entrypoint.sh reads it), else the default
-# above. It cannot ask an Esplora server or a node that takes a token: the default then too.
-# A new choice restarts it. Any other exit ends the package, as for the other core services.
-gossip_loop() {
-  local request=${GOSSIP_CHAIN_REQUEST:-/data/handoff/chain-source.json} sum child
-  while true; do
-    sum=$(cksum 2>/dev/null <"$request" || true)
-    (
-      trap - TERM INT EXIT
-      req() { jq -r --arg k "$1" '.[$k] // empty' "$request" 2>/dev/null || true; }
-      if [ "$(req kind)" = bitcoind ] && [ -n "$(req rpc_address)" ] &&
-        [ -n "$(req rpc_user)" ] && [ -n "$(req rpc_password)" ]; then
-        ALLOD_GOSSIP_BITCOIND_URL="http://$(req rpc_address)"
-        BITCOIND_RPC_USER=$(req rpc_user)
-        BITCOIND_RPC_PASS=$(req rpc_password)
-      fi
-      # The allod-gossip image's malloc settings (images/allod.Dockerfile): this image does
-      # not inherit its ENV, and they would not suit the other services.
-      export MALLOC_ARENA_MAX=1 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072
-      exec "$bin/allod-gossip"
-    ) &
-    child=$!
-    trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
-    while [ "$(cksum 2>/dev/null <"$request" || true)" = "$sum" ]; do
-      kill -0 "$child" 2>/dev/null || { wait "$child" || true; return 1; }
-      sleep "${GOSSIP_WATCH_SECS:-5}" &
-      wait "$!" || true
-    done
-    echo 'gossip: the Bitcoin source changed, restarting' >&2
-    kill -TERM "$child" 2>/dev/null || true
-    wait "$child" || true
   done
 }
 
@@ -215,7 +183,10 @@ bitcoin_loop & children+=("$!")
 tor_loop & children+=("$!")
 caddy_loop & children+=("$!")
 "$bin/archy-allod-tunnel" & children+=("$!")
-gossip_loop & children+=("$!")
+# The allod-gossip image's malloc settings (images/allod.Dockerfile): this image does not
+# inherit its ENV, and they would not suit the other services.
+MALLOC_ARENA_MAX=1 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \
+  "$bin/allod-gossip" & children+=("$!")
 ldk_loop & children+=("$!")
 nginx -c "$root/etc/nginx/nginx.conf" -g 'daemon off;' & children+=("$!")
 check_signer & helpers+=("$!")

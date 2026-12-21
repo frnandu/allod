@@ -29,6 +29,16 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   only does Basic auth, so ldk-server reaches such a node through `allod-chain-proxy`
   (`CHAIN_PROXY_RPC_BEARER=1`, set by `ldk-entrypoint.sh`; refused with `LDK_CHAIN_PROXY=false`);
   Allod's own status queries use `BitcoindRpc::authorize`.
+- **Chain source** (Settings → Bitcoin, `allod-core/src/chain_source.rs`): Allod writes
+  `{handoff}/chain-source.json`, ldk-server's entrypoint applies it. A Bitcoin Core node (RPC
+  user and password, or a token, which needs `allod-chain-proxy`) must answer before it is
+  saved; an unusable one is refused with the reason and the node keeps its source. While the
+  node cannot start with a source, the entrypoint says why in `chain-source.problem.json`
+  (`ldk-chain-problem.sh`) and the page shows it. The gossip sidecar checks channels against
+  the same node: Allod keeps the address and sign-in in `{ALLOD_GOSSIP_DIR}/bitcoind.json`, a
+  volume of its own (the sidecar talks to unknown peers, and the handoff volume has the
+  macaroon), and `allod-gossip` starts itself again when it changes. On Archipelago it reads
+  `chain-source.json` directly: one container.
 - **Wallet**: pays and receives BOLT11 and BOLT12 (offers, `pay` to an offer), hold invoices,
   on-chain sends/receives, and transfers between accounts. Send also resolves Lightning
   addresses, LNURL-pay, and Nostr contacts (BOLT12 offer, NIP-B1/kind 10133/profile payment

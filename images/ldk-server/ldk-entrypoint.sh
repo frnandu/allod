@@ -12,6 +12,8 @@ source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-lsps2.sh
 source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-announce.sh
 # shellcheck source=images/ldk-server/ldk-electrum.sh
 source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-electrum.sh
+# shellcheck source=images/ldk-server/ldk-chain-problem.sh
+source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-chain-problem.sh
 # shellcheck source=images/ldk-server/ldk-payment-retry.sh
 source "${ALLOD_ROOT:-}"/usr/local/lib/allod/ldk-payment-retry.sh
 
@@ -57,6 +59,7 @@ toml_list() { # comma-separated -> TOML array of strings
 # ldk-server started with. A new choice restarts ldk-server (watch_chain_source).
 CHAIN_REQUEST=$HANDOFF/chain-source.json
 CHAIN_ACTIVE=$HANDOFF/chain-source.active.json
+CHAIN_PROBLEM=$HANDOFF/chain-source.problem.json
 chain_request_sum=$(cksum 2>/dev/null <"$CHAIN_REQUEST" || true)
 chain_request_id=""
 if [ -s "$CHAIN_REQUEST" ]; then
@@ -249,6 +252,7 @@ BITCOIND_ADDRESS=${LDK_BITCOIND_RPC_ADDRESS:-}
 # LDK_CHAIN_PROXY=false talks to bitcoind directly.
 if $uses_bitcoind && [ "${CHAIN_PROXY_RPC_BEARER:-}" = 1 ] &&
   { [ "${LDK_CHAIN_PROXY:-true}" != true ] || ! command -v allod-chain-proxy >/dev/null; }; then
+  chain_problem "This installation cannot use a Bitcoin node with an RPC token: allod-chain-proxy is missing or turned off."
   die "a Bitcoin node with an RPC token needs allod-chain-proxy (LDK_CHAIN_PROXY must not be false)"
 fi
 if $uses_bitcoind && [ "${LDK_CHAIN_PROXY:-true}" = true ] && command -v allod-chain-proxy >/dev/null; then
@@ -300,6 +304,10 @@ if [ -n "${CHAIN_PROXY_ADDRESS:-}" ]; then
   n=0
   until curl -fsS --max-time 5 "http://$CHAIN_PROXY_ADDRESS/ready" >/dev/null 2>&1; do
     (( n % 15 == 0 )) && log "waiting for bitcoind at $BITCOIND_ADDRESS to answer its chain tip (slow while it validates the chain in the background or flushes); ldk-server starts when it does"
+    if (( n % 15 == 5 )); then
+      why=$(bitcoind_problem "$BITCOIND_ADDRESS")
+      if [ -n "$why" ]; then log "$why"; chain_problem "$why"; else chain_problem_solved; fi
+    fi
     n=$((n + 1))
     sleep 2
   done
@@ -307,11 +315,17 @@ if [ -n "${CHAIN_PROXY_ADDRESS:-}" ]; then
 elif $uses_bitcoind; then
   for i in $(seq 1 120); do
     if info=$(bitcoind_rpc getblockchaininfo 2>/dev/null) && [ "$info" != null ]; then break; fi
+    if [ $((i % 15)) = 5 ]; then
+      why=$(bitcoind_problem "$BITCOIND_ADDRESS")
+      if [ -n "$why" ]; then log "$why"; chain_problem "$why"; else chain_problem_solved; fi
+    fi
     [ "$i" = 120 ] && die "bitcoind at $LDK_BITCOIND_RPC_ADDRESS not reachable"
     [ $((i % 10)) = 1 ] && log "waiting for bitcoind at $LDK_BITCOIND_RPC_ADDRESS"
     sleep 2
   done
 fi
+
+chain_problem_solved
 
 # ldk-node retries fee estimation against bitcoind without backoff; during initial block
 # download bitcoind cannot estimate fees, and the retries exhaust local ports (os error 99).

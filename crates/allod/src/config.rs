@@ -159,6 +159,10 @@ pub struct ConfigArgs {
     /// (Settings → Lightning → Connectivity); unset: no Tor option.
     #[arg(long, env = "ALLOD_TOR_DIR", global = true)]
     pub tor_dir: Option<PathBuf>,
+    /// The volume shared with the `gossip` service: Allod keeps a copy of the Bitcoin node
+    /// chosen in Settings there, for its channel checks; unset: it uses the default node.
+    #[arg(long, env = "ALLOD_GOSSIP_DIR", global = true)]
+    pub gossip_dir: Option<PathBuf>,
     /// SOCKS5 proxy (`host:port`) the node's onion address is checked through.
     #[arg(long, env = "ALLOD_TOR_PROXY", global = true)]
     pub tor_proxy: Option<String>,
@@ -301,6 +305,7 @@ pub struct Config {
     pub amboss_account_url: Option<String>,
     pub tunnel_dir: Option<PathBuf>,
     pub tor_dir: Option<PathBuf>,
+    pub gossip_dir: Option<PathBuf>,
     pub tor_proxy: Option<String>,
     pub lightning_host_port: Option<u16>,
     pub announce_addresses: Vec<String>,
@@ -424,6 +429,7 @@ impl Config {
             amboss_account_url: args.amboss_account_url.filter(|s| !s.trim().is_empty()),
             tunnel_dir: args.tunnel_dir.filter(|d| !d.as_os_str().is_empty()),
             tor_dir: args.tor_dir.filter(|d| d.is_dir()),
+            gossip_dir: args.gossip_dir.filter(|d| d.is_dir()),
             tor_proxy: args.tor_proxy.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             lightning_host_port: args.lightning_host_port.filter(|p| *p != 0),
             announce_addresses: args

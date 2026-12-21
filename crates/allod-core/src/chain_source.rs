@@ -22,6 +22,11 @@ pub const REQUEST: &str = "chain-source.json";
 /// Written by ldk-server's entrypoint: the source the node started with (no secrets).
 pub const ACTIVE: &str = "chain-source.active.json";
 
+/// Written by ldk-server's entrypoint while the node cannot start with a source: why.
+pub const PROBLEM: &str = "chain-source.problem.json";
+/// Written by Allod for the gossip sidecar, in a directory of its own (`gossip_copy`).
+pub const GOSSIP_COPY: &str = "bitcoind.json";
+
 /// What the node reads the chain from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -111,6 +116,13 @@ pub struct ActiveSource {
     /// Id of the request it applied; empty when it ran on the `.env` settings alone.
     #[serde(default, skip_serializing)]
     pub request_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Problem {
+    #[serde(default)]
+    request_id: String,
+    message: String,
 }
 
 /// A public server offered in Settings.
@@ -256,6 +268,13 @@ impl ChainSourceStore {
         }
     }
 
+    /// Why the node cannot start with the owner's choice, as its entrypoint reported it.
+    pub fn problem(&self) -> Option<String> {
+        let problem: Problem = self.read(PROBLEM)?;
+        let current = self.requested().map(|r| r.id).unwrap_or_default();
+        (problem.request_id == current).then_some(problem.message)
+    }
+
     /// Whether the node reads the chain from the stack's default bitcoind, the one
     /// Allod watches for sync progress and fee estimates. Unknown counts as yes.
     pub fn uses_default_bitcoind(&self) -> bool {
@@ -298,6 +317,52 @@ impl ChainSourceStore {
         Ok(source)
     }
 
+    /// What the gossip sidecar may know of the owner's choice: a bitcoind and its sign-in,
+    /// else only that the default applies. It talks to unknown peers, so it gets this copy
+    /// and not the handoff directory, which has the node's macaroon.
+    fn gossip_copy(&self) -> String {
+        let copy = match self.requested() {
+            Some(r) if r.kind == SourceKind::Bitcoind => serde_json::json!({
+                "kind": "bitcoind",
+                "rpc_address": r.rpc_address,
+                "rpc_user": r.rpc_user,
+                "rpc_password": r.rpc_password,
+                "rpc_token": r.rpc_token,
+            }),
+            _ => serde_json::json!({ "kind": "default" }),
+        };
+        copy.to_string()
+    }
+
+    /// Brings the gossip sidecar's copy in `dir` up to date. Returns whether it changed.
+    pub fn sync_gossip_copy(&self, dir: &std::path::Path) -> std::io::Result<bool> {
+        let file = dir.join(GOSSIP_COPY);
+        let copy = self.gossip_copy();
+        if std::fs::read_to_string(&file).is_ok_and(|have| have.trim_end() == copy) {
+            return Ok(false);
+        }
+        allod_keys::write_file_with_mode(&file, &copy, 0o600)?;
+        Ok(true)
+    }
+
+    /// Keeps that copy current, whoever writes the choice (Settings, setup, the standby
+    /// bitcoind).
+    pub async fn keep_gossip_copy(&self, dir: &std::path::Path) {
+        let mut failing = false;
+        loop {
+            match self.sync_gossip_copy(dir) {
+                Ok(_) => failing = false,
+                Err(e) if !failing => {
+                    failing = true;
+                    tracing::warn!(dir = %dir.display(), error = %e,
+                        "cannot tell the gossip sidecar which Bitcoin node to use");
+                }
+                Err(_) => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    }
+
     fn write(&self, source: &ChainSource) -> Result<(), ChainSourceError> {
         std::fs::create_dir_all(&self.dir)?;
         let text = serde_json::to_string(source).expect("serializable");
@@ -308,6 +373,28 @@ impl ChainSourceStore {
     /// Checks and saves the owner's choice. ldk-server's entrypoint notices it and
     /// restarts the node with the new source.
     pub fn request(&self, req: SourceRequest) -> Result<ChainSource, ChainSourceError> {
+        let source = self.prepare(req)?;
+        self.write(&source)?;
+        Ok(source)
+    }
+
+    /// Like [`Self::request`], but a Bitcoin node has to answer first: a node that cannot
+    /// be used is refused with the reason, and the Lightning node keeps its source.
+    pub async fn request_tested(
+        &self,
+        req: SourceRequest,
+        network: Network,
+    ) -> Result<ChainSource, ChainSourceError> {
+        let source = self.prepare(req)?;
+        if source.kind == SourceKind::Bitcoind {
+            test_bitcoind(&source, network).await.map_err(ChainSourceError::BadRequest)?;
+        }
+        self.write(&source)?;
+        Ok(source)
+    }
+
+    /// Checks the owner's choice and fills in the stored secret.
+    fn prepare(&self, req: SourceRequest) -> Result<ChainSource, ChainSourceError> {
         let Some(kind) = req.kind else { return bad("choose a chain source") };
         let mut source = ChainSource {
             kind,
@@ -362,7 +449,6 @@ impl ChainSourceStore {
                     }
                     source.rpc_address = Some(address.to_string());
                     source.rpc_token = Some(token);
-                    self.write(&source)?;
                     return Ok(source);
                 }
                 let user = req.rpc_user.as_deref().unwrap_or("").trim();
@@ -390,8 +476,72 @@ impl ChainSourceStore {
                 source.rpc_password = Some(password);
             }
         }
-        self.write(&source)?;
         Ok(source)
+    }
+}
+
+/// Asks a Bitcoin node for its chain. Fails with what the owner should know: not reachable,
+/// sign-in refused, not a Bitcoin node, another network. One that takes the connection but
+/// answers slowly passes: a busy node can take minutes.
+async fn test_bitcoind(source: &ChainSource, network: Network) -> Result<(), String> {
+    use std::time::Duration;
+    let address = source.rpc_address.as_deref().unwrap_or_default();
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let request = http.post(format!("http://{address}/")).json(&serde_json::json!({
+        "jsonrpc": "1.0", "id": "allod", "method": "getblockchaininfo", "params": [],
+    }));
+    let (request, sign_in) = match &source.rpc_token {
+        Some(token) => (request.bearer_auth(token), "token"),
+        None => (
+            request.basic_auth(
+                source.rpc_user.as_deref().unwrap_or_default(),
+                source.rpc_password.as_deref(),
+            ),
+            "user and password",
+        ),
+    };
+    let not_a_node = || format!("{address} does not answer like a Bitcoin node");
+    let response = match request.send().await {
+        Ok(r) => r,
+        Err(e) if e.is_connect() => {
+            return Err(format!(
+                "cannot connect to a Bitcoin node at {address}: check the address, and that the node accepts RPC connections from this machine"
+            ));
+        }
+        Err(e) if e.is_timeout() => return Ok(()),
+        Err(_) => return Err(not_a_node()),
+    };
+    match response.status().as_u16() {
+        401 | 403 => {
+            return Err(format!("the Bitcoin node at {address} refused the RPC {sign_in}"))
+        }
+        // Bitcoin Core answers RPC errors with 500 (still starting, for one).
+        200 | 500 | 503 => {}
+        status => return Err(format!("{} (HTTP {status})", not_a_node())),
+    }
+    let body = match allod_lnurl::bounded_response_bytes(response, 1024 * 1024).await {
+        Ok(b) => b,
+        Err(_) => return Ok(()),
+    };
+    let reply: serde_json::Value = serde_json::from_slice(&body).map_err(|_| not_a_node())?;
+    let expected = match network {
+        Network::Bitcoin => "main",
+        Network::Testnet => "test",
+        Network::Testnet4 => "testnet4",
+        Network::Signet => "signet",
+        Network::Regtest => "regtest",
+    };
+    match reply["result"]["chain"].as_str() {
+        Some(chain) if chain != expected => Err(format!(
+            "the Bitcoin node at {address} is on another network ({chain}, this wallet needs {expected})"
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -429,6 +579,47 @@ mod tests {
         assert!(validate_url(Esplora, "https://").is_err());
         assert!(validate_url(Esplora, "https://a\"b").is_err());
         assert!(validate_url(Esplora, "").is_err());
+    }
+
+    #[test]
+    fn the_gossip_copy_follows_the_choice_and_holds_nothing_else() {
+        let (handoff, gossip) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let store = ChainSourceStore::new(handoff.path());
+        let copy = || -> serde_json::Value {
+            let text = std::fs::read_to_string(gossip.path().join(GOSSIP_COPY)).unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        assert!(store.sync_gossip_copy(gossip.path()).unwrap());
+        assert_eq!(copy(), serde_json::json!({ "kind": "default" }));
+
+        let node = SourceRequest {
+            rpc_address: Some("10.0.0.2:8332".into()),
+            rpc_user: Some("u".into()),
+            rpc_password: Some("p".into()),
+            ..req(SourceKind::Bitcoind)
+        };
+        store.request(node.clone()).unwrap();
+        assert!(store.sync_gossip_copy(gossip.path()).unwrap());
+        assert_eq!(copy()["rpc_address"], "10.0.0.2:8332");
+        assert_eq!(copy()["rpc_password"], "p");
+        // The same node saved again (a new id) is no change for the sidecar.
+        store.request(node).unwrap();
+        assert!(!store.sync_gossip_copy(gossip.path()).unwrap());
+
+        store
+            .request(SourceRequest {
+                url: Some("https://mempool.space/api".into()),
+                ..req(SourceKind::Esplora)
+            })
+            .unwrap();
+        assert!(store.sync_gossip_copy(gossip.path()).unwrap());
+        assert_eq!(copy(), serde_json::json!({ "kind": "default" }));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = std::fs::metadata(gossip.path().join(GOSSIP_COPY)).unwrap();
+            assert_eq!(file.permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]

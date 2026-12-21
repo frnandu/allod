@@ -30,7 +30,7 @@ RUN apt-get update \
  && ln -s /data/handoff /handoff \
  && ln -s /data/control /control
 COPY --from=allod /usr/local/bin/allod /usr/local/bin/allod
-COPY --from=ldk /usr/local/bin/ldk-server /usr/local/bin/ldk-server-cli /usr/local/bin/
+COPY --from=ldk /usr/local/bin/ldk-server /usr/local/bin/ldk-server-cli /usr/local/bin/allod-chain-proxy /usr/local/bin/
 COPY --from=ldk /usr/local/bin/ldk-entrypoint.sh /usr/local/bin/ldk-healthcheck.sh /usr/local/bin/ldk-restore-fence.sh /usr/local/bin/
 COPY --from=ldk /usr/local/lib/allod/ /usr/local/lib/allod/
 COPY --from=ldk /usr/local/share/allod/ldk-versions.json /usr/local/share/allod/ldk-versions.json

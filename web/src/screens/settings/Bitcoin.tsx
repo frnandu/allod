@@ -68,9 +68,10 @@ export function BitcoinSettings() {
 }
 
 function ChainSourceCard() {
-  // Poll while the Lightning node restarts with a new source.
+  // Poll while the Lightning node restarts with a new source, or cannot start with it. A
+  // source that stops working later shows too, a little slower.
   const { data, error, mutate } = useSWR<ChainSourceSettings>(KEY, fetcher, {
-    refreshInterval: (d) => (d?.restart_pending ? 3000 : 0),
+    refreshInterval: (d) => (d?.restart_pending || d?.problem ? 3000 : 15_000),
   });
 
   return (
@@ -418,6 +419,14 @@ function describe(a: ActiveChainSource, requested: ChainSourceView | null): stri
 
 /** The source the node runs with now: a hero card, or the restart in progress. */
 function CurrentSource({ data }: { data: ChainSourceSettings }) {
+  if (data.problem) {
+    return (
+      <Alert tone="danger" title="The Lightning node cannot start with this chain source">
+        <p>{data.problem}</p>
+        <p>It keeps trying. Fix the node, or choose another source below.</p>
+      </Alert>
+    );
+  }
   if (data.restart_pending) {
     return (
       <div className="card-wash-bitcoin flex items-center gap-4 rounded-2xl border border-line p-4">

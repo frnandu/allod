@@ -443,6 +443,9 @@ async fn serve(config: Config) -> Result<()> {
             config.gossip_sidecar_url.clone(),
         )),
     };
+    if let (Some(store), Some(dir)) = (state.chain_source.clone(), config.gossip_dir.clone()) {
+        tokio::spawn(async move { store.keep_gossip_copy(&dir).await });
+    }
     // Domains first: they take over an older single public name before the public
     // name service rewrites its settings.
     state.domains = Some(domain_service(&config, &state).await?);

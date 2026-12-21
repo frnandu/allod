@@ -62,10 +62,87 @@ async fn switches_from_bundled_to_esplora_and_back() {
     assert_eq!(v["restart_pending"], true);
 }
 
+/// A Bitcoin node on `chain` that takes user `ldk` with `s3cret`, or the token `ab01`.
+async fn bitcoin_node(chain: &'static str) -> String {
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::post(move |headers: axum::http::HeaderMap| async move {
+            let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+            if !["Basic bGRrOnMzY3JldA==", "Bearer ab01"].contains(&auth) {
+                return (StatusCode::UNAUTHORIZED, axum::Json(Value::Null));
+            }
+            (StatusCode::OK, axum::Json(json!({"result": {"chain": chain}, "error": null})))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+/// The chain `getblockchaininfo` names on the harness's network.
+async fn chain_name(h: &H) -> &'static str {
+    let (_, v) = h.req("GET", PATH, None).await;
+    match v["network"].as_str().unwrap() {
+        "bitcoin" => "main",
+        "testnet" => "test",
+        "testnet4" => "testnet4",
+        "signet" => "signet",
+        _ => "regtest",
+    }
+}
+
+#[tokio::test]
+async fn a_bitcoin_node_that_does_not_work_is_refused_with_the_reason() {
+    let h = harness_chain(ChainMode::Bundled).await;
+    let node = bitcoin_node(chain_name(&h).await).await;
+    let other_network = bitcoin_node("another").await;
+    let gone = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().to_string()
+    };
+    let token = |address: &str, token: &str| json!({"kind": "bitcoind", "rpc_address": address, "rpc_auth": "token", "rpc_token": token});
+    let password =
+        json!({"kind": "bitcoind", "rpc_address": node, "rpc_user": "ldk", "rpc_password": "no"});
+    for (body, reason) in [
+        (token(&gone, "ab01"), "cannot connect"),
+        (token(&node, "ff"), "refused the RPC token"),
+        (password, "refused the RPC user and password"),
+        (token(&other_network, "ab01"), "another network"),
+    ] {
+        let (st, v) = h.req("PUT", PATH, Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains(reason), "{reason}: {v}");
+    }
+    // Nothing was saved: the Lightning node keeps running with its source.
+    let (_, v) = h.req("GET", PATH, None).await;
+    assert_eq!((&v["requested"], &v["restart_pending"]), (&Value::Null, &json!(false)));
+
+    let (st, v) = h.req("PUT", PATH, Some(token(&node, "ab01"))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["problem"], Value::Null);
+
+    // The entrypoint says why the node does not start; an older request's reason is not shown.
+    let handoff = h.dir.path().join("handoff");
+    let request = std::fs::read_to_string(handoff.join("chain-source.json")).unwrap();
+    let id = serde_json::from_str::<Value>(&request).unwrap()["id"].clone();
+    let report = |id: Value| {
+        let problem = json!({"request_id": id, "message": "it is gone"}).to_string();
+        std::fs::write(handoff.join("chain-source.problem.json"), problem).unwrap();
+    };
+    report(id);
+    let (_, v) = h.req("GET", PATH, None).await;
+    assert_eq!(v["problem"], "it is gone");
+    report(json!("older"));
+    let (_, v) = h.req("GET", PATH, None).await;
+    assert_eq!(v["problem"], Value::Null);
+}
+
 #[tokio::test]
 async fn external_bitcoind_hides_the_password() {
     let h = harness_chain(ChainMode::Electrum).await;
-    let body = json!({"kind": "bitcoind", "rpc_address": "10.0.0.5:8332", "rpc_user": "ldk"});
+    let node = bitcoin_node(chain_name(&h).await).await;
+    let body = json!({"kind": "bitcoind", "rpc_address": node, "rpc_user": "ldk"});
     let (st, _) = h.req("PUT", PATH, Some(body.clone())).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "password required");
     let mut with_pass = body.clone();
@@ -74,7 +151,7 @@ async fn external_bitcoind_hides_the_password() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(
         v["requested"],
-        json!({"kind": "bitcoind", "rpc_address": "10.0.0.5:8332", "rpc_user": "ldk", "rpc_auth": "password"})
+        json!({"kind": "bitcoind", "rpc_address": node, "rpc_user": "ldk", "rpc_auth": "password"})
     );
     assert!(!v.to_string().contains("s3cret"));
     // Re-saving the same node keeps the stored password.

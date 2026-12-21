@@ -85,10 +85,13 @@ services:
       ALLOD_GOSSIP_BITCOIND_URL: http://${APP_ALLOD_BITCOIND_RPC_ADDRESS}
       BITCOIND_RPC_USER: ${APP_ALLOD_BITCOIND_RPC_USER}
       BITCOIND_RPC_PASS: ${APP_ALLOD_BITCOIND_RPC_PASS}
+      # The Bitcoin node chosen in Settings, when it is another one: Allod keeps it there.
+      ALLOD_GOSSIP_BITCOIND_SOURCE: /source/bitcoind.json
       ALLOD_GOSSIP_SCAN_INTERVAL_SECS: 86400
       RUST_LOG: info
     volumes:
       - ${APP_DATA_DIR}/data/gossip:/data
+      - ${APP_DATA_DIR}/data/gossip-source:/source:ro
 
   ldk-server:
     image: docker.io/allodme/allod-ldk-server:0.8.4@sha256:31cf437f25238eef46443b1786db04952491d324ca0819b8474ed23eb689816b
@@ -170,6 +173,8 @@ services:
       ALLOD_TOR_DIR: /tor
       ALLOD_TOR_PROXY: ${TOR_PROXY_IP}:${TOR_PROXY_PORT}
       ALLOD_TUNNEL_DIR: /tunnel
+      # The Bitcoin node chosen in Settings, for the gossip service.
+      ALLOD_GOSSIP_DIR: /gossip
       # Public name check (SPEC §12.1): test a domain's HTTPS at Caddy inside the app.
       ALLOD_TLS_CHECK_ADDR: allod_caddy_1:443
       ALLOD_LOG: info
@@ -179,6 +184,7 @@ services:
       - ${APP_DATA_DIR}/data/bitcoind-control:/control
       - ${APP_DATA_DIR}/data/tor-control:/tor
       - ${APP_DATA_DIR}/data/tunnel:/tunnel
+      - ${APP_DATA_DIR}/data/gossip-source:/gossip
 
   # The node's onion service (Settings > Lightning > Connectivity > Over Tor): on while
   # Allod keeps data/tor-control/lightning; the onion's host name comes back in

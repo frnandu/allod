@@ -342,12 +342,29 @@ fn parse_reply<T: DeserializeOwned>(
 /// minutes while it validates history after a fast sync.
 const BLOCK_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How to sign in to bitcoind.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Auth {
+    Basic(String, String),
+    /// `Authorization: Bearer`, for nodes that take a token (rbitcoin).
+    Token(String),
+}
+
+/// Never shows the secret.
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Auth::Basic(..) => "Basic",
+            Auth::Token(_) => "Token",
+        })
+    }
+}
+
 /// Minimal bitcoind JSON-RPC client for the funding checks.
 #[derive(Clone)]
 pub struct Bitcoind {
     url: String,
-    user: String,
-    pass: String,
+    auth: Auth,
     http: reqwest::Client,
 }
 
@@ -356,8 +373,8 @@ fn parse_hash(hash: &str) -> Result<BlockHash, String> {
 }
 
 impl Bitcoind {
-    pub fn new(url: String, user: String, pass: String) -> Self {
-        Self { url, user, pass, http: reqwest::Client::new() }
+    pub fn new(url: String, auth: Auth) -> Self {
+        Self { url, auth, http: reqwest::Client::new() }
     }
 
     /// Calls one RPC method and decodes its `result` straight into `T`; `None` when
@@ -370,15 +387,13 @@ impl Bitcoind {
     ) -> Result<Option<T>, CallError> {
         let failed = |e: String| CallError { code: None, text: format!("bitcoind {method}: {e}") };
         let body = RpcRequest { jsonrpc: "1.0", id: "allod-gossip", method, params };
-        let response = self
-            .http
-            .post(&self.url)
-            .basic_auth(&self.user, Some(&self.pass))
-            .timeout(timeout)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| failed(e.to_string()))?;
+        let request = self.http.post(&self.url);
+        let request = match &self.auth {
+            Auth::Basic(user, pass) => request.basic_auth(user, Some(pass)),
+            Auth::Token(token) => request.bearer_auth(token),
+        };
+        let response =
+            request.timeout(timeout).json(&body).send().await.map_err(|e| failed(e.to_string()))?;
         let status = response.status();
         let bytes = allod_lnurl::bounded_response_bytes(response, BITCOIND_RESPONSE_LIMIT)
             .await

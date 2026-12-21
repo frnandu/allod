@@ -174,7 +174,7 @@ async fn serve(chain: Chain) -> (Shared, Bitcoind) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (chain, Bitcoind::new(url, "u".into(), "p".into()))
+    (chain, Bitcoind::new(url, crate::verify::Auth::Basic("u".into(), "p".into())))
 }
 
 fn scanned(at: BlockRef, verdicts: &[(u64, Verdict)]) -> RwLock<FundingChecks> {

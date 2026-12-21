@@ -95,10 +95,13 @@ services:
       ALLOD_GOSSIP_BITCOIND_URL: http://${BITCOIND_RPC_ADDRESS:-bitcoind:8332}
       BITCOIND_RPC_USER: ${BITCOIND_RPC_USER:-ldk}
       BITCOIND_RPC_PASS: ${BITCOIND_RPC_PASS:-}
+      # The Bitcoin node chosen in Settings, when it is another one: Allod keeps it there.
+      ALLOD_GOSSIP_BITCOIND_SOURCE: /source/bitcoind.json
       ALLOD_GOSSIP_SCAN_INTERVAL_SECS: ${ALLOD_GOSSIP_SCAN_INTERVAL_SECS:-86400}
       RUST_LOG: ${ALLOD_GOSSIP_LOG:-info}
     volumes:
       - gossip-data:/data
+      - gossip-source:/source:ro
 
   ldk-server:
     image: ${ALLOD_REGISTRY:-docker.io/allodme}/allod-ldk-server:${ALLOD_VERSION:-dev}
@@ -213,6 +216,9 @@ services:
       ALLOD_TLS_CHECK_ADDR: ${ALLOD_TLS_CHECK_ADDR-caddy:443}
       # Gateways (SPEC §12.7): Allod writes the tunnel's WireGuard configuration here.
       ALLOD_TUNNEL_DIR: /tunnel
+      # Allod tells the gossip sidecar here which Bitcoin node was chosen in Settings. Not
+      # through /handoff: the sidecar talks to unknown peers, and the node's macaroon is there.
+      ALLOD_GOSSIP_DIR: /gossip
       # Updates from the web UI (updates profile): the version asked for, and how far it is.
       ALLOD_UPDATER_DIR: /updater
       # Lightning connectivity: the node's onion service (shared with tor-proxy), the proxy
@@ -238,6 +244,7 @@ services:
       - bitcoind-control:/control
       - tunnel:/tunnel
       - tor-control:/tor
+      - gossip-source:/gossip
       - update-request:/updater/request
       - update-status:/updater/status:ro
 
@@ -385,6 +392,7 @@ volumes:
   tor-control:
   postgres-data:
   gossip-data:
+  gossip-source:
   tunnel:
   update-request:
   update-status:

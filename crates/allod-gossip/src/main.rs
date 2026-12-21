@@ -5,6 +5,7 @@
 mod follow;
 mod peers;
 mod rgs;
+mod source;
 mod verify;
 
 use std::collections::HashMap;
@@ -43,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use crate::follow::{BlockRef, Closure, Followed, FundingChecks};
 use crate::peers::{Candidate, Source};
 use crate::rgs::{Inclusion, SnapshotStats};
-use crate::verify::{Bitcoind, ChainSync, Check, Verdict};
+use crate::verify::{Auth, Bitcoind, ChainSync, Check, Verdict};
 
 const GRAPH_FILE: &str = "network_graph.bin";
 const VERDICTS_FILE: &str = "verdicts.json";
@@ -114,6 +115,10 @@ struct Args {
     bitcoind_user: String,
     #[arg(long, env = "BITCOIND_RPC_PASS", default_value = "", hide_env_values = true)]
     bitcoind_pass: String,
+    /// File with the Bitcoin node chosen in Allod's Settings, used instead of the default
+    /// above (`source.rs`). The sidecar starts again when it names another node.
+    #[arg(long, env = "ALLOD_GOSSIP_BITCOIND_SOURCE")]
+    bitcoind_source: Option<PathBuf>,
     /// Seconds between full UTXO scans. Each one reads the whole UTXO set (minutes). New
     /// blocks and new channels are checked as they come; a scan catches what that cannot,
     /// such as a channel whose funding block is pruned.
@@ -1306,20 +1311,26 @@ async fn main() {
 
     let args = Args::parse();
     let network = parse_network(&args.network).unwrap_or_else(|e| panic!("{e}"));
+    let source_file = args.bitcoind_source.clone().filter(|p| !p.as_os_str().is_empty());
+    let chosen = source_file.as_deref().and_then(source::chosen);
+    let source = chosen.clone().or_else(|| {
+        let url = args.bitcoind_url.clone().filter(|u| !u.is_empty())?;
+        let auth = Auth::Basic(args.bitcoind_user.clone(), args.bitcoind_pass.clone());
+        Some(source::Source { url, auth })
+    });
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         network = %args.network,
         data_dir = %args.data_dir.display(),
         verify = %args.verify,
-        bitcoind = args.bitcoind_url.as_deref().unwrap_or("none"),
+        bitcoind = source.as_ref().map_or("none", |s| s.url.as_str()),
+        chosen_in_settings = chosen.is_some(),
         scan_interval_secs = args.scan_interval_secs,
         settle_secs = args.settle_secs,
         "allod-gossip starting"
     );
     std::fs::create_dir_all(&args.data_dir).expect("create data dir");
-    let url = args.bitcoind_url.clone().filter(|u| !u.is_empty());
-    let client =
-        url.map(|u| Bitcoind::new(u, args.bitcoind_user.clone(), args.bitcoind_pass.clone()));
+    let client = source.as_ref().map(source::Source::client);
     let (bitcoind, verify) = match (args.verify.as_str(), client) {
         ("false" | "off" | "0", _) => (None, VERIFY_OFF),
         ("true" | "on" | "1", Some(client)) => (Some(client), VERIFY_ON),
@@ -1415,6 +1426,15 @@ async fn main() {
 
     let listener = tokio::net::TcpListener::bind(args.listen).await.expect("bind");
     let shutdown_app = Arc::clone(&app);
+    let restart = Arc::new(AtomicBool::new(false));
+    let restart_wanted = Arc::clone(&restart);
+    // Never ends without a file to watch.
+    let source_changed = async move {
+        match source_file {
+            Some(file) => source::changed(file, chosen).await,
+            None => std::future::pending().await,
+        }
+    };
     axum::serve(listener, router(app))
         .with_graceful_shutdown(async move {
             let mut term =
@@ -1423,12 +1443,28 @@ async fn main() {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
                 _ = term.recv() => {}
+                () = source_changed => {
+                    tracing::info!("another Bitcoin node was chosen in Settings, starting again");
+                    restart_wanted.store(true, Ordering::Relaxed);
+                }
             }
             tracing::info!("shutting down, saving graph");
             let _ = tokio::task::spawn_blocking(move || shutdown_app.persist()).await;
         })
         .await
         .expect("serve");
+    if restart.load(Ordering::Relaxed) {
+        restart_self();
+    }
+}
+
+/// Replaces this process with a new one (same PID and settings), so that no platform has to
+/// restart the service.
+fn restart_self() -> ! {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().expect("own path");
+    let error = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
+    panic!("cannot start again: {error}");
 }
 
 #[cfg(test)]

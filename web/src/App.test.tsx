@@ -1841,6 +1841,28 @@ describe("setup wizard", () => {
     expect(bodies[2]).toEqual({ kind: "bitcoind", rpc_address: "10.0.0.5:8332", rpc_auth: "token", rpc_token: "ab01cd" });
   });
 
+  it("shows why the Lightning node cannot start with the chain source", async () => {
+    setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
+    const requested = { kind: "bitcoind", rpc_address: "10.0.0.5:8332", rpc_auth: "token" };
+    mockApi({
+      "/api/info": () => info(true),
+      "/api/health": () => ({ status: "ok", db: { ok: true }, ldk_server: { ok: false } }),
+      "/api/settings/chain-source": () => ({
+        default_mode: "bundled",
+        network: "bitcoin",
+        editable: true,
+        presets: [],
+        active: { mode: "bundled", kind: "bitcoind" },
+        requested,
+        restart_pending: true,
+        problem: "The Bitcoin node at 10.0.0.5:8332 refused the RPC token.",
+      }),
+    });
+    renderAt("/settings/bitcoin");
+    expect(await screen.findByText("The Bitcoin node at 10.0.0.5:8332 refused the RPC token.")).toBeTruthy();
+    expect(screen.queryByText("Restarting the Lightning node")).toBeNull();
+  });
+
   it("says an Electrum stack moved to Esplora, and offers only Esplora servers of one's own", async () => {
     setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
     const bodies: unknown[] = [];
