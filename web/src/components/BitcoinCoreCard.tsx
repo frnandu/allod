@@ -302,9 +302,11 @@ export function BitcoinCoreCard() {
   const noPeers = reachable && !regtest && peers?.total === 0;
   const networkOff = reachable && peers?.network_active === false;
   const major = s?.version ? Math.floor(s.version / 10000) : null;
-  const outdated = major != null && major < MIN_MAINTAINED_MAJOR;
   const software = nodeSoftware(s?.version, s?.subversion);
   const sw = software.name;
+  // Only Core and Knots follow Core's release numbers; others (rbitcoin) have their own.
+  const coreReleases = sw === "Bitcoin Core" || sw === "Bitcoin Knots";
+  const outdated = coreReleases && major != null && major < MIN_MAINTAINED_MAJOR;
 
   const badge: { tone: "ok" | "warn" | "danger" | "accent"; label: string } = !reachable
     ? { tone: "danger", label: s?.source ? "Unreachable" : "Unknown" }
