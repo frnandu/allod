@@ -175,6 +175,9 @@ pub struct SidecarVerify {
     pub last_scan_secs: Option<u64>,
     pub last_scan_height: Option<u32>,
     pub last_scan_txouts: Option<u64>,
+    /// When the checks were last brought up to bitcoind's tip, and that block's height.
+    pub checked_at: Option<u64>,
+    pub checked_height: Option<u32>,
     pub unspent_channels: usize,
     pub missing_channels: usize,
     pub pending_channels: usize,
