@@ -168,7 +168,7 @@ would_restart() {
 
 job() { # version, and "keep" when ldk-server may not restart
   switched=
-  [ -f compose.yaml ] && [ -f .env ] || die "no Allod stack in $PWD"
+  { [ -f compose.yaml ] && [ -f .env ]; } || die "no Allod stack in $PWD"
   installed=$(sed -n 's/^ALLOD_VERSION=//p' .env | tail -n 1)
   # Equal: install.sh ran by hand, but its last steps (pull, up) did not.
   [ "$1" = "$installed" ] || newer "$1" "$installed" || die "$1 is not newer than the installed version ($installed)."
