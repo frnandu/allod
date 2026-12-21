@@ -1308,6 +1308,57 @@ impl SetupService {
         let rpc = &self.node_bitcoind_rpc()?;
         Some(fee_estimates_json(&self.http, rpc).await)
     }
+
+    /// Esplora's fee estimates for the active chain source. Fetch server-side so
+    /// private Esplora servers do not need browser CORS headers.
+    pub async fn esplora_fee_estimates(&self) -> Option<serde_json::Value> {
+        let active = crate::chain_source::ChainSourceStore::new(&self.cfg.handoff_dir).active()?;
+        if active.kind != "esplora" {
+            return None;
+        }
+        let url = format!("{}/fee-estimates", active.url?.trim_end_matches('/'));
+        let result = async {
+            let response = self
+                .http
+                .get(&url)
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await
+                .map_err(|_| "Esplora server did not answer".to_string())?;
+            if !response.status().is_success() {
+                return Err(format!("Esplora server answered HTTP {}", response.status()));
+            }
+            let estimates: serde_json::Value =
+                allod_lnurl::bounded_response_json(response, allod_lnurl::JSON_RESPONSE_LIMIT)
+                    .await
+                    .map_err(|_| "Invalid Esplora fee response".to_string())?;
+            esplora_fees_value(&estimates)
+        }
+        .await;
+        Some(result.unwrap_or_else(
+            |error| json!({"available": false, "targets": [], "missing": [], "error": error}),
+        ))
+    }
+}
+
+/// Standard Esplora `/fee-estimates`: block target -> sat/vB. One block is an
+/// optional high-priority estimate; the other targets match Allod's fee tiles.
+fn esplora_fees_value(estimates: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let map = estimates.as_object().ok_or("Invalid Esplora fee response")?;
+    let rate = |blocks: u16| {
+        map.get(&blocks.to_string())
+            .and_then(serde_json::Value::as_f64)
+            .filter(|rate| rate.is_finite() && *rate > 0.0 && *rate <= 1_000_000.0)
+    };
+    let targets: Vec<_> = [1, 2, 6, 12, 144, 1008]
+        .into_iter()
+        .map(|blocks| json!({"blocks": blocks, "sat_per_vb": rate(blocks)}))
+        .collect();
+    let missing: Vec<_> =
+        [2, 6, 12, 144, 1008].into_iter().filter(|b| rate(*b).is_none()).collect();
+    Ok(
+        json!({"available": missing.is_empty(), "targets": targets, "missing": missing, "error": null}),
+    )
 }
 
 /// One `getblockchaininfo` (plus fee estimates once synced), shaped for the progress API.
@@ -1544,6 +1595,41 @@ mod tests {
             })
             .unwrap();
         assert!(t.svc.node_bitcoind_rpc().is_none(), "old credentials no longer available");
+    }
+
+    #[tokio::test]
+    async fn fee_estimates_follow_active_esplora() {
+        let app = axum::Router::new().route(
+            "/fee-estimates",
+            axum::routing::get(|| async {
+                axum::Json(json!({"1": 8.5, "2": 7.0, "6": 4.0, "12": 2.5,
+                                   "144": 1.2, "1008": 0.9}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let t = managed().await;
+        assert!(t.svc.esplora_fee_estimates().await.is_none());
+        std::fs::write(
+            t.handoff.join("chain-source.active.json"),
+            json!({"mode": "esplora", "kind": "esplora", "url": url}).to_string(),
+        )
+        .unwrap();
+        let fees = t.svc.esplora_fee_estimates().await.unwrap();
+        assert_eq!(fees["available"], true);
+        assert_eq!(fees["targets"][0], json!({"blocks": 1, "sat_per_vb": 8.5}));
+        assert_eq!(fees["targets"][3], json!({"blocks": 12, "sat_per_vb": 2.5}));
+        assert_eq!(fees["missing"], json!([]));
+    }
+
+    #[test]
+    fn invalid_esplora_estimates_are_missing() {
+        let fees = esplora_fees_value(&json!({"1": -2, "2": "bad", "6": 4.0})).unwrap();
+        assert_eq!(fees["available"], false);
+        assert_eq!(fees["targets"][0]["sat_per_vb"], serde_json::Value::Null);
+        assert_eq!(fees["missing"], json!([2, 12, 144, 1008]));
     }
 
     #[tokio::test]

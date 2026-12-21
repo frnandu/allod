@@ -184,15 +184,14 @@ export interface ProjectedBlock {
   count: number;
 }
 
-/** bitcoind's fee estimates for the block targets ldk-node asks for. */
+/** Fee estimates from the active Bitcoin Core or Esplora chain source. */
 export interface FeeEstimates {
-  /** null in light modes: no bitcoind of Allod's own, so nothing to show. */
-  source: "bitcoind" | null;
+  source: "bitcoind" | "esplora" | null;
   available: boolean;
   targets: { blocks: number; sat_per_vb: number | null }[];
-  /** Block targets bitcoind cannot answer yet. */
+  /** Block targets the source cannot answer yet. */
   missing: number[];
-  /** Why bitcoind could not be asked at all. */
+  /** Why the source could not be asked at all. */
   error?: string | null;
 }
 
