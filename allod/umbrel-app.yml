@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: bitcoin
 name: Allod
-version: "0.8.1"
+version: "0.8.2"
 tagline: Lightning wallet service with Nostr Wallet Connect and sub-wallets
 icon: https://raw.githubusercontent.com/frnandu/allod/master/web/public/favicon.svg
 description: >-
@@ -24,22 +24,9 @@ description: >-
   creates your node and its 12-word recovery phrase. Write the phrase down: it restores
   on-chain funds only. Lightning channel state is not in the phrase.
 releaseNotes: >-
-  - Network map checks channels block by block instead of scanning bitcoind's UTXO set every
-    30 minutes: far less CPU. A full scan now runs once a day
-  - Security: a connection can only create connections with permissions it holds itself
-    (`RESTRICTED` otherwise)
-  - Security: bundled bitcoind on mainnet refuses the placeholder RPC passwords of
-    `.env.example`; replace `change-me` in `.env` before updating
-  - Prisms pay splits in whole sats, tell recipients where the split came from, and settle
-    splits to your own addresses inside the node
-  - Fiat amounts use each currency's own symbol and side, or its code (Settings → Display)
-  - Send shows the most a balance can send and accepts 0 as the fee limit
-  - Hold invoices last 144 blocks, long enough to hold a payment
-  - Accounts show a settled payment as one statement line
-  - Sign-in remembers a paired remote signer after signing out
-  - Rented gateways wait for a public IPv4 before setup
-  - Zaps naming the recipient's key work again
-  - High priority on-chain fee stays above the slower estimates
+  - Archipelago: setup uses the 24-word phrase Archipelago derives from its own recovery
+    phrase (Archipelago 2.1.33 and later), and Backup says whether those words restore the
+    wallet. Channel funds still need the channel backup
 
 developer: Allod
 website: https://allod.me
