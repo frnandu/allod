@@ -1829,7 +1829,14 @@ describe("setup wizard", () => {
     fireEvent.change(screen.getByLabelText("RPC password"), { target: { value: "pw" } });
     fireEvent.click(use);
     await waitFor(() => expect(bodies).toHaveLength(2));
-    expect(bodies[1]).toEqual({ kind: "bitcoind", rpc_address: "10.0.0.5:8332", rpc_user: "ldk", rpc_password: "pw" });
+    expect(bodies[1]).toEqual({ kind: "bitcoind", rpc_address: "10.0.0.5:8332", rpc_auth: "password", rpc_user: "ldk", rpc_password: "pw" });
+    // A node that takes a token instead (rbitcoin).
+    fireEvent.click(screen.getByRole("radio", { name: "Token" }));
+    expect(screen.queryByLabelText("RPC password")).toBeNull();
+    fireEvent.change(screen.getByLabelText("RPC token (hex)"), { target: { value: "ab01cd" } });
+    fireEvent.click(screen.getByText("Use this source"));
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toEqual({ kind: "bitcoind", rpc_address: "10.0.0.5:8332", rpc_auth: "token", rpc_token: "ab01cd" });
   });
 
   it("says an Electrum stack moved to Esplora, and offers only Esplora servers of one's own", async () => {

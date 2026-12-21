@@ -49,6 +49,11 @@ pub struct ChainSource {
     pub rpc_user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rpc_password: Option<String>,
+    /// Hex token for a node that takes `Authorization: Bearer` instead of a user and
+    /// password (rbitcoin). Used instead of both; ldk-server reaches it through
+    /// allod-chain-proxy, which sends the header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc_token: Option<String>,
     /// The stack's standby bitcoind (`standby_bitcoind`), which Allod watches like the
     /// default one. ldk-server's entrypoint ignores it: to the node it is a `bitcoind`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -68,6 +73,9 @@ pub struct SourceView {
     pub rpc_address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rpc_user: Option<String>,
+    /// `token` when the node is reached with a token, else `password`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpc_auth: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub standby: bool,
 }
@@ -79,6 +87,11 @@ impl ChainSource {
             url: self.url.clone(),
             rpc_address: self.rpc_address.clone(),
             rpc_user: self.rpc_user.clone(),
+            rpc_auth: (self.kind == SourceKind::Bitcoind).then_some(if self.rpc_token.is_some() {
+                "token"
+            } else {
+                "password"
+            }),
             standby: self.standby,
         }
     }
@@ -205,6 +218,10 @@ pub struct SourceRequest {
     pub rpc_user: Option<String>,
     /// Empty keeps the stored password when address and user are unchanged.
     pub rpc_password: Option<String>,
+    /// `token` to use `rpc_token` (hex) instead of a user and password.
+    pub rpc_auth: Option<String>,
+    /// Empty keeps the stored token when the address is unchanged.
+    pub rpc_token: Option<String>,
 }
 
 /// Reads and writes the chain source files in the handoff directory.
@@ -273,6 +290,7 @@ impl ChainSourceStore {
             rpc_address: Some(standby.rpc_address().to_string()),
             rpc_user: Some(standby.rpc_user().to_string()),
             rpc_password: Some(standby.rpc_pass().to_string()),
+            rpc_token: None,
             standby: true,
             id: new_id(),
         };
@@ -297,6 +315,7 @@ impl ChainSourceStore {
             rpc_address: None,
             rpc_user: None,
             rpc_password: None,
+            rpc_token: None,
             standby: false,
             id: new_id(),
         };
@@ -318,6 +337,33 @@ impl ChainSourceStore {
                     return bad(
                         "enter the node's RPC address as host:port, e.g. 192.168.1.10:8332",
                     );
+                }
+                if req.rpc_auth.as_deref() == Some("token") {
+                    let mut token = req.rpc_token.unwrap_or_default().trim().to_string();
+                    if token.len() > 7 && token[..7].eq_ignore_ascii_case("bearer ") {
+                        token = token[7..].trim().to_string();
+                    }
+                    if token.is_empty() {
+                        // Keep the stored token when only re-saving the same node.
+                        token = self
+                            .requested()
+                            .filter(|r| {
+                                r.kind == SourceKind::Bitcoind
+                                    && r.rpc_address.as_deref() == Some(address)
+                            })
+                            .and_then(|r| r.rpc_token)
+                            .unwrap_or_default();
+                    }
+                    if token.is_empty()
+                        || token.len() > 500
+                        || !token.chars().all(|c| c.is_ascii_hexdigit())
+                    {
+                        return bad("enter the RPC token as hexadecimal characters");
+                    }
+                    source.rpc_address = Some(address.to_string());
+                    source.rpc_token = Some(token);
+                    self.write(&source)?;
+                    return Ok(source);
                 }
                 let user = req.rpc_user.as_deref().unwrap_or("").trim();
                 if !plain(user, 200) || user.contains(':') {
@@ -433,6 +479,28 @@ mod tests {
             let mode = std::fs::metadata(dir.path().join(REQUEST)).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn bitcoind_request_with_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ChainSourceStore::new(dir.path());
+        let mut r = req(SourceKind::Bitcoind);
+        r.rpc_address = Some("10.0.0.5:8332".into());
+        r.rpc_auth = Some("token".into());
+        assert!(store.request(r.clone()).is_err(), "token required");
+        r.rpc_token = Some("not hex".into());
+        assert!(store.request(r.clone()).is_err(), "hex only");
+        r.rpc_token = Some("Bearer ab01CD\n".into());
+        let s = store.request(r.clone()).unwrap();
+        assert_eq!(s.rpc_token.as_deref(), Some("ab01CD"));
+        assert!(s.rpc_user.is_none() && s.rpc_password.is_none());
+        let v = serde_json::to_string(&s.view()).unwrap();
+        assert!(v.contains(r#""rpc_auth":"token""#) && !v.contains("ab01"), "{v}");
+        r.rpc_token = Some(String::new());
+        assert_eq!(store.request(r.clone()).unwrap().rpc_token.as_deref(), Some("ab01CD"));
+        r.rpc_address = Some("10.0.0.6:8332".into());
+        assert!(store.request(r).is_err(), "new address needs a token");
     }
 
     #[test]

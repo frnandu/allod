@@ -73,13 +73,21 @@ if [ -s "$CHAIN_REQUEST" ]; then
       fi
       ;;
     bitcoind)
-      if [ -n "$(req rpc_address)" ] && [ -n "$(req rpc_user)" ] && [ -n "$(req rpc_password)" ]; then
+      if [ -n "$(req rpc_address)" ] && [ -n "$(req rpc_token)" ]; then
+        # A node that takes a hex token (Authorization: Bearer): only allod-chain-proxy
+        # can send that, so ldk-server gets a user and the token towards the proxy.
+        CHAIN=external-bitcoind
+        LDK_BITCOIND_RPC_ADDRESS=$(req rpc_address)
+        LDK_BITCOIND_RPC_USER=token
+        LDK_BITCOIND_RPC_PASS=$(req rpc_token)
+        CHAIN_PROXY_RPC_BEARER=1
+      elif [ -n "$(req rpc_address)" ] && [ -n "$(req rpc_user)" ] && [ -n "$(req rpc_password)" ]; then
         CHAIN=external-bitcoind
         LDK_BITCOIND_RPC_ADDRESS=$(req rpc_address)
         LDK_BITCOIND_RPC_USER=$(req rpc_user)
         LDK_BITCOIND_RPC_PASS=$(req rpc_password)
       else
-        log "ignoring $CHAIN_REQUEST: rpc_address, rpc_user and rpc_password are required"
+        log "ignoring $CHAIN_REQUEST: rpc_address and rpc_user with rpc_password, or rpc_token, are required"
       fi
       ;;
     *) log "ignoring $CHAIN_REQUEST: unknown kind '$req_kind'" ;;
@@ -239,6 +247,10 @@ BITCOIND_ADDRESS=${LDK_BITCOIND_RPC_ADDRESS:-}
 # with patience, and passes the rest (fees, mempool, broadcasts) through unchanged. A tip
 # bitcoind has not confirmed for 20 min is not shown. Credentials go by environment only.
 # LDK_CHAIN_PROXY=false talks to bitcoind directly.
+if $uses_bitcoind && [ "${CHAIN_PROXY_RPC_BEARER:-}" = 1 ] &&
+  { [ "${LDK_CHAIN_PROXY:-true}" != true ] || ! command -v allod-chain-proxy >/dev/null; }; then
+  die "a Bitcoin node with an RPC token needs allod-chain-proxy (LDK_CHAIN_PROXY must not be false)"
+fi
 if $uses_bitcoind && [ "${LDK_CHAIN_PROXY:-true}" = true ] && command -v allod-chain-proxy >/dev/null; then
   CHAIN_PROXY_ADDRESS=127.0.0.1:${LDK_CHAIN_PROXY_PORT:-8331}
   chain_proxy_rest=${LDK_BITCOIND_REST_ADDRESS:-$LDK_BITCOIND_RPC_ADDRESS}
@@ -246,6 +258,7 @@ if $uses_bitcoind && [ "${LDK_CHAIN_PROXY:-true}" = true ] && command -v allod-c
     while true; do
       CHAIN_PROXY_UPSTREAM=$BITCOIND_ADDRESS CHAIN_PROXY_REST_UPSTREAM=$chain_proxy_rest \
         CHAIN_PROXY_RPC_USER=$LDK_BITCOIND_RPC_USER CHAIN_PROXY_RPC_PASS=$LDK_BITCOIND_RPC_PASS \
+        CHAIN_PROXY_RPC_BEARER=${CHAIN_PROXY_RPC_BEARER:-} \
         CHAIN_PROXY_LISTEN=$CHAIN_PROXY_ADDRESS allod-chain-proxy 2>&1 | sed -u 's/^/[chain-proxy] /' >&2
       log "chain proxy stopped; starting it again"
       sleep 1

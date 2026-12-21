@@ -79,6 +79,7 @@ impl StandbyBitcoind {
             url: format!("http://{}", self.rpc_address),
             user: self.rpc_user.clone(),
             pass: self.rpc_pass.clone(),
+            bearer: false,
         }
     }
 

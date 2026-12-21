@@ -58,6 +58,15 @@ const SLOW_LOG_EVERY: Duration = Duration::from_secs(300);
 /// bitcoind moves on (its syncs would still look current).
 pub const STALE_AFTER: Duration = Duration::from_secs(20 * 60);
 
+/// Adds bitcoind's credentials to a request: Basic, or Bearer for a token node.
+fn upstream_auth(cfg: &Config, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    if cfg.bearer {
+        req.bearer_auth(&cfg.pass)
+    } else {
+        req.basic_auth(&cfg.user, Some(&cfg.pass))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Bitcoin Core's RPC, `http://host:port/`.
@@ -66,6 +75,9 @@ pub struct Config {
     pub rest_upstream: Option<String>,
     pub user: String,
     pub pass: String,
+    /// Towards bitcoind, send `pass` as `Authorization: Bearer` (a node that takes a token
+    /// instead of a user and password). ldk-server still uses `user:pass` towards the proxy.
+    pub bearer: bool,
     /// How often the follower asks for the tip once bitcoind answered.
     pub poll: Duration,
     /// How long one call to bitcoind may take before it counts as failed.
@@ -222,10 +234,7 @@ impl Proxy {
         let body =
             json!({"jsonrpc": "1.0", "id": "chain-proxy", "method": method, "params": params});
         let started = Instant::now();
-        let res = self
-            .http
-            .post(&self.cfg.upstream)
-            .basic_auth(&self.cfg.user, Some(&self.cfg.pass))
+        let res = upstream_auth(&self.cfg, self.http.post(&self.cfg.upstream))
             .timeout(self.cfg.timeout)
             .json(&body)
             .send()
@@ -532,10 +541,7 @@ impl Proxy {
         let this = Arc::clone(self);
         let task = tokio::spawn(async move {
             let started = Instant::now();
-            let res = this
-                .http
-                .post(&this.cfg.upstream)
-                .basic_auth(&this.cfg.user, Some(&this.cfg.pass))
+            let res = upstream_auth(&this.cfg, this.http.post(&this.cfg.upstream))
                 .header(header::CONTENT_TYPE, "application/json")
                 .timeout(this.cfg.timeout)
                 .body(body)

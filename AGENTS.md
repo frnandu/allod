@@ -23,6 +23,12 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   (`sync-status.json`) or bitcoind's ZMQ `sequence` feed (found with `getzmqnotifications`;
   Umbrel and StartOS publish it), else from ldk-server. Each of the three cards starts folded to
   its badge and a few figures (plus what needs attention); open/closed is remembered per browser.
+- **Bitcoin Core with an RPC token**: Settings → Bitcoin → "Your own Bitcoin Core node" can
+  switch from user/password to a hex token (`rpc_auth: "token"`, `rpc_token` in
+  `chain-source.json`), for nodes such as rbitcoin that take `Authorization: Bearer`. ldk-node
+  only does Basic auth, so ldk-server reaches such a node through `allod-chain-proxy`
+  (`CHAIN_PROXY_RPC_BEARER=1`, set by `ldk-entrypoint.sh`; refused with `LDK_CHAIN_PROXY=false`);
+  Allod's own status queries use `BitcoindRpc::authorize`.
 - **Wallet**: pays and receives BOLT11 and BOLT12 (offers, `pay` to an offer), hold invoices,
   on-chain sends/receives, and transfers between accounts. Send also resolves Lightning
   addresses, LNURL-pay, and Nostr contacts (BOLT12 offer, NIP-B1/kind 10133/profile payment

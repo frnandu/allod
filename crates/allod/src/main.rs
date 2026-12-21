@@ -636,6 +636,7 @@ async fn setup_service(config: &Config, db: allod_db::Db) -> Result<allod_core::
         url,
         user: config.bitcoind_rpc_user.clone().unwrap_or_default(),
         pass: config.bitcoind_rpc_pass.clone().unwrap_or_default(),
+        bearer: false,
     });
     let cfg = allod_core::SetupConfig {
         mode: config.mode,

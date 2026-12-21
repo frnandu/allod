@@ -163,6 +163,7 @@ async fn setup_with(blocks: usize, rest: bool, stale_after: Duration) -> T {
         rest_upstream: None,
         user: "u".into(),
         pass: "p".into(),
+        bearer: false,
         poll: Duration::from_millis(20),
         timeout: Duration::from_secs(30),
         stale_after,

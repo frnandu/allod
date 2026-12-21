@@ -382,6 +382,8 @@ export interface ChainSourceView {
   url?: string;
   rpc_address?: string;
   rpc_user?: string;
+  /** How the node is reached: a user and password, or a hex token (rbitcoin). */
+  rpc_auth?: "password" | "token";
   /** The stack's built-in (standby) Bitcoin node. */
   standby?: boolean;
 }
@@ -389,6 +391,8 @@ export interface ChainSourceView {
 export interface ChainSourceRequest extends ChainSourceView {
   /** Empty keeps the stored password for the same address and user. */
   rpc_password?: string;
+  /** Hex token, with `rpc_auth: "token"`. Empty keeps the stored one for the same address. */
+  rpc_token?: string;
 }
 
 export interface ChainSourcePreset {

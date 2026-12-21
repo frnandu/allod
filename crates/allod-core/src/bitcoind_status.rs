@@ -341,9 +341,8 @@ async fn batch(
         .iter()
         .map(|(id, p)| json!({"jsonrpc": "1.0", "id": id, "method": method(id), "params": p}))
         .collect();
-    let resp = http
-        .post(&rpc.url)
-        .basic_auth(&rpc.user, Some(&rpc.pass))
+    let resp = rpc
+        .authorize(http.post(&rpc.url))
         .timeout(STATUS_QUERY_TIMEOUT)
         .json(&body)
         .send()
@@ -1244,7 +1243,7 @@ mod tests {
     }
 
     fn rpc(url: &str) -> BitcoindRpc {
-        BitcoindRpc { url: url.into(), user: "u".into(), pass: "p".into() }
+        BitcoindRpc { url: url.into(), user: "u".into(), pass: "p".into(), bearer: false }
     }
 
     #[tokio::test]
