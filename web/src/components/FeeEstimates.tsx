@@ -33,6 +33,10 @@ export function highPriorityFee(
   if (nextBlockRate != null) {
     return { blocks: 1, time: "~10 min", rate: Math.max(nextBlockRate, ...estimates) };
   }
+  const oneBlock = fees?.targets.find((t) => t.blocks === 1)?.sat_per_vb;
+  if (oneBlock != null) {
+    return { blocks: 1, time: "~10 min", rate: Math.max(oneBlock, ...estimates) };
+  }
   const known = fees?.targets.some((t) => t.blocks === 2 && t.sat_per_vb != null);
   return { blocks: 2, time: "~20 min", rate: known ? Math.max(...estimates) : null };
 }
@@ -48,10 +52,10 @@ export function feeRate(satPerVb: number): string {
   return satPerVb >= 1 ? satPerVb.toFixed(1) : satPerVb.toFixed(2);
 }
 
-/** One line for status lists, or nothing when there is no bitcoind to ask. */
+/** One line for status lists, or nothing when the chain source has no fee estimates. */
 export function feeEstimateSummary(fees?: FeeEstimates): { done: boolean; value: string; warn?: boolean } | undefined {
   if (!fees?.source) return undefined;
-  if (fees.error) return { done: false, value: "Bitcoin node unreachable", warn: true };
+  if (fees.error) return { done: false, value: fees.source === "esplora" ? "Esplora server unreachable" : "Bitcoin node unreachable", warn: true };
   if (fees.missing.length > 0) {
     return { done: false, value: `no estimate for ${fees.missing.join(", ")} blocks`, warn: true };
   }
@@ -99,7 +103,7 @@ function FeeTile({ label, sub, rate, tone }: { label: string; sub: string; rate:
   );
 }
 
-/** Bitcoin Core's fee estimates as fee boxes, cheapest on the left and fastest on the
+/** Chain source's fee estimates as fee boxes, cheapest on the left and fastest on the
  * right, starting from the mempool's entry floor when known (below it a transaction is
  * not even relayed). */
 export function FeeEstimatesSection({ fees, floor, nextBlockRate }: { fees: FeeEstimates; floor?: number | null; nextBlockRate?: number | null }) {
@@ -111,7 +115,7 @@ export function FeeEstimatesSection({ fees, floor, nextBlockRate }: { fees: FeeE
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
         <div>
           <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Fee estimates</h3>
-          <p className="text-xs text-muted">Bitcoin Core's fee rate to confirm within the time shown</p>
+          <p className="text-xs text-muted">{fees.source === "esplora" ? "Esplora's" : "Bitcoin Core's"} fee rate to confirm within the time shown</p>
         </div>
         <p aria-hidden className="flex items-center gap-1.5 text-[11px] text-muted">
           cheaper
@@ -133,16 +137,20 @@ export function FeeEstimatesSection({ fees, floor, nextBlockRate }: { fees: FeeE
         <FeeTile label="High priority" sub={`${high.time} · ${high.blocks} block${high.blocks === 1 ? "" : "s"}`} rate={high.rate} tone={feeTone(high.blocks)} />
       </ul>
       {fees.error ? (
-        <Alert tone="danger" title="The Bitcoin node cannot be asked for fee rates">
+        <Alert tone="danger" title={fees.source === "esplora" ? "The Esplora server cannot be asked for fee rates" : "The Bitcoin node cannot be asked for fee rates"}>
           {fees.error}
         </Alert>
       ) : fees.missing.length > 0 ? (
         <Alert tone="warn" title="Fee estimates are still missing">
-          Bitcoin Core learns them from transactions it sees enter its mempool and confirm, so a
-          node that synced from a snapshot, or was off for more than 60 hours, starts without any;
-          they come back over the next hours of blocks. On mainnet LDK Server waits for
-          every target above before it starts: prices estimated from nothing would misprice
-          force-closes and sweeps.
+          {fees.source === "esplora" ? (
+            <>This Esplora server did not provide every confirmation target. Its estimates may become available as it observes more blocks.</>
+          ) : (
+            <>Bitcoin Core learns them from transactions it sees enter its mempool and confirm, so a
+            node that synced from a snapshot, or was off for more than 60 hours, starts without any;
+            they come back over the next hours of blocks. On mainnet LDK Server waits for
+            every target above before it starts: prices estimated from nothing would misprice
+            force-closes and sweeps.</>
+          )}
         </Alert>
       ) : null}
     </div>

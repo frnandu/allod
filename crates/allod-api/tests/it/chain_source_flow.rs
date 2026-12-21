@@ -85,6 +85,31 @@ async fn external_bitcoind_hides_the_password() {
 }
 
 #[tokio::test]
+async fn active_esplora_supplies_fee_estimates() {
+    let app = axum::Router::new().route(
+        "/fee-estimates",
+        axum::routing::get(|| async {
+            axum::Json(json!({"1": 8.5, "2": 7.0, "6": 4.0, "12": 2.5,
+                               "144": 1.2, "1008": 0.9}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let h = harness_chain(ChainMode::Bundled).await;
+    let (status, _) = h.req("PUT", PATH, Some(json!({"kind": "esplora", "url": url}))).await;
+    assert_eq!(status, StatusCode::OK);
+    node_restarted(&h, "esplora", "esplora", json!({"url": url}));
+
+    let (status, fees) = h.req("GET", "/api/fees", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fees["source"], "esplora");
+    assert_eq!(fees["available"], true);
+    assert_eq!(fees["targets"][0], json!({"blocks": 1, "sat_per_vb": 8.5}));
+}
+
+#[tokio::test]
 async fn starts_the_standby_bitcoind() {
     // No standby node in this stack: nothing to offer or start.
     let h = harness_chain(ChainMode::ExternalBitcoind).await;

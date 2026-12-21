@@ -60,17 +60,18 @@ pub async fn gossip(
     Ok(Json(state.gossip.snapshot(backend.as_ref()).await?))
 }
 
-/// `GET /api/fees`: bitcoind's fee estimates at the block targets ldk-node uses.
-/// `{"source": null}` when Lightning uses a source other than bitcoind.
+/// `GET /api/fees`: estimates from the active Bitcoin Core or Esplora chain source.
 pub async fn fees(State(state): State<AppState>, _auth: Auth) -> Json<Value> {
-    let fees = state.setup.fee_estimates().await;
-    Json(match fees {
-        Some(mut fees) => {
-            fees["source"] = Value::String("bitcoind".into());
-            fees
-        }
-        None => json!({"source": null, "available": false, "targets": [], "missing": []}),
-    })
+    let (fees, source) = if let Some(fees) = state.setup.fee_estimates().await {
+        (fees, "bitcoind")
+    } else if let Some(fees) = state.setup.esplora_fee_estimates().await {
+        (fees, "esplora")
+    } else {
+        return Json(json!({"source": null, "available": false, "targets": [], "missing": []}));
+    };
+    let mut fees = fees;
+    fees["source"] = Value::String(source.into());
+    Json(fees)
 }
 
 /// `GET /api/node/bitcoind`: Bitcoin Core's version, tip, peers, mempool, warnings and

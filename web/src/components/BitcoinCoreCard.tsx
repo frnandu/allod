@@ -279,7 +279,7 @@ export function BitcoinCoreCard() {
   const { data: s } = useBitcoindStatus();
   const { data: fees } = useFeeEstimates();
   const now = useNow();
-  if (!s?.source && !fees?.source) return null;
+  if (!s?.source && fees?.source !== "bitcoind") return null;
 
   const reachable = !!s?.source && !s.error;
   const synced = reachable && s.initial_block_download === false;

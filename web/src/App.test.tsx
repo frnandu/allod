@@ -751,7 +751,7 @@ describe("fee estimates", () => {
     mockApi({
       "/api/info": () => info(true),
       "/api/node": () => ({ ...node, block_height: 935_400, onchain_synced_at: Math.floor(Date.now() / 1000) - 60 }),
-      "/api/fees": () => ({ source: null, available: false, targets: [], missing: [] }),
+      "/api/fees": () => ({ source: "esplora", available: true, targets: [target(1, 8.5), target(2, 7), target(6, 4), target(12, 2.5), target(144, 1.2), target(1008, 0.9)], missing: [] }),
       "/api/node/bitcoind": () => ({ source: null }),
       "/api/settings/chain-source": () => ({
         active: { mode: "esplora", kind: "esplora", url: "https://esplora.example/api" },
@@ -761,6 +761,8 @@ describe("fee estimates", () => {
     expect(await screen.findByText("Esplora server")).toBeTruthy();
     expect(screen.getByText("https://esplora.example/api")).toBeTruthy();
     expect(screen.getByText("935,400")).toBeTruthy();
+    expect(screen.getByText("Fee estimates")).toBeTruthy();
+    expect(screen.getByText("8.5")).toBeTruthy();
     expect(screen.queryByText("Bitcoin node")).toBeNull();
   });
 
