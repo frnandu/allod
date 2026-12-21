@@ -2,6 +2,7 @@ import useSWR from "swr";
 import { fetcher, type FeeEstimates } from "../lib/api";
 import { cn } from "../lib/utils";
 import { Alert } from "./ui/alert";
+import "./FeeEstimates.css";
 
 /** Blocks are ~10 minutes; these are the targets ldk-node asks bitcoind for. */
 const TARGETS: { blocks: number; label: string }[] = [
@@ -74,12 +75,13 @@ const PRIORITY: Record<number, string> = {
 /** One fee box: the priority, the rate, and how long it takes to confirm. The fastest
  * boxes carry the strongest accent; the floor is the cheapest a transaction can pay and
  * still be relayed. */
-function FeeTile({ label, sub, rate, tone }: { label: string; sub: string; rate: number | null; tone: number | "floor" }) {
+function FeeTile({ label, shortLabel, sub, rate, tone }: { label: string; shortLabel: string; sub: string; rate: number | null; tone: number | "floor" }) {
   const floor = tone === "floor";
   return (
     <li
+      aria-label={`${label}, ${rate == null ? "no estimate" : `${feeRate(rate)} sat/vB`}, ${sub}`}
       className={cn(
-        "relative overflow-hidden rounded-lg border px-3 pb-2.5 pt-3 text-center",
+        "fee-estimate-tile relative min-w-0 overflow-hidden rounded-lg border text-center",
         floor ? "border-dashed border-line" : "border-line bg-surface",
         rate == null && "border-dashed border-warn/50",
       )}
@@ -87,18 +89,21 @@ function FeeTile({ label, sub, rate, tone }: { label: string; sub: string; rate:
       {!floor && rate != null && (
         <span aria-hidden className="absolute inset-x-0 top-0 h-1 bg-accent" style={{ opacity: tone }} />
       )}
-      <p className={cn("text-xs font-medium", floor ? "text-muted" : "text-fg")}>{label}</p>
-      <p className="pt-1.5 leading-none">
+      <p className={cn("fee-estimate-label font-medium", floor ? "text-muted" : "text-fg")}>
+        <span className="fee-estimate-label-full">{label}</span>
+        <span className="fee-estimate-label-short">{shortLabel}</span>
+      </p>
+      <p className="fee-estimate-rate leading-none">
         {rate == null ? (
-          <span className="text-sm text-warn">no estimate</span>
+          <span className="fee-estimate-missing text-warn">no estimate</span>
         ) : (
           <>
-            <span className={cn("font-mono text-xl tabular-nums", floor && "text-muted")}>{feeRate(rate)}</span>{" "}
-            <span className="text-[11px] text-muted">sat/vB</span>
+            <span className={cn("fee-estimate-number font-mono tabular-nums", floor && "text-muted")}>{feeRate(rate)}</span>{" "}
+            <span className="fee-estimate-unit text-muted">sat/vB</span>
           </>
         )}
       </p>
-      <p className="pt-1.5 text-[11px] text-muted">{sub}</p>
+      <p className="fee-estimate-sub text-muted">{sub}</p>
     </li>
   );
 }
@@ -111,30 +116,24 @@ export function FeeEstimatesSection({ fees, floor, nextBlockRate }: { fees: FeeE
   const cheapFirst = [...TARGETS].reverse();
   const high = highPriorityFee(fees, nextBlockRate);
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
-        <div>
-          <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Fee estimates</h3>
-          <p className="text-xs text-muted">{fees.source === "esplora" ? "Esplora's" : "Bitcoin Core's"} fee rate to confirm within the time shown</p>
-        </div>
-        <p aria-hidden className="flex items-center gap-1.5 text-[11px] text-muted">
-          cheaper
-          <span className="h-1 w-16 rounded-full bg-linear-to-r from-accent/10 to-accent" />
-          faster
-        </p>
+    <div className="fee-estimates space-y-3">
+      <div>
+        <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Fee estimates</h3>
+        <p className="text-xs text-muted">{fees.source === "esplora" ? "Esplora's" : "Bitcoin Core's"} fee rate (sat/vB) to confirm within the time shown</p>
       </div>
-      <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-        {floor != null && <FeeTile label="No priority" sub="mempool minimum" rate={floor} tone="floor" />}
+      <ul className="fee-estimate-grid" style={{ gridTemplateColumns: `repeat(${floor != null ? 6 : 5}, minmax(0, 1fr))` }}>
+        {floor != null && <FeeTile label="No priority" shortLabel="Floor" sub="mempool minimum" rate={floor} tone="floor" />}
         {cheapFirst.slice(0, -1).map((t) => (
           <FeeTile
             key={t.blocks}
             label={PRIORITY[t.blocks] ?? t.label}
+            shortLabel={{ 1008: "1 wk", 144: "1 day", 12: "2 hr", 6: "1 hr" }[t.blocks] ?? t.label}
             sub={`${t.label} · ${t.blocks} blocks`}
             rate={rate(t.blocks)}
             tone={feeTone(t.blocks)}
           />
         ))}
-        <FeeTile label="High priority" sub={`${high.time} · ${high.blocks} block${high.blocks === 1 ? "" : "s"}`} rate={high.rate} tone={feeTone(high.blocks)} />
+        <FeeTile label="High priority" shortLabel="Fast" sub={`${high.time} · ${high.blocks} block${high.blocks === 1 ? "" : "s"}`} rate={high.rate} tone={feeTone(high.blocks)} />
       </ul>
       {fees.error ? (
         <Alert tone="danger" title={fees.source === "esplora" ? "The Esplora server cannot be asked for fee rates" : "The Bitcoin node cannot be asked for fee rates"}>
