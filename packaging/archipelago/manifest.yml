@@ -26,6 +26,11 @@ app:
       - key: ALLOD_ARCHIPELAGO_MNEMONIC
         secret_file: allod-mnemonic
         optional: true
+      # "node-seed" when those words come from Archipelago's recovery phrase. Without it
+      # Allod does not say that Archipelago's words restore the wallet.
+      - key: ALLOD_ARCHIPELAGO_MNEMONIC_SOURCE
+        secret_file: allod-mnemonic-source
+        optional: true
   dependencies:
     - storage: 60Gi
   resources:

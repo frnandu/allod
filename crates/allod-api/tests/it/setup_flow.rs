@@ -68,7 +68,7 @@ async fn app_with_platform(
             node_explorer_url: None,
             skip_backup_check: false,
             archipelago_signer_setup: !archipelago_setup_pubkeys.is_empty(),
-            archipelago_phrase: false,
+            archipelago_phrase: None,
         },
         auth: Arc::new(AuthState::new()),
         public_url: None,
@@ -170,7 +170,10 @@ async fn archipelago_phrase_sets_up_the_node_and_can_be_revealed() {
 
     std::fs::write(dir.path().join("secrets/archipelago_mnemonic"), ARCHIPELAGO_WORDS).unwrap();
     let (_, info) = call(&app, Request::get("/api/info").body(Body::empty()).unwrap()).await;
-    assert_eq!(info["deployment"]["archipelago_phrase"], true);
+    assert_eq!(info["deployment"]["archipelago_phrase"], "unconfirmed");
+    std::fs::write(dir.path().join("secrets/archipelago_mnemonic_source"), "node-seed\n").unwrap();
+    let (_, info) = call(&app, Request::get("/api/info").body(Body::empty()).unwrap()).await;
+    assert_eq!(info["deployment"]["archipelago_phrase"], "node_seed");
 
     let body = json!({"mode": "archipelago"}).to_string();
     let (status, created) = call(&app, post_signed(&owner, "/api/setup", &body, None)).await;
@@ -190,7 +193,7 @@ async fn archipelago_phrase_sets_up_the_node_and_can_be_revealed() {
         .unwrap();
     let (status, backup) = call(&app, backup).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(backup, json!({"verified": true, "archipelago": true}));
+    assert_eq!(backup, json!({"verified": true, "archipelago": "covered"}));
 
     // The owner can still show the words, to import the wallet elsewhere.
     let (status, revealed) =
@@ -200,6 +203,40 @@ async fn archipelago_phrase_sets_up_the_node_and_can_be_revealed() {
         revealed["recovery_phrase"].as_str().unwrap().split_whitespace().collect::<Vec<_>>(),
         ARCHIPELAGO_WORDS.split_whitespace().collect::<Vec<_>>()
     );
+}
+
+/// Archipelago 2.1.33 sets Allod up from its dashboard: it sends the phrase it keeps in
+/// `allod-mnemonic` as a restore. On a node without a saved seed that phrase is random, so
+/// without the source marker Allod must not say that Archipelago's words restore the wallet.
+#[tokio::test]
+async fn archipelago_dashboard_setup_claims_only_what_is_confirmed() {
+    const OWN: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon \
+                       abandon abandon about";
+    for (sent, source, expected) in [
+        (ARCHIPELAGO_WORDS, Some("node-seed"), "covered"),
+        (ARCHIPELAGO_WORDS, None, "unconfirmed"),
+        (OWN, Some("node-seed"), "separate"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Keys::generate();
+        let app =
+            app_with_platform(&dir, Platform::Archipelago, None, vec![owner.public_key().to_hex()])
+                .await;
+        let secrets = dir.path().join("secrets");
+        std::fs::write(secrets.join("archipelago_mnemonic"), ARCHIPELAGO_WORDS).unwrap();
+        if let Some(source) = source {
+            std::fs::write(secrets.join("archipelago_mnemonic_source"), source).unwrap();
+        }
+        let body = json!({"mode": "restore", "recovery_phrase": sent}).to_string();
+        let (status, reply) = call(&app, post_signed(&owner, "/api/setup", &body, None)).await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        let backup = Request::get("/api/backup")
+            .header(header::AUTHORIZATION, format!("Bearer {}", reply["token"].as_str().unwrap()))
+            .body(Body::empty())
+            .unwrap();
+        let (_, backup) = call(&app, backup).await;
+        assert_eq!(backup["archipelago"], expected, "{backup}");
+    }
 }
 
 #[tokio::test]
@@ -552,7 +589,7 @@ async fn fiat_settings_round_trip() {
             node_explorer_url: None,
             skip_backup_check: false,
             archipelago_signer_setup: false,
-            archipelago_phrase: false,
+            archipelago_phrase: None,
         },
         auth: auth.clone(),
         public_url: None,

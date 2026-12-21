@@ -57,7 +57,7 @@ async fn harness() -> Harness {
             node_explorer_url: None,
             skip_backup_check: false,
             archipelago_signer_setup: false,
-            archipelago_phrase: false,
+            archipelago_phrase: None,
         },
         auth: Arc::new(AuthState::new()),
         public_url: None,

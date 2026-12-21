@@ -156,7 +156,7 @@ async fn harness_with(owner: &str, chain_mode: Option<allod_types::ChainMode>, s
             node_explorer_url: None,
             skip_backup_check: false,
             archipelago_signer_setup: false,
-            archipelago_phrase: false,
+            archipelago_phrase: None,
         },
         auth: auth.clone(),
         public_url: None,

@@ -57,10 +57,20 @@ recovery phrase (HKDF-SHA256, label `archipelago/allod/bip39/v1`, like its ecash
 keeps it as `/var/lib/archipelago/secrets/allod-mnemonic`. The manifest passes it as the
 optional secret `ALLOD_ARCHIPELAGO_MNEMONIC`; `start.sh` moves it to
 `/data/allod/secrets/archipelago_mnemonic` (0600) and removes it from the environment before
-any service starts. Setup then offers it first ("Use your Archipelago recovery phrase"):
-nothing new to write down, and restoring Archipelago from its words brings the same Lightning
-node and on-chain wallet back (channel funds still need the channel-state backup). Backup
-still shows the words, to open the on-chain funds in another wallet (BIP84).
+any service starts. Setup then offers it first.
+
+The same file can hold a random phrase: Archipelago 2.1.33 writes one when its dashboard sets
+Allod up on a node without a saved seed. So Archipelago has to say where the words come from,
+in `/var/lib/archipelago/secrets/allod-mnemonic-source` (optional secret
+`ALLOD_ARCHIPELAGO_MNEMONIC_SOURCE`). It must write `node-seed` there only after checking that
+the stored words are the ones its current recovery phrase derives, and remove the file otherwise.
+
+- `node-seed`: "Use your Archipelago recovery phrase". Nothing new to write down, and restoring
+  Archipelago from its words brings the same Lightning node and on-chain wallet back (channel
+  funds still need the channel-state backup). Backup still shows the words, to open the
+  on-chain funds in another wallet (BIP84).
+- Missing or anything else: "Use the phrase Archipelago made for Allod". Setup shows the words
+  and has the owner check a backup, and Backup says to keep them separately.
 
 Allod never swaps the phrase of a node already set up: one set up with its own phrase keeps
 it, and Backup says Archipelago's words do not restore it. An Archipelago release without the

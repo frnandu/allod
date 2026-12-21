@@ -23,12 +23,12 @@ docker run -d --name "$name" --read-only --cap-drop ALL --security-opt no-new-pr
   --tmpfs /tmp:uid=1000,gid=1000,size=64m -v "$name:/data" --add-host host.containers.internal:127.0.0.1 \
   -e ALLOD_NETWORK=regtest -e LDK_NETWORK=regtest -e BITCOIN_NETWORK=regtest -e ALLOD_GOSSIP_NETWORK=regtest \
   -e ALLOD_ARCHIPELAGO_SETUP_PUBKEYS="$(printf 'ab%.0s' {1..32})" \
-  -e ALLOD_ARCHIPELAGO_MNEMONIC="$words" \
+  -e ALLOD_ARCHIPELAGO_MNEMONIC="$words" -e ALLOD_ARCHIPELAGO_MNEMONIC_SOURCE=node-seed \
   -p 127.0.0.1::8029 "$image" >/dev/null
 url=http://$(docker port "$name" 8029/tcp | head -n1)
 for _ in $(seq 60); do info=$(curl -fsS "$url/api/info" 2>/dev/null) && break; sleep 1; done
 jq -e '.deployment.platform == "archipelago" and .deployment.archipelago_signer_setup == true
-  and .deployment.archipelago_phrase == true' <<<"${info:-null}" >/dev/null \
+  and .deployment.archipelago_phrase == "node_seed"' <<<"${info:-null}" >/dev/null \
   || fail "unexpected /api/info: ${info:-no answer}"
 page=$(curl -fsS "$url/")
 grep -q 'src="/nostr-provider.js?v=[^"]*" data-app-id="allod"' <<<"$page" || fail "provider script not injected"

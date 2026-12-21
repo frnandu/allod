@@ -378,8 +378,14 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
             {
                 d.chain_mode = Some(mode);
             }
-            d.archipelago_phrase = d.platform == allod_types::Platform::Archipelago
-                && state.setup.archipelago_phrase().is_ok_and(|p| p.is_some());
+            d.archipelago_phrase = (d.platform == allod_types::Platform::Archipelago
+                && state.setup.archipelago_phrase().is_ok_and(|p| p.is_some()))
+            .then(|| {
+                state
+                    .setup
+                    .archipelago_phrase_source()
+                    .unwrap_or(allod_types::ArchipelagoPhrase::Unconfirmed)
+            });
             d
         },
     })
@@ -464,7 +470,7 @@ mod tests {
                 node_explorer_url: None,
                 skip_backup_check: false,
                 archipelago_signer_setup: false,
-                archipelago_phrase: false,
+                archipelago_phrase: None,
             },
         };
         (state, dir)

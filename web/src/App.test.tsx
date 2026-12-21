@@ -164,7 +164,7 @@ describe("gate", () => {
     mockApi({
       "/api/info": () => ({
         ...info(false),
-        deployment: { mode: "managed", platform: "archipelago", archipelago_signer_setup: true, archipelago_phrase: true },
+        deployment: { mode: "managed", platform: "archipelago", archipelago_signer_setup: true, archipelago_phrase: "node_seed" },
       }),
       "/api/setup/claim": () => new Response(null, { status: 204 }),
       "/api/setup": (init) => {
@@ -178,6 +178,30 @@ describe("gate", () => {
     fireEvent.click(screen.getByRole("button", { name: /Set up my node/ }));
     await waitFor(() => expect(sent).toEqual({ mode: "archipelago" }));
     expect(screen.queryByText(/Write down/i)).toBeNull();
+  });
+
+  it("has the owner back up a phrase Archipelago did not confirm as its own", async () => {
+    window.allodArchipelagoSigner = { getPublicKey: async () => pk, signEvent: async (t) => finalizeEvent(t, sk) };
+    mockApi({
+      "/api/info": () => ({
+        ...info(false),
+        deployment: { mode: "managed", platform: "archipelago", archipelago_signer_setup: true, archipelago_phrase: "unconfirmed" },
+      }),
+      "/api/setup/claim": () => new Response(null, { status: 204 }),
+      "/api/setup": () => ({
+        token: "tok",
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        pubkey: pk,
+        recovery_phrase: "legal winner thank year wave sausage worth useful legal winner thank yellow",
+      }),
+    });
+    renderAt("/");
+    const option = await screen.findByRole("radio", { name: /Use the phrase Archipelago made for Allod/ });
+    expect(option.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByText(/nothing new to write down/)).toBeNull();
+    expect(screen.queryByText(/Use your Archipelago recovery phrase/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Set up my node/ }));
+    expect((await screen.findAllByText("sausage")).length).toBeGreaterThan(0);
   });
 
   it("lets the owner change a refused Archipelago identity", async () => {
@@ -3568,8 +3592,9 @@ describe("receive", () => {
 
   it("says on Backup whether Archipelago's recovery phrase restores the wallet", async () => {
     for (const [archipelago, text] of [
-      [true, "Your Archipelago recovery phrase restores this wallet"],
-      [false, "Your Archipelago recovery phrase does not restore this wallet"],
+      ["covered", "Your Archipelago recovery phrase restores this wallet"],
+      ["unconfirmed", "Keep a separate backup of these words"],
+      ["separate", "Your Archipelago recovery phrase does not restore this wallet"],
     ] as const) {
       setSession({ token: "t", expires_at: Math.floor(Date.now() / 1000) + 3600, pubkey: pk });
       mockApi({

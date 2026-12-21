@@ -194,10 +194,34 @@ pub struct DeploymentInfo {
     /// First-run setup accepts a signature from an Archipelago-provided owner identity.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archipelago_signer_setup: bool,
-    /// Archipelago provided a recovery phrase derived from its own (setup can use it,
-    /// so Archipelago's words restore this node).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub archipelago_phrase: bool,
+    /// Archipelago provided a recovery phrase setup can use, and what it says about
+    /// where the phrase comes from; `None` when it provided none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archipelago_phrase: Option<ArchipelagoPhrase>,
+}
+
+/// Where the phrase Archipelago provided for Allod comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchipelagoPhrase {
+    /// Archipelago confirmed it derived the phrase from its own recovery phrase, whose
+    /// words therefore restore this node.
+    NodeSeed,
+    /// Archipelago did not say. A node without a saved seed gets a random phrase, which
+    /// Archipelago's words do not restore, so the owner must back this one up.
+    Unconfirmed,
+}
+
+/// Whether Archipelago's own recovery phrase restores this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchipelagoCoverage {
+    /// The node uses the phrase Archipelago derived from its own.
+    Covered,
+    /// The node uses the phrase Archipelago provided, of unconfirmed origin.
+    Unconfirmed,
+    /// The node uses another phrase, which needs its own backup.
+    Separate,
 }
 
 /// Body of `GET /api/info`.

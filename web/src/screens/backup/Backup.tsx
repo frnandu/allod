@@ -45,12 +45,17 @@ export function Backup() {
   }
 
   const coverage =
-    archipelago === true ? (
+    archipelago === "covered" ? (
       <Alert tone="info" title="Your Archipelago recovery phrase restores this wallet">
         Archipelago derives these 24 words from its own phrase, so restoring Archipelago brings them back. You only
         need them to open the wallet&apos;s on-chain funds in another BIP-39 wallet (BIP84, native segwit).
       </Alert>
-    ) : archipelago === false ? (
+    ) : archipelago === "unconfirmed" ? (
+      <Alert tone="warn" title="Keep a separate backup of these words">
+        Archipelago provided this phrase but did not confirm that its own recovery phrase restores it. Without these
+        words you could lose this wallet.
+      </Alert>
+    ) : archipelago === "separate" ? (
       <Alert tone="warn" title="Your Archipelago recovery phrase does not restore this wallet">
         This node was set up with a phrase of its own. Keep these words as a separate backup.
       </Alert>

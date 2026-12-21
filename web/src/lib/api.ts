@@ -42,8 +42,8 @@ export interface InfoResponse {
     skip_backup_check?: boolean;
     /** Archipelago signer may claim first-run setup without a host link. */
     archipelago_signer_setup?: boolean;
-    /** Archipelago provided a phrase derived from its own recovery phrase: setup can use it. */
-    archipelago_phrase?: boolean;
+    /** Archipelago provided a phrase setup can use: derived from its own (`node_seed`), or of unconfirmed origin. */
+    archipelago_phrase?: "node_seed" | "unconfirmed";
   };
 }
 

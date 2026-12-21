@@ -193,7 +193,7 @@ export function SetupWizard({ info }: { info: InfoResponse }) {
         <Shell step={step}>
           <PhraseStep
             managed={managed}
-            archipelagoPhrase={managed && !!info.deployment.archipelago_phrase}
+            archipelagoPhrase={managed ? info.deployment.archipelago_phrase : undefined}
             archipelagoSigner={signer?.kind === "archipelago"}
             onBack={platformSigner ? undefined : () => setStep("signer")}
             onSubmit={async (body, contribution) => {
@@ -304,16 +304,22 @@ const CHOICES: Record<PhraseChoice, { title: string; hint: string }> = {
   restore: { title: "Restore a phrase", hint: "You already have 12 or 24 words" },
 };
 
+/** The `archipelago` choice while Archipelago has not confirmed that its own words restore the phrase. */
+const UNCONFIRMED_CHOICE = {
+  title: "Use the phrase Archipelago made for Allod",
+  hint: "24 words to write down in the next step",
+};
+
 function PhraseStep({
   managed,
-  archipelagoPhrase = false,
+  archipelagoPhrase,
   archipelagoSigner,
   onBack,
   onSubmit,
 }: {
   managed: boolean;
-  /** Archipelago derived a phrase for Allod: offer it first. */
-  archipelagoPhrase?: boolean;
+  /** Archipelago provided a phrase for Allod: offer it first. */
+  archipelagoPhrase?: InfoResponse["deployment"]["archipelago_phrase"];
   archipelagoSigner: boolean;
   onBack?: () => void;
   onSubmit: (body: SetupBody, contribution?: Contribution) => Promise<void>;
@@ -366,6 +372,8 @@ function PhraseStep({
   const restoreValid = choice !== "restore" || wordCount === 12 || wordCount === 24;
   const throwsValid = choice !== "create" || !throws.error;
   const ldkValid = managed || (ldk.address && ldk.cert && ldk.macaroon);
+  const choiceText = (c: PhraseChoice) =>
+    c === "archipelago" && archipelagoPhrase !== "node_seed" ? UNCONFIRMED_CHOICE : CHOICES[c];
 
   return (
     <div className="space-y-6">
@@ -396,8 +404,8 @@ function PhraseStep({
               choice === c ? "border-accent bg-accent-soft/50" : "border-line hover:border-accent/50",
             )}
           >
-            <span className="block font-medium">{CHOICES[c].title}</span>
-            <span className="block text-sm text-muted">{CHOICES[c].hint}</span>
+            <span className="block font-medium">{choiceText(c).title}</span>
+            <span className="block text-sm text-muted">{choiceText(c).hint}</span>
           </button>
         ))}
       </div>
@@ -405,8 +413,9 @@ function PhraseStep({
       {choice === "archipelago" && (
         <div className="space-y-3">
           <p className="text-sm text-muted">
-            Archipelago derives a separate 24-word phrase for Allod from its own, so you have nothing new to write
-            down. You can show these words later under Backup, to open the on-chain funds in another wallet.
+            {archipelagoPhrase === "node_seed"
+              ? "Archipelago derives a separate 24-word phrase for Allod from its own, so you have nothing new to write down. You can show these words later under Backup, to open the on-chain funds in another wallet."
+              : "Archipelago did not confirm that its own recovery phrase restores these words, so write them down like a new phrase."}
           </p>
           <div className="space-y-1">
             <Label htmlFor="birthday">Block height of this wallet&apos;s first transaction (optional)</Label>
