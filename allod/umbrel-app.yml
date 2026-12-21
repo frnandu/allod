@@ -4,7 +4,7 @@ storage:
   dataRoot: data
 category: bitcoin
 name: Allod
-version: "0.8.2"
+version: "0.8.3"
 tagline: Lightning wallet service with Nostr Wallet Connect and sub-wallets
 icon: https://raw.githubusercontent.com/frnandu/allod/master/web/public/favicon.svg
 description: >-
@@ -24,9 +24,20 @@ description: >-
   creates your node and its 12-word recovery phrase. Write the phrase down: it restores
   on-chain funds only. Lightning channel state is not in the phrase.
 releaseNotes: >-
-  - Archipelago: setup uses the 24-word phrase Archipelago derives from its own recovery
-    phrase (Archipelago 2.1.33 and later), and Backup says whether those words restore the
-    wallet. Channel funds still need the channel backup
+  - New: a notice names a newer Allod release, "What's new" lists the changes after an
+    update, and Settings has the changelog of all versions
+
+  - New: update from the web UI on Docker Compose (optional `updates` service, which the
+    installer offers) and on Archipelago
+
+  - Node page shows details of your own Bitcoin Core node or Esplora server when Lightning
+    uses one
+
+  - Fix: payments and other calls no longer fail when the Lightning node is busy
+
+  - LDK Node and LDK versions on the Node page link to their releases
+
+  - This update restarts the Lightning node; later ones only when it changed
 
 developer: Allod
 website: https://allod.me
