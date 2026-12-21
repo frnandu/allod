@@ -10,6 +10,7 @@ use ldk_server_client::error::{LdkServerError, LdkServerErrorCode};
 use ldk_server_client::ldk_server_grpc::api::*;
 use ldk_server_client::ldk_server_grpc::events::{event_envelope, EventEnvelope};
 use ldk_server_client::ldk_server_grpc::types as t;
+use rand::Rng;
 use tokio::sync::broadcast;
 
 use crate::backend::{BackendError, BackendResult, LightningBackend};
@@ -36,11 +37,49 @@ fn map_err(e: LdkServerError) -> BackendError {
     }
 }
 
-async fn call<T>(
+/// What ldk-server answers when more than two request bodies arrive at once from one IP
+/// address (`MAX_BODY_READS_PER_PEER` in its `service.rs`), as its client reports it. All of
+/// Allod's calls share one address, so a few at a time are enough.
+const BUSY_MESSAGE: &str = "gRPC stream became unavailable: Too many concurrent requests";
+/// Attempts per call, including the first, while ldk-server answers [`BUSY_MESSAGE`].
+const BUSY_ATTEMPTS: u32 = 12;
+const BUSY_BACKOFF_MIN: Duration = Duration::from_millis(5);
+const BUSY_BACKOFF_MAX: Duration = Duration::from_millis(250);
+
+/// Whether ldk-server turned the request away before reading it. It did nothing then, so any
+/// request may be sent again, payments included. Other transport errors leave that unknown.
+fn is_busy(e: &LdkServerError) -> bool {
+    e.error_code == LdkServerErrorCode::InternalError && e.message == BUSY_MESSAGE
+}
+
+/// The wait before retry number `retry` (from 0): doubles up to a maximum, less a random
+/// part of up to half, so that calls turned away together do not return together.
+fn busy_backoff(retry: u32) -> Duration {
+    let full = BUSY_BACKOFF_MIN.saturating_mul(1 << retry.min(16)).min(BUSY_BACKOFF_MAX);
+    full.mul_f64(rand::thread_rng().gen_range(0.5..=1.0))
+}
+
+/// Sends `request`, again after a short wait while ldk-server is busy ([`is_busy`]). No other
+/// failure is retried. `timeout` applies to each attempt.
+async fn call<Rq: Clone, T, Fut>(
     timeout: Duration,
-    fut: impl Future<Output = Result<T, LdkServerError>>,
-) -> BackendResult<T> {
-    tokio::time::timeout(timeout, fut).await.map_err(|_| BackendError::Timeout)?.map_err(map_err)
+    request: Rq,
+    send: impl Fn(Rq) -> Fut,
+) -> BackendResult<T>
+where
+    Fut: Future<Output = Result<T, LdkServerError>>,
+{
+    let mut retry = 0;
+    loop {
+        match tokio::time::timeout(timeout, send(request.clone())).await {
+            Err(_) => return Err(BackendError::Timeout),
+            Ok(Err(e)) if is_busy(&e) && retry + 1 < BUSY_ATTEMPTS => {
+                tokio::time::sleep(busy_backoff(retry)).await;
+                retry += 1;
+            }
+            Ok(r) => return r.map_err(map_err),
+        }
+    }
 }
 
 /// Client for one ldk-server instance.
@@ -144,7 +183,8 @@ impl LdkServerBackend {
     /// Node info subset (used by health checks).
     pub async fn node_info(&self) -> BackendResult<NodeInfo> {
         let resp =
-            call(UNARY_TIMEOUT, self.client.get_node_info(GetNodeInfoRequest::default())).await?;
+            call(UNARY_TIMEOUT, GetNodeInfoRequest::default(), |r| self.client.get_node_info(r))
+                .await?;
         let best = resp.current_best_block.clone().unwrap_or_default();
         let network = match resp.network() {
             t::Network::Bitcoin => Network::Bitcoin,
@@ -172,9 +212,10 @@ impl LdkServerBackend {
 
     /// Macaroon permissions (`GetPermissions`).
     pub async fn permissions(&self) -> BackendResult<Vec<String>> {
-        let resp =
-            call(UNARY_TIMEOUT, self.client.get_permissions(GetPermissionsRequest::default()))
-                .await?;
+        let resp = call(UNARY_TIMEOUT, GetPermissionsRequest::default(), |r| {
+            self.client.get_permissions(r)
+        })
+        .await?;
         Ok(resp.macaroon.map(|m| m.permissions).unwrap_or_default())
     }
 
@@ -184,7 +225,7 @@ impl LdkServerBackend {
             name: name.to_string(),
             permissions: permissions.iter().map(|p| p.to_string()).collect(),
         };
-        Ok(call(UNARY_TIMEOUT, self.client.create_macaroon(req)).await?.token)
+        Ok(call(UNARY_TIMEOUT, req, |r| self.client.create_macaroon(r)).await?.token)
     }
 
     /// Counts channels (used by health checks).
@@ -402,11 +443,12 @@ impl LightningBackend for LdkServerBackend {
 
     async fn graph_stats(&self) -> BackendResult<GraphStats> {
         let (channels, nodes) = tokio::try_join!(
-            call(
-                UNARY_TIMEOUT,
-                self.client.graph_list_channels(GraphListChannelsRequest::default())
-            ),
-            call(UNARY_TIMEOUT, self.client.graph_list_nodes(GraphListNodesRequest::default())),
+            call(UNARY_TIMEOUT, GraphListChannelsRequest::default(), |r| self
+                .client
+                .graph_list_channels(r)),
+            call(UNARY_TIMEOUT, GraphListNodesRequest::default(), |r| self
+                .client
+                .graph_list_nodes(r)),
         )?;
         Ok(GraphStats {
             channels: channels.short_channel_ids.len() as u64,
@@ -416,7 +458,7 @@ impl LightningBackend for LdkServerBackend {
 
     async fn node_alias(&self, node_id: &str) -> BackendResult<Option<String>> {
         let request = GraphGetNodeRequest { node_id: node_id.to_string() };
-        match call(UNARY_TIMEOUT, self.client.graph_get_node(request)).await {
+        match call(UNARY_TIMEOUT, request, |r| self.client.graph_get_node(r)).await {
             Ok(r) => Ok(r
                 .node
                 .and_then(|n| n.announcement_info)
@@ -430,7 +472,7 @@ impl LightningBackend for LdkServerBackend {
 
     async fn node_channel_count(&self, node_id: &str) -> BackendResult<Option<usize>> {
         let request = GraphGetNodeRequest { node_id: node_id.to_string() };
-        match call(UNARY_TIMEOUT, self.client.graph_get_node(request)).await {
+        match call(UNARY_TIMEOUT, request, |r| self.client.graph_get_node(r)).await {
             Ok(r) => Ok(r.node.map(|n| n.channels.len())),
             Err(BackendError::InvalidRequest(_)) => Ok(None),
             Err(e) => Err(e),
@@ -438,8 +480,8 @@ impl LightningBackend for LdkServerBackend {
     }
 
     async fn balances(&self) -> BackendResult<Balances> {
-        let r =
-            call(UNARY_TIMEOUT, self.client.get_balances(GetBalancesRequest::default())).await?;
+        let r = call(UNARY_TIMEOUT, GetBalancesRequest::default(), |r| self.client.get_balances(r))
+            .await?;
         Ok(Balances {
             onchain_total_sat: r.total_onchain_balance_sats,
             onchain_spendable_sat: r.spendable_onchain_balance_sats,
@@ -456,7 +498,8 @@ impl LightningBackend for LdkServerBackend {
 
     async fn list_channels(&self) -> BackendResult<Vec<Channel>> {
         let r =
-            call(UNARY_TIMEOUT, self.client.list_channels(ListChannelsRequest::default())).await?;
+            call(UNARY_TIMEOUT, ListChannelsRequest::default(), |r| self.client.list_channels(r))
+                .await?;
         Ok(r.channels.into_iter().map(convert_channel).collect())
     }
 
@@ -473,7 +516,7 @@ impl LightningBackend for LdkServerBackend {
             });
         let r = call(
             UNARY_TIMEOUT,
-            self.client.open_channel(OpenChannelRequest {
+            OpenChannelRequest {
                 node_pubkey: req.node_pubkey,
                 address: req.address,
                 amount: Some(amount),
@@ -482,7 +525,8 @@ impl LightningBackend for LdkServerBackend {
                 announce_channel: req.announce,
                 disable_counterparty_reserve: false,
                 fee_rate_sat_per_vb: None,
-            }),
+            },
+            |r| self.client.open_channel(r),
         )
         .await?;
         Ok(r.user_channel_id)
@@ -498,20 +542,22 @@ impl LightningBackend for LdkServerBackend {
         if force {
             call(
                 UNARY_TIMEOUT,
-                self.client.force_close_channel(ForceCloseChannelRequest {
+                ForceCloseChannelRequest {
                     user_channel_id: user_channel_id.into(),
                     counterparty_node_id: counterparty.into(),
                     force_close_reason: reason,
-                }),
+                },
+                |r| self.client.force_close_channel(r),
             )
             .await?;
         } else {
             call(
                 UNARY_TIMEOUT,
-                self.client.close_channel(CloseChannelRequest {
+                CloseChannelRequest {
                     user_channel_id: user_channel_id.into(),
                     counterparty_node_id: counterparty.into(),
-                }),
+                },
+                |r| self.client.close_channel(r),
             )
             .await?;
         }
@@ -526,7 +572,7 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<()> {
         call(
             UNARY_TIMEOUT,
-            self.client.update_channel_config(UpdateChannelConfigRequest {
+            UpdateChannelConfigRequest {
                 user_channel_id: user_channel_id.into(),
                 counterparty_node_id: counterparty.into(),
                 channel_config: Some(t::ChannelConfig {
@@ -535,7 +581,8 @@ impl LightningBackend for LdkServerBackend {
                     cltv_expiry_delta: fees.cltv_expiry_delta,
                     ..Default::default()
                 }),
-            }),
+            },
+            |r| self.client.update_channel_config(r),
         )
         .await?;
         Ok(())
@@ -553,12 +600,13 @@ impl LightningBackend for LdkServerBackend {
         };
         call(
             UNARY_TIMEOUT,
-            self.client.splice_in(SpliceInRequest {
+            SpliceInRequest {
                 user_channel_id: user_channel_id.into(),
                 counterparty_node_id: counterparty.into(),
                 amount: Some(amount),
                 min_fee_rate_sat_per_vb: None,
-            }),
+            },
+            |r| self.client.splice_in(r),
         )
         .await?;
         Ok(())
@@ -573,13 +621,14 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<()> {
         call(
             UNARY_TIMEOUT,
-            self.client.splice_out(SpliceOutRequest {
+            SpliceOutRequest {
                 user_channel_id: user_channel_id.into(),
                 counterparty_node_id: counterparty.into(),
                 address,
                 amount: Some(splice_out_request::Amount::SpliceAmountSats(amount_sat)),
                 min_fee_rate_sat_per_vb: None,
-            }),
+            },
+            |r| self.client.splice_out(r),
         )
         .await?;
         Ok(())
@@ -592,18 +641,20 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<()> {
         call(
             UNARY_TIMEOUT,
-            self.client.bump_channel_funding_fee(BumpChannelFundingFeeRequest {
+            BumpChannelFundingFeeRequest {
                 user_channel_id: user_channel_id.into(),
                 counterparty_node_id: counterparty.into(),
                 min_fee_rate_sat_per_vb: None,
-            }),
+            },
+            |r| self.client.bump_channel_funding_fee(r),
         )
         .await?;
         Ok(())
     }
 
     async fn list_peers(&self) -> BackendResult<Vec<Peer>> {
-        let r = call(UNARY_TIMEOUT, self.client.list_peers(ListPeersRequest::default())).await?;
+        let r =
+            call(UNARY_TIMEOUT, ListPeersRequest::default(), |r| self.client.list_peers(r)).await?;
         Ok(r.peers
             .into_iter()
             .map(|p| Peer {
@@ -618,29 +669,27 @@ impl LightningBackend for LdkServerBackend {
     async fn connect_peer(&self, node_id: &str, address: &str, persist: bool) -> BackendResult<()> {
         call(
             UNARY_TIMEOUT,
-            self.client.connect_peer(ConnectPeerRequest {
-                node_pubkey: node_id.into(),
-                address: address.into(),
-                persist,
-            }),
+            ConnectPeerRequest { node_pubkey: node_id.into(), address: address.into(), persist },
+            |r| self.client.connect_peer(r),
         )
         .await?;
         Ok(())
     }
 
     async fn disconnect_peer(&self, node_id: &str) -> BackendResult<()> {
-        call(
-            UNARY_TIMEOUT,
-            self.client.disconnect_peer(DisconnectPeerRequest { node_pubkey: node_id.into() }),
-        )
+        call(UNARY_TIMEOUT, DisconnectPeerRequest { node_pubkey: node_id.into() }, |r| {
+            self.client.disconnect_peer(r)
+        })
         .await?;
         Ok(())
     }
 
     async fn onchain_receive(&self) -> BackendResult<String> {
-        Ok(call(UNARY_TIMEOUT, self.client.onchain_receive(OnchainReceiveRequest::default()))
-            .await?
-            .address)
+        Ok(call(UNARY_TIMEOUT, OnchainReceiveRequest::default(), |r| {
+            self.client.onchain_receive(r)
+        })
+        .await?
+        .address)
     }
 
     async fn onchain_send(
@@ -655,11 +704,12 @@ impl LightningBackend for LdkServerBackend {
         };
         let r = call(
             SEND_TIMEOUT,
-            self.client.onchain_send(OnchainSendRequest {
+            OnchainSendRequest {
                 address: address.into(),
                 amount: Some(amount),
                 fee_rate_sat_per_vb: fee_rate_sat_vb,
-            }),
+            },
+            |r| self.client.onchain_send(r),
         )
         .await?;
         Ok(r.txid)
@@ -672,20 +722,20 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<String> {
         let r = call(
             SEND_TIMEOUT,
-            self.client.onchain_bump_fee(OnchainBumpFeeRequest {
+            OnchainBumpFeeRequest {
                 payment_id: payment_id.into(),
                 fee_rate_sat_per_vb: fee_rate_sat_vb,
-            }),
+            },
+            |r| self.client.onchain_bump_fee(r),
         )
         .await?;
         Ok(r.txid)
     }
 
     async fn sign_message(&self, message: &[u8]) -> BackendResult<String> {
-        let r = call(
-            UNARY_TIMEOUT,
-            self.client.sign_message(SignMessageRequest { message: message.to_vec().into() }),
-        )
+        let r = call(UNARY_TIMEOUT, SignMessageRequest { message: message.to_vec().into() }, |r| {
+            self.client.sign_message(r)
+        })
         .await?;
         Ok(r.signature)
     }
@@ -698,11 +748,12 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<bool> {
         let r = call(
             UNARY_TIMEOUT,
-            self.client.verify_signature(VerifySignatureRequest {
+            VerifySignatureRequest {
                 message: message.to_vec().into(),
                 signature: signature.into(),
                 public_key: pubkey.into(),
-            }),
+            },
+            |r| self.client.verify_signature(r),
         )
         .await?;
         Ok(r.valid)
@@ -712,10 +763,9 @@ impl LightningBackend for LdkServerBackend {
         &self,
         page_token: Option<String>,
     ) -> BackendResult<(Vec<Forward>, Option<String>)> {
-        let r = call(
-            UNARY_TIMEOUT,
-            self.client.list_forwarded_payments(ListForwardedPaymentsRequest { page_token }),
-        )
+        let r = call(UNARY_TIMEOUT, ListForwardedPaymentsRequest { page_token }, |r| {
+            self.client.list_forwarded_payments(r)
+        })
         .await?;
         let items = r
             .forwarded_payments
@@ -741,11 +791,8 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<CreatedInvoice> {
         let r = call(
             UNARY_TIMEOUT,
-            self.client.bolt11_receive(Bolt11ReceiveRequest {
-                amount_msat,
-                description: Some(description(desc)),
-                expiry_secs,
-            }),
+            Bolt11ReceiveRequest { amount_msat, description: Some(description(desc)), expiry_secs },
+            |r| self.client.bolt11_receive(r),
         )
         .await?;
         Ok(CreatedInvoice {
@@ -764,18 +811,18 @@ impl LightningBackend for LdkServerBackend {
         let r = call(
             // The LSPS2 exchange (connect, get_info, get_invoice) can take a moment.
             SEND_TIMEOUT,
-            self.client.bolt11_receive_via_jit_channel(Bolt11ReceiveViaJitChannelRequest {
+            Bolt11ReceiveViaJitChannelRequest {
                 amount_msat,
                 description: Some(description(desc)),
                 expiry_secs,
-            }),
+            },
+            |r| self.client.bolt11_receive_via_jit_channel(r),
         )
         .await?;
         // The RPC returns the invoice only; decode it for the payment hash.
-        let d = call(
-            UNARY_TIMEOUT,
-            self.client.decode_invoice(DecodeInvoiceRequest { invoice: r.invoice.clone() }),
-        )
+        let d = call(UNARY_TIMEOUT, DecodeInvoiceRequest { invoice: r.invoice.clone() }, |r| {
+            self.client.decode_invoice(r)
+        })
         .await?;
         Ok(CreatedInvoice {
             invoice: r.invoice,
@@ -794,19 +841,19 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<CreatedInvoice> {
         let r = call(
             UNARY_TIMEOUT,
-            self.client.bolt11_receive_for_hash(Bolt11ReceiveForHashRequest {
+            Bolt11ReceiveForHashRequest {
                 amount_msat,
                 description: Some(description(desc)),
                 expiry_secs,
                 payment_hash: payment_hash.into(),
                 min_final_cltv_expiry_delta: Some(min_final_cltv_expiry_delta.into()),
-            }),
+            },
+            |r| self.client.bolt11_receive_for_hash(r),
         )
         .await?;
-        let d = call(
-            UNARY_TIMEOUT,
-            self.client.decode_invoice(DecodeInvoiceRequest { invoice: r.invoice.clone() }),
-        )
+        let d = call(UNARY_TIMEOUT, DecodeInvoiceRequest { invoice: r.invoice.clone() }, |r| {
+            self.client.decode_invoice(r)
+        })
         .await?;
         // A server that does not know the field ignores it. Such an invoice could be
         // canceled minutes after it is paid, so it must not reach a payer.
@@ -825,21 +872,17 @@ impl LightningBackend for LdkServerBackend {
     async fn bolt11_claim_for_id(&self, payment_id: &str, preimage: &str) -> BackendResult<()> {
         call(
             UNARY_TIMEOUT,
-            self.client.bolt11_claim_for_id(Bolt11ClaimForIdRequest {
-                payment_id: payment_id.into(),
-                preimage: preimage.into(),
-            }),
+            Bolt11ClaimForIdRequest { payment_id: payment_id.into(), preimage: preimage.into() },
+            |r| self.client.bolt11_claim_for_id(r),
         )
         .await?;
         Ok(())
     }
 
     async fn bolt11_fail_for_id(&self, payment_id: &str) -> BackendResult<()> {
-        call(
-            UNARY_TIMEOUT,
-            self.client
-                .bolt11_fail_for_id(Bolt11FailForIdRequest { payment_id: payment_id.into() }),
-        )
+        call(UNARY_TIMEOUT, Bolt11FailForIdRequest { payment_id: payment_id.into() }, |r| {
+            self.client.bolt11_fail_for_id(r)
+        })
         .await?;
         Ok(())
     }
@@ -852,21 +895,21 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<String> {
         let r = call(
             SEND_TIMEOUT,
-            self.client.bolt11_send(Bolt11SendRequest {
+            Bolt11SendRequest {
                 invoice: invoice.into(),
                 amount_msat,
                 route_parameters: route_params(max_fee_msat),
-            }),
+            },
+            |r| self.client.bolt11_send(r),
         )
         .await?;
         Ok(r.payment_id)
     }
 
     async fn decode_invoice(&self, invoice: &str) -> BackendResult<DecodedInvoice> {
-        let r = call(
-            UNARY_TIMEOUT,
-            self.client.decode_invoice(DecodeInvoiceRequest { invoice: invoice.into() }),
-        )
+        let r = call(UNARY_TIMEOUT, DecodeInvoiceRequest { invoice: invoice.into() }, |r| {
+            self.client.decode_invoice(r)
+        })
         .await?;
         Ok(DecodedInvoice {
             payment_hash: r.payment_hash,
@@ -890,22 +933,22 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<CreatedOffer> {
         let r = call(
             UNARY_TIMEOUT,
-            self.client.bolt12_receive(Bolt12ReceiveRequest {
+            Bolt12ReceiveRequest {
                 description: desc.into(),
                 amount_msat,
                 expiry_secs,
                 quantity: None,
-            }),
+            },
+            |r| self.client.bolt12_receive(r),
         )
         .await?;
         Ok(CreatedOffer { offer: r.offer, offer_id: r.offer_id })
     }
 
     async fn decode_offer(&self, offer: &str) -> BackendResult<DecodedOffer> {
-        let r = call(
-            UNARY_TIMEOUT,
-            self.client.decode_offer(DecodeOfferRequest { offer: offer.into() }),
-        )
+        let r = call(UNARY_TIMEOUT, DecodeOfferRequest { offer: offer.into() }, |r| {
+            self.client.decode_offer(r)
+        })
         .await?;
         let (amount_msat, currency) = match r.amount.and_then(|a| a.amount) {
             Some(t::offer_amount::Amount::BitcoinAmountMsats(m)) => (Some(m), None),
@@ -942,13 +985,14 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<String> {
         let r = call(
             SEND_TIMEOUT,
-            self.client.bolt12_send(Bolt12SendRequest {
+            Bolt12SendRequest {
                 offer: offer.into(),
                 amount_msat,
                 quantity: None,
                 payer_note,
                 route_parameters: route_params(max_fee_msat),
-            }),
+            },
+            |r| self.client.bolt12_send(r),
         )
         .await?;
         Ok(r.payment_id)
@@ -963,7 +1007,7 @@ impl LightningBackend for LdkServerBackend {
     ) -> BackendResult<String> {
         let r = call(
             UNARY_TIMEOUT,
-            self.client.bolt12_create_payer_proof(Bolt12CreatePayerProofRequest {
+            Bolt12CreatePayerProofRequest {
                 payment_id: payment_id.into(),
                 payment_preimage: preimage.into(),
                 invoice: invoice.into(),
@@ -972,17 +1016,17 @@ impl LightningBackend for LdkServerBackend {
                     extra_tlv_types: vec![INVREQ_PAYER_NOTE_TLV],
                     ..Default::default()
                 }),
-            }),
+            },
+            |r| self.client.bolt12_create_payer_proof(r),
         )
         .await?;
         Ok(r.payer_proof)
     }
 
     async fn payment(&self, id: &str) -> BackendResult<Option<LnPayment>> {
-        match call(
-            UNARY_TIMEOUT,
-            self.client.get_payment_details(GetPaymentDetailsRequest { payment_id: id.into() }),
-        )
+        match call(UNARY_TIMEOUT, GetPaymentDetailsRequest { payment_id: id.into() }, |r| {
+            self.client.get_payment_details(r)
+        })
         .await
         {
             Ok(r) => Ok(r.payment.and_then(convert_payment)),
@@ -995,8 +1039,81 @@ impl LightningBackend for LdkServerBackend {
         &self,
         page_token: Option<String>,
     ) -> BackendResult<(Vec<LnPayment>, Option<String>)> {
-        let r = call(UNARY_TIMEOUT, self.client.list_payments(ListPaymentsRequest { page_token }))
-            .await?;
+        let r = call(UNARY_TIMEOUT, ListPaymentsRequest { page_token }, |r| {
+            self.client.list_payments(r)
+        })
+        .await?;
         Ok((r.payments.into_iter().filter_map(convert_payment).collect(), r.next_page_token))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    /// Calls a server that fails with `error` the first `failures` times. Returns the result
+    /// and how many requests the server saw.
+    async fn call_failing(
+        failures: u32,
+        code: LdkServerErrorCode,
+        message: &str,
+    ) -> (BackendResult<&'static str>, u32) {
+        let seen = AtomicU32::new(0);
+        let r = call(UNARY_TIMEOUT, "request", |r| {
+            let failed = seen.fetch_add(1, Ordering::Relaxed) < failures;
+            let e = LdkServerError::new(code.clone(), message);
+            async move {
+                if failed {
+                    Err(e)
+                } else {
+                    Ok(r)
+                }
+            }
+        })
+        .await;
+        (r, seen.into_inner())
+    }
+
+    #[tokio::test]
+    async fn retries_while_ldk_server_is_busy() {
+        let (r, seen) = call_failing(3, LdkServerErrorCode::InternalError, BUSY_MESSAGE).await;
+        assert_eq!(r.unwrap(), "request");
+        assert_eq!(seen, 4);
+    }
+
+    #[tokio::test]
+    async fn gives_up_when_ldk_server_stays_busy() {
+        let (r, seen) =
+            call_failing(u32::MAX, LdkServerErrorCode::InternalError, BUSY_MESSAGE).await;
+        assert!(matches!(r, Err(BackendError::Unavailable(_))));
+        assert_eq!(seen, BUSY_ATTEMPTS);
+    }
+
+    /// The request may have been carried out: sending a payment again could pay twice.
+    #[tokio::test]
+    async fn never_retries_other_failures() {
+        use LdkServerErrorCode::*;
+        for (code, message) in [
+            (InternalError, "gRPC request failed: connection reset"),
+            (InternalError, "gRPC stream became unavailable: server shutting down"),
+            (InternalServerError, BUSY_MESSAGE),
+            (LightningError, "no route"),
+        ] {
+            let (r, seen) = call_failing(1, code, message).await;
+            assert!(r.is_err(), "{message}");
+            assert_eq!(seen, 1, "{message}");
+        }
+    }
+
+    #[test]
+    fn busy_backoff_grows_to_its_maximum() {
+        for retry in 0..40 {
+            let full = BUSY_BACKOFF_MIN * 2u32.pow(retry.min(16));
+            let full = full.min(BUSY_BACKOFF_MAX);
+            let wait = busy_backoff(retry);
+            assert!(wait >= full / 2 && wait <= full, "retry {retry}: {wait:?}");
+        }
     }
 }

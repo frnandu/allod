@@ -1,6 +1,5 @@
 # syntax=docker/dockerfile:1.10
-# ldk-server built from a pinned revision: the frnandu fork, upstream main plus
-# lightningdevkit/ldk-server#338 (LDK Node v0.8.0-rc.1), until that PR is merged.
+# ldk-server built from a pinned revision of upstream main (on LDK Node v0.8.0-rc.1).
 # The pin is the LDK_SERVER_REV default below. Every build reads it from here —
 # Compose, the release workflow, and a plain `docker build` — so nothing else needs
 # to repeat it (Cargo.toml carries the same commit for ldk-server-client).
@@ -10,8 +9,8 @@ ARG RUST_IMAGE=rust:1.95.0-bookworm
 ARG DEBIAN_IMAGE=debian:bookworm-20261020-slim
 # Where to fetch the pinned revision from. Git accepts a local path as well as a URL, so
 # LDK_SERVER_REPO=/path/to/ldk-server builds from a checkout when offline.
-ARG LDK_SERVER_REPO=https://github.com/tnull/ldk-server.git
-ARG LDK_SERVER_REV=e5a539676f7a7203a0df377c945cc506bbbbb8aa
+ARG LDK_SERVER_REPO=https://github.com/lightningdevkit/ldk-server.git
+ARG LDK_SERVER_REV=e355309443c83304e517ef147dbf89a2669f94a6
 # Where the ldk-server binaries come from: the `build` stage below (default), or an
 # earlier image of the same pin. CI passes `allod-ldk-server:ldk-<rev>` when it exists, so
 # only the runtime stage (packages, entrypoint scripts) is rebuilt and the scripts are

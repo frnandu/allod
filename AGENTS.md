@@ -175,8 +175,7 @@ a REST API, and Nostr Wallet Connect. License: MIT.
   and `receive` hands out the invoice alone when no offer can be made. The reply to the
   payer goes straight to the payer's reply-path node, which ldk-node dials with its
   address from the graph. That needs ldk-node
-  past lightningdevkit/ldk-node#999: the ldk-server pin is the `tnull/ldk-server` fork
-  (lightningdevkit/ldk-server#338) until it is merged. JIT
+  past lightningdevkit/ldk-node#999, which the ldk-server pin (upstream main) has. JIT
   payments need at least 5,000 sats: below that the LSP's reserve (≥1,000 sats), anchors
   and fees leave no room in a channel sized to the payment, and it never arrives.
   The page has two tabs (`?tab=liquidity&liquidity=buy|jit`; Settings → Lightning's tab is
