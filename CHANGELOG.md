@@ -7,6 +7,15 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.8.4
+
+- Your own Bitcoin Core node can use an RPC token instead of user and password (for nodes
+  such as rbitcoin)
+- Node page shows fee estimates from your Esplora server
+- Updating from the web UI on Docker Compose shows how far it is, from the next update on
+- "What's new" and the changelog offer a donation to Allod (mainnet only)
+- This update restarts the Lightning node
+
 ## 0.8.3
 
 - New: a notice names a newer Allod release, "What's new" lists the changes after an
