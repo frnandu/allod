@@ -7,6 +7,12 @@ release (`scripts/publish-nostr.sh`), the GitHub release and umbrelOS: `releaseN
 `just release-notes <version>`, which lists the commits since the last release to edit.
 The Android app has its own versions and changes: `android/CHANGELOG.md`.
 
+## 0.8.2
+
+- Archipelago: setup uses the 24-word phrase Archipelago derives from its own recovery
+  phrase (Archipelago 2.1.33 and later), and Backup says whether those words restore the
+  wallet. Channel funds still need the channel backup
+
 ## 0.8.1
 
 - Network map checks channels block by block instead of scanning bitcoind's UTXO set every
