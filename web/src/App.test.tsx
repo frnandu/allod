@@ -2513,6 +2513,10 @@ describe("setup wizard", () => {
       session();
       let state: unknown = unset;
       let uris: string[] = [];
+      let components: unknown = {
+        ldk_node: { version: "0.8.0+git", rev: "179b4b263762155a7ff515ddad7e757a80807fd5" },
+        lightning: { version: "0.3.0-rc3", rev: "d7a980641c6325ddda5072a0f470ef8392676cf5" },
+      };
       mockApi({
         "/api/info": () => info(true),
         "/api/node": () => ({
@@ -2522,10 +2526,7 @@ describe("setup wizard", () => {
           block_height: 1,
           block_hash: "00",
           version: "0.1.0 (590cdd9923f566a9b8dbe1cd1f34f2b0476cb2ba)",
-          components: {
-            ldk_node: { version: "0.8.0+git", rev: "179b4b263762155a7ff515ddad7e757a80807fd5" },
-            lightning: { version: "0.3.0-rc3", rev: "d7a980641c6325ddda5072a0f470ef8392676cf5" },
-          },
+          components,
           listening_addresses: [],
           announcement_addresses: [],
           node_uris: uris,
@@ -2542,10 +2543,25 @@ describe("setup wizard", () => {
       expect(screen.getByText("LDK Server 0.1.0 (590cdd9)").getAttribute("href")).toBe(
         "https://github.com/lightningdevkit/ldk-server/commit/590cdd9923f566a9b8dbe1cd1f34f2b0476cb2ba",
       );
-      expect(screen.getByText("LDK Node 0.8.0+git (179b4b2)")).toBeTruthy();
-      expect(screen.getByText("LDK 0.3.0-rc3 (d7a9806)").getAttribute("href")).toContain("/rust-lightning/commit/d7a98064");
+      expect(screen.getByText("LDK Node 0.8.0+git (179b4b2)").getAttribute("href")).toBe(
+        "https://github.com/lightningdevkit/ldk-node/commit/179b4b263762155a7ff515ddad7e757a80807fd5",
+      );
+      expect(screen.getByText("LDK 0.3.0-rc3 (d7a9806)").getAttribute("href")).toBe(
+        "https://github.com/lightningdevkit/rust-lightning/commit/d7a980641c6325ddda5072a0f470ef8392676cf5",
+      );
       const link = screen.getByRole("link", { name: /Make your node reachable/ });
       expect(link.getAttribute("href")).toBe("/settings/lightning");
+      cleanup();
+      // Releases from crates.io have no commit: linked to that version there.
+      components = { ldk_node: { version: "0.8.0-rc.1", rev: "" }, lightning: { version: "0.3.0-rc5", rev: "" } };
+      renderAt("/node");
+      expect((await screen.findByText("LDK Node 0.8.0-rc.1")).getAttribute("href")).toBe("https://crates.io/crates/ldk-node/0.8.0-rc.1");
+      expect(screen.getByText("LDK 0.3.0-rc5").getAttribute("href")).toBe("https://crates.io/crates/lightning/0.3.0-rc5");
+      cleanup();
+      // A commit that was not readable: no link rather than a wrong one.
+      components = { ldk_node: { version: "0.8.0", rev: null }, lightning: null };
+      renderAt("/node");
+      expect((await screen.findByText("LDK Node 0.8.0")).tagName).toBe("SPAN");
       cleanup();
       uris = [`${PUB}@203.0.113.10:19735`, `${PUB}@${ONION}`];
       state = {

@@ -817,7 +817,8 @@ export interface NodeInfo {
   block_height: number;
   /** ldk-server's version, `0.1.0 (<commit>)`. */
   version: string;
-  /** The ldk-node and rust-lightning it is built on, when its image says (managed mode). */
+  /** The ldk-node and rust-lightning it is built on, when its image says (managed mode).
+   * `rev` is the commit, "" for a release from crates.io, null when it is not known. */
   components?: {
     ldk_node?: { version: string; rev?: string | null } | null;
     lightning?: { version: string; rev?: string | null } | null;

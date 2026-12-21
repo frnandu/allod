@@ -77,11 +77,20 @@ function Funds({ balances, channels }: { balances?: Balances; channels?: Channel
   );
 }
 
-/** One piece of software, linked to its exact commit when known. */
-function Component({ name, version, repo, rev }: { name: string; version: string; repo: string; rev?: string | null }) {
+/**
+ * One piece of software, linked to exactly what was built: its commit, or for a release from
+ * crates.io (`rev` is empty) that version there. Not the release's git tag: rust-lightning's
+ * do not follow its versions (0.3.0-rc5 is v0.3-rc5, 0.2.0-rc1 is v0.2.0-rc1).
+ */
+function Component({ name, version, repo, crate, rev }: { name: string; version: string; repo: string; crate?: string; rev?: string | null }) {
   const label = `${name} ${version}${rev ? ` (${rev.slice(0, 7)})` : ""}`;
-  return rev ? (
-    <a href={`https://github.com/lightningdevkit/${repo}/commit/${rev}`} target="_blank" rel="noreferrer" className="underline-offset-2 hover:underline" title={rev}>
+  const href = rev
+    ? `https://github.com/lightningdevkit/${repo}/commit/${rev}`
+    : rev === "" && crate
+      ? `https://crates.io/crates/${crate}/${encodeURIComponent(version)}`
+      : null;
+  return href ? (
+    <a href={href} target="_blank" rel="noreferrer" className="underline-offset-2 hover:underline" title={rev || `${crate} ${version}`}>
       {label}
     </a>
   ) : (
@@ -100,13 +109,13 @@ function Software({ node }: { node: NodeInfo }) {
       {c?.ldk_node && (
         <>
           <span aria-hidden>·</span>
-          <Component name="LDK Node" version={c.ldk_node.version} repo="ldk-node" rev={c.ldk_node.rev} />
+          <Component name="LDK Node" version={c.ldk_node.version} repo="ldk-node" crate="ldk-node" rev={c.ldk_node.rev} />
         </>
       )}
       {c?.lightning && (
         <>
           <span aria-hidden>·</span>
-          <Component name="LDK" version={c.lightning.version} repo="rust-lightning" rev={c.lightning.rev} />
+          <Component name="LDK" version={c.lightning.version} repo="rust-lightning" crate="lightning" rev={c.lightning.rev} />
         </>
       )}
     </p>
