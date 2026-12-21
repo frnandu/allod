@@ -129,6 +129,41 @@ ldk_loop() {
   done
 }
 
+# The gossip sidecar checks channels against the Bitcoin node Lightning uses: the one chosen
+# in Settings > Bitcoin (chain-source.json, as ldk-entrypoint.sh reads it), else the default
+# above. It cannot ask an Esplora server or a node that takes a token: the default then too.
+# A new choice restarts it. Any other exit ends the package, as for the other core services.
+gossip_loop() {
+  local request=${GOSSIP_CHAIN_REQUEST:-/data/handoff/chain-source.json} sum child
+  while true; do
+    sum=$(cksum 2>/dev/null <"$request" || true)
+    (
+      trap - TERM INT EXIT
+      req() { jq -r --arg k "$1" '.[$k] // empty' "$request" 2>/dev/null || true; }
+      if [ "$(req kind)" = bitcoind ] && [ -n "$(req rpc_address)" ] &&
+        [ -n "$(req rpc_user)" ] && [ -n "$(req rpc_password)" ]; then
+        ALLOD_GOSSIP_BITCOIND_URL="http://$(req rpc_address)"
+        BITCOIND_RPC_USER=$(req rpc_user)
+        BITCOIND_RPC_PASS=$(req rpc_password)
+      fi
+      # The allod-gossip image's malloc settings (images/allod.Dockerfile): this image does
+      # not inherit its ENV, and they would not suit the other services.
+      export MALLOC_ARENA_MAX=1 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072
+      exec "$bin/allod-gossip"
+    ) &
+    child=$!
+    trap 'kill -TERM "$child" 2>/dev/null || true; wait "$child" || true; exit 0' TERM INT
+    while [ "$(cksum 2>/dev/null <"$request" || true)" = "$sum" ]; do
+      kill -0 "$child" 2>/dev/null || { wait "$child" || true; return 1; }
+      sleep "${GOSSIP_WATCH_SECS:-5}" &
+      wait "$!" || true
+    done
+    echo 'gossip: the Bitcoin source changed, restarting' >&2
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" || true
+  done
+}
+
 # Archipelago's signer works through nginx's changes to its script (signer-rewrite.conf). An
 # Archipelago update that changes the script would undo them silently: say so in the log.
 # Never stops the wallet, other signers keep working.
@@ -180,10 +215,7 @@ bitcoin_loop & children+=("$!")
 tor_loop & children+=("$!")
 caddy_loop & children+=("$!")
 "$bin/archy-allod-tunnel" & children+=("$!")
-# The allod-gossip image's malloc settings (images/allod.Dockerfile): this image does not
-# inherit its ENV, and they would not suit the other services.
-MALLOC_ARENA_MAX=1 MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072 \
-  "$bin/allod-gossip" & children+=("$!")
+gossip_loop & children+=("$!")
 ldk_loop & children+=("$!")
 nginx -c "$root/etc/nginx/nginx.conf" -g 'daemon off;' & children+=("$!")
 check_signer & helpers+=("$!")
