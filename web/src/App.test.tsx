@@ -5089,6 +5089,53 @@ describe("Allod versions", () => {
     expect(screen.queryByRole("region", { name: /What's new/ })).toBeNull();
   });
 
+  it("offers a donation below what is new, reviewed on Send before anything is paid", async () => {
+    signIn();
+    const decoded: string[] = [];
+    let paid = false;
+    mockApi({
+      "/api/info": () => ({ ...info(true), version: "0.9.0", network: "bitcoin" }),
+      "/api/update": () => update({ seen: "0.8.2" }),
+      "/api/payments/decode": (init) => {
+        decoded.push(JSON.parse(String(init?.body)).payment);
+        return { kind: "lnurl", amount_msat: null, description: "Allod", min_msat: 1000, max_msat: 100_000_000_000, comment_allowed: 0, network_ok: true, is_expired: false, self_payment: false };
+      },
+      "/api/payments": () => {
+        paid = true;
+        return {};
+      },
+    });
+    renderAt("/settings");
+    const box = await screen.findByRole("group", { name: "Support Allod" });
+    expect(within(box).getAllByRole("link").map((l) => l.textContent)).toEqual(["☕1,000 sats", "🍕5,000 sats", "🚀10,000 sats", "⚡Custom"]);
+    fireEvent.click(within(box).getByRole("link", { name: "5,000 sats" }));
+    const amount = () => screen.findByLabelText<HTMLInputElement>(/^Amount/);
+    expect((await amount()).value).toBe("5000");
+    expect(screen.getByDisplayValue("sats@allod.me")).toBeTruthy();
+    // From Send itself, where the notice still is.
+    fireEvent.click(screen.getByRole("link", { name: "10,000 sats" }));
+    await waitFor(async () => expect((await amount()).value).toBe("10000"));
+    fireEvent.click(screen.getByRole("link", { name: "Custom amount" }));
+    await waitFor(async () => expect((await amount()).value).toBe(""));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Pay" }).disabled).toBe(true);
+    // The changelog has it too, and gets out of the way.
+    fireEvent.click(screen.getByRole("button", { name: "All changes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Allod versions" });
+    fireEvent.click(await within(dialog).findByRole("link", { name: "1,000 sats" }));
+    await waitFor(async () => expect((await amount()).value).toBe("1000"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(new Set(decoded)).toEqual(new Set(["sats@allod.me"]));
+    expect(paid).toBe(false);
+  });
+
+  it("asks for no donation on a test network", async () => {
+    signIn();
+    mockApi({ "/api/info": () => ({ ...info(true), version: "0.9.0" }), "/api/update": () => update({ seen: "0.8.2" }) });
+    renderAt("/settings");
+    await screen.findByRole("region", { name: "What's new in Allod v0.9.0" });
+    expect(screen.queryByRole("group", { name: "Support Allod" })).toBeNull();
+  });
+
   it("shows the changes of every version when the version is clicked", async () => {
     signIn();
     mockApi({ "/api/info": () => ({ ...info(true), version: "0.9.0" }), "/api/update": () => update() });
