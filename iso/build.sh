@@ -38,10 +38,11 @@ cp "$repo/deploy/compose.yaml" "$repo/deploy/.env.example" "$repo/deploy/Caddyfi
    "$repo/deploy/litestream.yml" "$work/stack/"
 
 # Images for every profile (bundled bitcoind, https, tor, backup, postgres), so no
-# profile needs the network to start.
+# profile needs the network to start. Not the updater's (the only docker image): the
+# appliance ships no updater.sh, and skopeo rejects its tag@digest reference.
 image_list() {
   ALLOD_VERSION=$1 docker compose -f "$repo/deploy/compose.yaml" \
-    --env-file "$repo/deploy/.env.example" --profile "*" config --images | sort -u
+    --env-file "$repo/deploy/.env.example" --profile "*" config --images | grep -v '^docker:' | sort -u
 }
 
 # Fetches the images of one architecture from the registry with skopeo (so the host's
