@@ -1,4 +1,4 @@
-import { ArrowCircleUp, Sparkle, X } from "@phosphor-icons/react";
+import { ArrowCircleUp, ArrowUp, Sparkle, X } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import useSWR from "swr";
 import { ApiError, api, fetcher, startUpdate, type AllodUpdate, type InfoResponse, type ReleaseNotes } from "../lib/api";
@@ -104,18 +104,31 @@ function Banner({ label, icon, onClose, children }: { label: string; icon: React
   );
 }
 
-/** The running version; a click shows what each release changed, and updates where possible. */
-export function VersionButton({ version, className }: { version: string; className?: string }) {
+/**
+ * The running version; a click shows what each release changed, and updates where possible.
+ * `markNewer` adds an update arrow while a newer version is out, also after its notice was closed.
+ */
+export function VersionButton({ version, className, markNewer }: { version: string; className?: string; markNewer?: boolean }) {
+  const { data } = useUpdate();
   const [open, setOpen] = useState(false);
+  const newer = markNewer && data?.newer ? `${versionLabel(data.newer)} is available` : null;
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
-        title="What's new, and updates"
+        title={newer ?? "What's new, and updates"}
         className={`underline decoration-dotted underline-offset-4 hover:text-fg ${className ?? ""}`}
       >
         Allod {versionLabel(version)}
+        {newer && (
+          <span role="img" aria-label={newer} className="relative ml-1.5 inline-flex size-4 align-[-0.15em]">
+            <span className="absolute inset-0 rounded-full bg-accent motion-safe:animate-[ping_1.5s_ease-out_3]" />
+            <span className="relative flex size-full items-center justify-center rounded-full bg-accent text-accent-fg">
+              <ArrowUp size={10} weight="bold" aria-hidden />
+            </span>
+          </span>
+        )}
       </button>
       <VersionDialog open={open} onClose={() => setOpen(false)} />
     </>

@@ -40,7 +40,7 @@ export function SettingsLayout() {
       <div className="flex items-baseline justify-between gap-4">
         <h1 className="text-3xl font-semibold">Settings</h1>
         {info?.version && (
-          <VersionButton version={info.version} className="font-mono text-sm text-muted" />
+          <VersionButton version={info.version} className="font-mono text-sm text-muted" markNewer />
         )}
       </div>
       <div className="grid gap-6 md:grid-cols-[13rem_minmax(0,1fr)]">

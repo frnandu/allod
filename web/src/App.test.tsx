@@ -5143,6 +5143,7 @@ describe("Allod versions", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Allod v0.9.0" }));
     const dialog = await screen.findByRole("dialog", { name: "Allod versions" });
     expect(await within(dialog).findByText("v0.9.0 is the newest version.")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /is available/ })).toBeNull();
     expect(within(dialog).getByText("Ninth change")).toBeTruthy();
     expect(within(dialog).getByText("Eighth change")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: /Update to/ })).toBeNull();
@@ -5166,6 +5167,9 @@ describe("Allod versions", () => {
     fireEvent.click(within(notice).getByRole("button", { name: /^Close/ }));
     expect(screen.queryByRole("region", { name: /is available/ })).toBeNull();
     expect(localStorage.getItem("allod.update.dismissed")).toBe("0.9.1");
+    // The version in Settings still says so.
+    const version = screen.getByRole("button", { name: /^Allod v0\.9\.0/ });
+    expect(within(version).getByRole("img", { name: "v0.9.1 is available" })).toBeTruthy();
   });
 
   it("installs a newer version after a fresh signature and follows the download", async () => {
