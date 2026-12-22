@@ -1,4 +1,5 @@
-//! Funding checks against bitcoind's UTXO set with `scantxoutset`.
+//! Funding checks against bitcoind's UTXO set with `scantxoutset`. A node without that
+//! call is checked channel by channel instead ([`crate::walk`]).
 //!
 //! A channel announcement names both funding keys, so the expected 2-of-2 P2WSH output
 //! script can be rebuilt without the funding transaction. One `scantxoutset` pass over
@@ -10,7 +11,7 @@
 //! and where blocks cannot answer. In between, [`crate::follow`] keeps the result current
 //! from each new block and checks new channels one by one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -118,13 +119,16 @@ pub struct ScanResult {
     pub height: u32,
     /// The block the scanned UTXO set belongs to.
     pub block: BlockHash,
-    pub txouts: u64,
+    /// UTXOs read; `None` where the channels were looked up one by one.
+    pub txouts: Option<u64>,
     /// Unspent outputs bitcoind returned for the requested scripts.
     pub unspents: usize,
     /// Of those, outputs that fund no served channel: wrong height or output index,
     /// or claimed by several short channel ids.
     pub unmatched: usize,
     pub verdicts: HashMap<u64, Verdict>,
+    /// Channels that could not be checked: bitcoind does not have their funding block.
+    pub unavailable: HashSet<u64>,
 }
 
 /// Matches scan results to channels: same script, same output index, same block height.
@@ -241,6 +245,11 @@ const RPC_MISC_ERROR: i64 = -1;
 /// `RPC_INVALID_ADDRESS_OR_KEY`: a block hash bitcoind does not know.
 const RPC_UNKNOWN_BLOCK: i64 = -5;
 
+/// `RPC_METHOD_NOT_FOUND`.
+const RPC_METHOD_NOT_FOUND: i64 = -32601;
+/// HTTP status without a JSON answer: the method is not in this user's `rpcwhitelist`.
+const HTTP_FORBIDDEN: u16 = 403;
+
 /// A failed call: `code` is set when bitcoind itself refused it.
 #[derive(Debug, PartialEq, Eq)]
 struct CallError {
@@ -330,7 +339,8 @@ fn parse_reply<T: DeserializeOwned>(
     let reply: RpcReply<T> = serde_json::from_slice(bytes).map_err(|e| {
         let text = String::from_utf8_lossy(&bytes[..bytes.len().min(300)]);
         let text = format!("bitcoind {method}: HTTP {status}: {} ({e})", text.trim());
-        CallError { code: None, text }
+        let code = (status == HTTP_FORBIDDEN).then_some(RPC_METHOD_NOT_FOUND);
+        CallError { code, text }
     })?;
     if let Some(RpcError { code, message: Some(message) }) = reply.error {
         return Err(CallError { code, text: format!("bitcoind {method}: {message}") });
@@ -471,6 +481,13 @@ impl Bitcoind {
         Ok(self.call("gettxout", (txid.to_string(), vout, false), BLOCK_TIMEOUT).await?)
     }
 
+    /// Whether this node has `scantxoutset`, and lets us use it.
+    pub async fn can_scan(&self) -> Result<bool, String> {
+        let status: Result<Option<serde::de::IgnoredAny>, _> =
+            self.call("scantxoutset", ["status"], Duration::from_secs(10)).await;
+        Ok(unless_refused(status, &[RPC_METHOD_NOT_FOUND])?.is_some())
+    }
+
     /// Progress of a running scan in percent, if one is running.
     pub async fn scan_progress(&self) -> Option<f64> {
         self.call::<_, ScanProgress>("scantxoutset", ["status"], Duration::from_secs(10))
@@ -508,10 +525,11 @@ impl Bitcoind {
         Ok(ScanResult {
             height: result.height,
             block: parse_hash(&result.bestblock)?,
-            txouts: result.txouts,
+            txouts: Some(result.txouts),
             unspents: unspents.len(),
             unmatched: unspents.len().saturating_sub(matched),
             verdicts,
+            unavailable: HashSet::new(),
         })
     }
 }
